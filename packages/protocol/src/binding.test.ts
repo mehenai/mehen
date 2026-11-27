@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { canonicalJson } from "./canonical-json.ts"
 import {
   type Binding,
   type BindingCheck,
@@ -118,6 +119,28 @@ describe("parseDestination", () => {
   test("encoded characters in the query are not path ambiguity", () => {
     expect(dest("https://api.stripe.com/v1/charges?next=%2e%2e%2fadmin").path).toBe("/v1/charges")
     expect(dest("https://api.stripe.com/v1/charges#%2e%2e").path).toBe("/v1/charges")
+  })
+
+  test("validHostPattern enforces strict IPv4 octets and rejects numeric wildcards", () => {
+    for (const ok of ["0.0.0.0", "127.0.0.1", "10.20.30.40", "255.255.255.255"]) {
+      expect(validHostPattern(ok), ok).toBe(true)
+    }
+    for (const bad of ["999.999.999.999", "256.0.0.1", "012.0.0.1", "127.0.0.01", "2130706433", "127.1", "*.127.0.0.1"]) {
+      expect(validHostPattern(bad), bad).toBe(false)
+    }
+  })
+
+  test("canonicalJson produces valid JSON for undefined array items and toJSON objects", () => {
+    expect(canonicalJson([1, undefined, 2])).toBe("[1,null,2]")
+    expect(JSON.parse(canonicalJson([1, undefined, 2]))).toEqual([1, null, 2])
+    expect(canonicalJson(new Date("2026-01-01T00:00:00.000Z"))).toBe('"2026-01-01T00:00:00.000Z"')
+    expect(canonicalJson({ b: 1, a: undefined, c: { toJSON: () => ({ z: 2, a: 1 }) } })).toBe('{"b":1,"c":{"a":1,"z":2}}')
+    // Objects whose toJSON() returns undefined or a non-JSON value are omitted from objects and become null in arrays.
+    expect(canonicalJson({ a: { toJSON: () => undefined }, b: 1 })).toBe('{"b":1}')
+    expect(JSON.parse(canonicalJson({ a: { toJSON: () => undefined }, b: 1 }))).toEqual({ b: 1 })
+    expect(canonicalJson([1, { toJSON: () => undefined }, 2])).toBe("[1,null,2]")
+    expect(JSON.parse(canonicalJson([1, { toJSON: () => undefined }, 2]))).toEqual([1, null, 2])
+    expect(canonicalJson({ a: { toJSON: () => () => {} }, b: 2 })).toBe('{"b":2}')
   })
 
   test("refuses literal dot segments and empty segments rather than resolving them", () => {

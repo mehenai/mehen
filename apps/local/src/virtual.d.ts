@@ -16,4 +16,5 @@ declare module "mehen-local:vault" {
   // Constructed by the local namespaces with their own state and env.
   export const WorkspaceVault: new (state: unknown, env: unknown) => object
   export const PlatformVault: new (state: unknown, env: unknown) => object
+  export function setUpstreamFetch(next: ((request: Request) => Promise<Response>) | null): void
 }

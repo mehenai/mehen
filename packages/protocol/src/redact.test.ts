@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { StreamRedactor, buildNeedles, redactText } from "./redact.ts"
+import { StreamRedactor, buildNeedles, redactText, redactTextWithMatches } from "./redact.ts"
 
 const SECRET = "s3cr3t/Value+with=chars"
 const LABEL = "stripe"
@@ -466,5 +466,36 @@ describe("StreamRedactor", () => {
     expect(out).toBe(redactText(text, own))
     expect(out).not.toContain(value)
     expect(out.split("[redacted:mb]").length - 1).toBe(2)
+  })
+
+  test("reports exact matched labels without false positives on literal markers", () => {
+    const literalOnly = `echo ${MARKER} safely`
+    expect(redactTextWithMatches(literalOnly, needles)).toEqual({ text: literalOnly, matched: [] })
+    const cleanStream = new StreamRedactor(needles)
+    expect(stream(cleanStream, [literalOnly.slice(0, 10), literalOnly.slice(10)]).join("")).toBe(literalOnly)
+    expect(cleanStream.matchedLabels()).toEqual([])
+
+    const leaked = `prefix ${SECRET} suffix`
+    expect(redactTextWithMatches(leaked, needles)).toEqual({ text: `prefix ${MARKER} suffix`, matched: [LABEL] })
+    const leakedStream = new StreamRedactor(needles)
+    expect(stream(leakedStream, [leaked.slice(0, 12), leaked.slice(12)]).join("")).toBe(`prefix ${MARKER} suffix`)
+    expect(leakedStream.matchedLabels()).toEqual([LABEL])
+  })
+
+  test("redacts exact base64 for 6- and 7-byte secrets and hex encodings", () => {
+    for (const shortSecret of ["abcdef", "abcdefg"]) {
+      const own = buildNeedles([{ label: "short", value: shortSecret }])
+      const b64Std = textB64(shortSecret, false).replace(/=+$/, "")
+      const b64Url = textB64(shortSecret, true)
+      const hexLower = Buffer.from(shortSecret, "utf8").toString("hex")
+      const hexUpper = hexLower.toUpperCase()
+      for (const form of [b64Std, b64Url, hexLower, hexUpper]) {
+        const res = redactTextWithMatches(`v=${form};`, own)
+        expect(res, `${shortSecret} (${form})`).toEqual({ text: "v=[redacted:short];", matched: ["short"] })
+        const sr = new StreamRedactor(own)
+        expect(stream(sr, splitEvery(`v=${form};`, 3)).join("")).toBe("v=[redacted:short];")
+        expect(sr.matchedLabels()).toEqual(["short"])
+      }
+    }
   })
 })

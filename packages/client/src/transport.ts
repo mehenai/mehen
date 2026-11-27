@@ -15,12 +15,14 @@ export type Fetcher = (request: Request) => Promise<Response>
 export const DEFAULT_TIMEOUT_MS = 60_000
 // A long poll (?wait=1) holds the answer for up to 25 s at the vault.
 export const LONG_POLL_TIMEOUT_MS = 35_000
+export const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 export type Transport = {
   origin: string
   fetch: Fetcher
   userAgent: string
   timeoutMs: number
+  maxResponseBytes: number
 }
 
 export type Credentials = {
@@ -29,7 +31,7 @@ export type Credentials = {
   session?: string
 }
 
-export type TransportOptions = { fetch?: Fetcher; userAgent?: string; timeoutMs?: number }
+export type TransportOptions = { fetch?: Fetcher; userAgent?: string; timeoutMs?: number; maxResponseBytes?: number }
 
 const PRODUCT_TOKENS = /^[\x21-\x7e]+(?: [\x21-\x7e]+)*$/
 
@@ -38,11 +40,14 @@ export function transportFor(origin: string, options: TransportOptions): Transpo
   if (extra !== undefined && extra !== "" && (!PRODUCT_TOKENS.test(extra) || extra.length > 200)) throw new TypeError("userAgent must be printable ASCII product tokens, at most 200 characters.")
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError("timeoutMs must be a positive number of milliseconds.")
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
+  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) throw new TypeError("maxResponseBytes must be a positive integer number of bytes.")
   return {
     origin,
     fetch: options.fetch ?? fetchSignedOnce,
     userAgent: extra ? `${CLIENT_PRODUCT} ${extra}` : CLIENT_PRODUCT,
     timeoutMs,
+    maxResponseBytes,
   }
 }
 
@@ -56,7 +61,7 @@ export type RequestProver = (request: ProofRequest) => Promise<{ header: string;
 // own follows it until the answer's headers arrive. caller: the caller's
 // signal, when it gave one: its abort is the caller's decision, answered
 // with its own reason, never as a timeout.
-type Deadline = { signal: AbortSignal; caller?: AbortSignal; timeoutMs: number }
+type Deadline = { signal: AbortSignal; caller?: AbortSignal; timeoutMs: number; maxResponseBytes: number }
 
 export type Sent = Deadline & { response: Response; path: string }
 
@@ -67,7 +72,7 @@ export function failure(transport: Transport, deadline: Deadline, error: unknown
   return new MehenTransport("network", `Could not reach the vault at ${transport.origin} for ${what}: ${detail}`)
 }
 
-export type SendOptions = { timeoutMs?: number; signal?: AbortSignal }
+export type SendOptions = { timeoutMs?: number; signal?: AbortSignal; maxResponseBytes?: number }
 
 export function send(transport: Transport, credentials: Credentials, method: Method, path: string, body: string | null, options: SendOptions = {}): Promise<Sent> {
   const prove: RequestProver = async (request) => ({ header: PROOF_HEADER, proof: await createProof(credentials.signer, request, { tenant: credentials.tenant, ...(credentials.session ? { session: credentials.session } : {}) }) })
@@ -81,6 +86,8 @@ export async function sendProved(transport: Transport, prove: RequestProver, met
   if (body !== null) headers.set("content-type", "application/json")
   const timeoutMs = options.timeoutMs ?? transport.timeoutMs
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError("timeoutMs must be a positive number of milliseconds.")
+  const maxResponseBytes = options.maxResponseBytes ?? transport.maxResponseBytes
+  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) throw new TypeError("maxResponseBytes must be a positive integer number of bytes.")
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
   // The request has a signal of its own, aborted with the deadline's only
@@ -90,7 +97,7 @@ export async function sendProved(transport: Transport, prove: RequestProver, met
   const sending = new AbortController()
   const abortSending = () => sending.abort(signal.reason)
   const request = new Request(url, { method, headers, body, redirect: "manual", signal: sending.signal })
-  const deadline: Deadline = { signal, timeoutMs, ...(options.signal ? { caller: options.signal } : {}) }
+  const deadline: Deadline = { signal, timeoutMs, maxResponseBytes, ...(options.signal ? { caller: options.signal } : {}) }
   // Aborted while the proof was signed: nothing is sent.
   if (options.signal?.aborted) throw options.signal.reason
   signal.addEventListener("abort", abortSending, { once: true })
@@ -113,15 +120,25 @@ export function deadlineBody(transport: Transport, sent: Sent): ReadableStream<U
   if (source === null) return null
   const reader = source.getReader()
   const what = `the answer to ${sent.path}`
+  const limit = sent.maxResponseBytes
+  const declared = Number(sent.response.headers.get("content-length") ?? "0")
+  let received = 0
   let settled = false
   let stop: () => void = () => undefined
   const settle = () => {
     settled = true
     sent.signal.removeEventListener("abort", stop)
   }
+  const tooLarge = () => new MehenTransport("unexpected", `The vault's answer to ${sent.path} exceeded the maximum response size of ${limit} bytes.`, sent.response.status)
   return new ReadableStream<Uint8Array>(
     {
       start(controller) {
+        if (Number.isFinite(declared) && declared > limit) {
+          settle()
+          controller.error(tooLarge())
+          reader.cancel().catch(() => undefined)
+          return
+        }
         stop = () => {
           if (settled) return
           settle()
@@ -138,7 +155,16 @@ export function deadlineBody(transport: Transport, sent: Sent): ReadableStream<U
           if (chunk.done) {
             settle()
             controller.close()
-          } else controller.enqueue(chunk.value)
+          } else {
+            received += chunk.value.byteLength
+            if (received > limit) {
+              settle()
+              controller.error(tooLarge())
+              reader.cancel().catch(() => undefined)
+              return
+            }
+            controller.enqueue(chunk.value)
+          }
         } catch (error) {
           if (settled) return
           settle()
@@ -219,7 +245,7 @@ export async function refusalOf(transport: Transport, sent: Sent): Promise<Mehen
 // MehenTransport.
 export async function readAnswer<T>(transport: Transport, sent: Sent, schema: z.ZodType<T>): Promise<T> {
   const { response, path } = sent
-  if (response.headers.has(ERROR_HEADER)) throw await refusalOf(transport, sent)
+  if (response.headers.get(ERROR_HEADER) === "1") throw await refusalOf(transport, sent)
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
     throw new MehenTransport("unexpected", `The vault answered ${path} with HTTP ${response.status} and no Mehen error.`, response.status)

@@ -14,7 +14,9 @@ export type RedactionSecret = { label: string; value: string }
 // characters one match can span; partialAt says whether the text from a
 // position to its end is the start of a match cut short, which more text
 // could complete.
-type Needle = { pattern: RegExp; shortest: number; longest: number; replacement: string; partialAt: (text: string, at: number) => boolean }
+type Needle = { label: string; pattern: RegExp; shortest: number; longest: number; replacement: string; partialAt: (text: string, at: number) => boolean }
+
+export type RedactedText = { text: string; matched: readonly string[] }
 
 // A shorter value is never scrubbed: it would match ordinary text.
 export const MIN_SECRET_LENGTH = 6
@@ -183,9 +185,13 @@ function jsonPartialAt(value: string): Needle["partialAt"] {
   }
 }
 
-// The value as is and each base64 spelling of it.
+// The value as is, its exact base64/base64url, each alignment variant, and hex.
 function variants(value: string): string[] {
   const out = new Set([value])
+  for (const url of [false, true]) {
+    const exact = base64(value, url)
+    if (exact.length >= 8) out.add(exact)
+  }
   // Base64 of the value at each of the three alignments it can appear in
   // inside a longer encoded string (for example "user:pass" in Basic auth),
   // trimmed to the characters that do not depend on the neighbours.
@@ -196,6 +202,13 @@ function variants(value: string): string[] {
       const trimmed = encoded.slice(skip, encoded.length - 3)
       if (trimmed.length >= 8) out.add(trimmed)
     }
+  }
+  const bytes = new TextEncoder().encode(value)
+  if (bytes.length >= MIN_SECRET_LENGTH) {
+    const hexLower = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+    out.add(hexLower)
+    const hexUpper = hexLower.toUpperCase()
+    if (hexUpper !== hexLower) out.add(hexUpper)
   }
   return [...out].filter((v) => v.length >= MIN_SECRET_LENGTH)
 }
@@ -209,9 +222,9 @@ export function buildNeedles(secrets: RedactionSecret[]): Needle[] {
     // match on past where the others stop (a value ending in % as %25).
     const chars = percentChars(secret.value)
     const percentLongest = chars.reduce((n, { bare, escape }) => n + (escape ?? bare).length, 0)
-    needles.push({ pattern: new RegExp(percentPattern(chars), "g"), shortest: secret.value.length, longest: percentLongest, replacement, partialAt: percentPartialAt(chars) })
-    needles.push({ pattern: new RegExp(jsonPattern(secret.value), "g"), shortest: secret.value.length, longest: 6 * secret.value.length, replacement, partialAt: jsonPartialAt(secret.value) })
-    for (const text of variants(secret.value)) needles.push({ pattern: new RegExp(literalPattern(text), "g"), shortest: text.length, longest: text.length, replacement, partialAt: literalPartialAt(text) })
+    needles.push({ label: secret.label, pattern: new RegExp(percentPattern(chars), "g"), shortest: secret.value.length, longest: percentLongest, replacement, partialAt: percentPartialAt(chars) })
+    needles.push({ label: secret.label, pattern: new RegExp(jsonPattern(secret.value), "g"), shortest: secret.value.length, longest: 6 * secret.value.length, replacement, partialAt: jsonPartialAt(secret.value) })
+    for (const text of variants(secret.value)) needles.push({ label: secret.label, pattern: new RegExp(literalPattern(text), "g"), shortest: text.length, longest: text.length, replacement, partialAt: literalPartialAt(text) })
   }
   // A secret inside another (a password inside a connection URL) must not be
   // replaced first and break up the other's encoded form, so needles run
@@ -219,10 +232,22 @@ export function buildNeedles(secrets: RedactionSecret[]): Needle[] {
   return needles.sort((a, b) => b.shortest - a.shortest)
 }
 
-export function redactText(text: string, needles: Needle[]): string {
+export function redactTextWithMatches(text: string, needles: Needle[]): RedactedText {
   let out = text
-  for (const needle of needles) out = out.replace(needle.pattern, () => needle.replacement)
-  return out
+  const matched = new Set<string>()
+  for (const needle of needles) {
+    let hit = false
+    out = out.replace(needle.pattern, () => {
+      hit = true
+      return needle.replacement
+    })
+    if (hit) matched.add(needle.label)
+  }
+  return { text: out, matched: [...matched] }
+}
+
+export function redactText(text: string, needles: Needle[]): string {
+  return redactTextWithMatches(text, needles).text
 }
 
 // Where each boundary of a partly redacted text falls in the text before
@@ -254,8 +279,13 @@ function boundaries(origin: Int32Array | null, from: number, to: number): Int32A
 // partial match there.
 export class StreamRedactor {
   private carry = ""
+  private readonly matched = new Set<string>()
 
   constructor(private readonly needles: Needle[]) {}
+
+  matchedLabels(): readonly string[] {
+    return [...this.matched]
+  }
 
   push(chunk: string): string {
     if (this.needles.length === 0) return chunk
@@ -287,6 +317,7 @@ export class StreamRedactor {
         origin = origin?.subarray(0, cut + 1) ?? null
         continue
       }
+      this.matched.add(needle.label)
       const marker = needle.replacement.length
       const settled = new Int32Array(kept.reduce((n, m) => n + marker - (m.end - m.start), cut) + 1)
       let out = ""
@@ -311,8 +342,9 @@ export class StreamRedactor {
   }
 
   end(): string {
-    const rest = redactText(this.carry, this.needles)
+    const { text, matched } = redactTextWithMatches(this.carry, this.needles)
+    for (const label of matched) this.matched.add(label)
     this.carry = ""
-    return rest
+    return text
   }
 }

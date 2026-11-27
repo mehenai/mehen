@@ -1,18 +1,26 @@
 // Durable Objects on one machine: one SQLite file per object, its alarm kept
-// beside it so it survives a restart, and stubs whose calls cross a
-// structured clone as Workers RPC does, so an error keeps its message and
-// fields and loses its prototype.
+// beside it so it survives a restart, an LRU cap on live SQLite handles, and
+// stubs whose calls cross a structured clone as Workers RPC does, so an error
+// keeps its message and fields and loses its prototype.
 
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+import { CliError } from "../../cli/src/errors.ts"
+import { readPrivateFile } from "./custody.ts"
+import { assertPlainSqliteTarget, enforcePrivateSqliteFiles } from "./d1.ts"
+import { DISK, removeDurably, replaceDurably, writeBytesDurablyOnce } from "./durable.ts"
 import { LocalSqlStorage, transactionSync } from "./sql-storage.ts"
 
 type ObjectClass<E> = new (state: LocalObjectState, env: E) => object
 
 // Cloudflare retries a failed alarm handler with backoff, up to six times.
 export const ALARM_RETRIES = 6
+export const DEFAULT_MAX_OPEN_OBJECTS = 32
+// Max 32-bit signed int delay for JS setTimeout (~24.85 days). Larger delays
+// overflow to 1ms in Bun/Node and would busy-spin without clamping.
+export const MAX_TIMEOUT_MS = 2_147_483_647
 const ALARM_FIRST_RETRY_MS = 2_000
 const ALARM_FILE = ".alarm"
 
@@ -29,32 +37,32 @@ export class LocalObjectId {
   }
 }
 
-// An object's alarm: a timestamp in a file beside its database, so a restart
-// finds it again. Writing it is a rename, so a crash leaves the old one or
-// the new one.
+// An object's alarm: a timestamp in a file beside its database, written
+// atomically with O_EXCL + fsync + directory fsync so a crash leaves either
+// the old timestamp or the new one.
 class AlarmFile {
   private readonly path: string
   constructor(path: string) {
     this.path = path
   }
   read(): number | null {
-    if (!existsSync(this.path)) return null
-    const at = Number(readFileSync(this.path, "utf8").trim())
+    const raw = readPrivateFile(this.path)
+    if (raw === null) return null
+    const at = Number(raw.trim())
     return Number.isFinite(at) ? at : null
   }
   write(at: number): void {
-    const temporary = `${this.path}.${process.pid}.tmp`
-    writeFileSync(temporary, String(at), { mode: 0o600 })
-    renameSync(temporary, this.path)
+    replaceDurably(DISK, this.path, String(at))
   }
   clear(): void {
-    rmSync(this.path, { force: true })
+    if (existsSync(this.path)) removeDurably(DISK, this.path)
   }
 }
 
 export class LocalStorage {
   readonly sql: LocalSqlStorage
   private timer: ReturnType<typeof setTimeout> | null = null
+  private closed = false
   readonly #db: Database
   private readonly alarmFile: AlarmFile
   private readonly fire: () => void
@@ -115,12 +123,17 @@ export class LocalStorage {
     this.alarmFile.clear()
   }
 
+  peekAlarmSync(): number | null {
+    return this.alarmFile.read()
+  }
+
   arm(when: number): void {
     this.disarm()
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, when - Date.now()))
     this.timer = setTimeout(() => {
       this.timer = null
       this.fire()
-    }, Math.max(0, when - Date.now()))
+    }, delay)
   }
 
   disarm(): void {
@@ -138,6 +151,8 @@ export class LocalStorage {
 
   close(): void {
     this.disarm()
+    if (this.closed) return
+    this.closed = true
     this.#db.close()
   }
 }
@@ -147,6 +162,7 @@ export class LocalObjectState {
   readonly storage: LocalStorage
   private readonly pending = new Set<Promise<unknown>>()
   private readonly aborted: (reason: unknown) => void
+  private gate: Promise<void> = Promise.resolve()
 
   constructor(id: LocalObjectId, storage: LocalStorage, aborted: (reason: unknown) => void) {
     this.id = id
@@ -154,13 +170,35 @@ export class LocalObjectState {
     this.aborted = aborted
   }
 
+  get pendingCount(): number {
+    return this.pending.size
+  }
+
   waitUntil(promise: Promise<unknown>): void {
     this.pending.add(promise)
     void promise.catch(() => undefined).finally(() => this.pending.delete(promise))
   }
 
+  async drain(): Promise<void> {
+    while (this.pending.size > 0) {
+      await Promise.allSettled([...this.pending])
+    }
+  }
+
+  // Serializes async critical sections in FIFO order, matching Cloudflare DO
+  // blockConcurrencyWhile semantics so concurrent callers never interleave.
   async blockConcurrencyWhile<T>(closure: () => Promise<T>): Promise<T> {
-    return closure()
+    const previous = this.gate
+    let release!: () => void
+    this.gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await previous
+    try {
+      return await closure()
+    } finally {
+      release()
+    }
   }
 
   abort(reason?: unknown): never {
@@ -181,23 +219,80 @@ function plainError(error: unknown): Error {
   return plain
 }
 
-type Live<C> = { instance: C; storage: LocalStorage; alarm: { running: boolean; again: boolean; attempts: number } }
+type Live<C> = {
+  id: LocalObjectId
+  instance: C
+  storage: LocalStorage
+  state: LocalObjectState
+  inFlight: number
+  alarm: { running: boolean; again: boolean; attempts: number }
+}
+
+type EvictedAlarm = { id: LocalObjectId; when: number; timer: ReturnType<typeof setTimeout> }
 
 export class LocalNamespace<E, C extends object> {
   private readonly live = new Map<string, Live<C>>()
+  private readonly evictedAlarms = new Map<string, EvictedAlarm>()
+  private readonly draining = new Set<Promise<void>>()
   private readonly dir: string
   private readonly cls: ObjectClass<E>
+  private readonly maxOpen: number
   private env: E | null = null
   private closed = false
 
-  constructor(dataDir: string, className: string, cls: ObjectClass<E>) {
+  constructor(dataDir: string, className: string, cls: ObjectClass<E>, maxOpen = DEFAULT_MAX_OPEN_OBJECTS) {
     this.dir = join(dataDir, "objects", className)
     mkdirSync(this.dir, { recursive: true, mode: 0o700 })
     this.cls = cls
+    this.maxOpen = Math.max(1, maxOpen)
+  }
+
+  get openCount(): number {
+    return this.live.size
   }
 
   bind(env: E): void {
     this.env = env
+  }
+
+  private clearEvictedAlarm(key: string): void {
+    const entry = this.evictedAlarms.get(key)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.evictedAlarms.delete(key)
+  }
+
+  private scheduleEvictedAlarm(key: string, id: LocalObjectId, when: number): void {
+    this.clearEvictedAlarm(key)
+    if (this.closed) return
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, when - Date.now()))
+    const timer = setTimeout(() => {
+      this.evictedAlarms.delete(key)
+      if (this.closed) return
+      if (when > Date.now()) {
+        this.scheduleEvictedAlarm(key, id, when)
+        return
+      }
+      try {
+        this.open(id, false)
+        void this.runAlarm(key)
+      } catch (error) {
+        console.error(JSON.stringify({ at: "local.alarm.wake", error: error instanceof Error ? error.message : String(error) }))
+      }
+    }, delay)
+    this.evictedAlarms.set(key, { id, when, timer })
+  }
+
+  private evictIfNeeded(): void {
+    if (this.live.size < this.maxOpen) return
+    for (const [key, entry] of this.live) {
+      if (this.live.size < this.maxOpen) break
+      if (entry.inFlight > 0 || entry.alarm.running || entry.state.pendingCount > 0) continue
+      const pendingAlarm = entry.storage.peekAlarmSync()
+      entry.storage.close()
+      this.live.delete(key)
+      if (pendingAlarm !== null) this.scheduleEvictedAlarm(key, entry.id, pendingAlarm)
+    }
   }
 
   // Every alarm left by an earlier run, armed again: an object whose alarm
@@ -207,12 +302,13 @@ export class LocalNamespace<E, C extends object> {
     for (const file of readdirSync(this.dir).filter((f) => f.endsWith(`.sqlite${ALARM_FILE}`))) {
       const key = file.slice(0, -`.sqlite${ALARM_FILE}`.length)
       const nameFile = join(this.dir, `${key}.name`)
-      if (!existsSync(nameFile)) continue
+      const rawName = readPrivateFile(nameFile)
+      if (rawName === null) continue
       const at = new AlarmFile(join(this.dir, file)).read()
       if (at === null) continue
-      const id = new LocalObjectId(readFileSync(nameFile, "utf8"))
+      const id = new LocalObjectId(rawName)
       if (id.toString() !== key) continue
-      this.open(id).storage.arm(at)
+      this.scheduleEvictedAlarm(key, id, at)
       armed++
     }
     return armed
@@ -222,24 +318,55 @@ export class LocalNamespace<E, C extends object> {
     return new LocalObjectId(name)
   }
 
-  private open(id: LocalObjectId): Live<C> {
+  private open(id: LocalObjectId, armPending = true): Live<C> {
     const key = id.toString()
+    this.clearEvictedAlarm(key)
     const found = this.live.get(key)
-    if (found) return found
+    if (found) {
+      // Refresh recency for LRU eviction.
+      this.live.delete(key)
+      this.live.set(key, found)
+      return found
+    }
     if (!this.env) throw new Error("namespace used before its env was bound")
     if (this.closed) throw new Error("the local vault is shutting down")
+    this.evictIfNeeded()
     const path = join(this.dir, `${key}.sqlite`)
+    assertPlainSqliteTarget(path)
     const nameFile = join(this.dir, `${key}.name`)
-    if (!existsSync(nameFile)) writeFileSync(nameFile, id.name, { mode: 0o600 })
+    const nameStat = lstatSync(nameFile, { throwIfNoEntry: false })
+    if (nameStat && !nameStat.isFile()) {
+      throw new CliError("key_insecure", `Refusing to use ${nameFile}: it is not a plain file.`, {
+        say: `Remove or inspect ${nameFile}; the vault refuses symlinked object metadata files.`,
+      })
+    }
+    if (!nameStat) {
+      try {
+        writeBytesDurablyOnce(nameFile, new TextEncoder().encode(id.name))
+      } catch (error) {
+        if ((error as { code?: string }).code !== "EEXIST") throw error
+      }
+    }
     const db = new Database(path, { create: true, strict: false })
     let entry: Live<C> | null = null
     const storage = new LocalStorage(db, new AlarmFile(`${path}${ALARM_FILE}`), () => void this.runAlarm(key))
     const state = new LocalObjectState(id, storage, () => {
-      storage.close()
+      storage.disarm()
       this.live.delete(key)
+      if (state.pendingCount === 0) {
+        storage.close()
+      } else {
+        const job = state.drain().finally(() => {
+          storage.close()
+          this.draining.delete(job)
+        })
+        this.draining.add(job)
+      }
     })
     try {
       db.run("PRAGMA journal_mode = WAL")
+      db.run("PRAGMA synchronous = FULL")
+      db.run("PRAGMA busy_timeout = 5000")
       db.run("PRAGMA foreign_keys = ON")
       // Rows a REPLACE deletes fire their delete triggers, the vault's
       // management guard's among them, as the Worker's object sets it too.
@@ -251,13 +378,20 @@ export class LocalNamespace<E, C extends object> {
       db.run("BEGIN IMMEDIATE")
       const instance = new this.cls(state, this.env) as C
       db.run("COMMIT")
-      entry = { instance, storage, alarm: { running: false, again: false, attempts: 0 } }
+      enforcePrivateSqliteFiles(path)
+      entry = { id, instance, storage, state, inFlight: 0, alarm: { running: false, again: false, attempts: 0 } }
     } catch (error) {
       if (db.inTransaction) db.run("ROLLBACK")
       storage.close()
       throw error
     }
     this.live.set(key, entry)
+    // Re-arm any persisted alarm that was waiting in evictedAlarms (after a
+    // restart or LRU eviction) so opening the object never drops it.
+    if (armPending) {
+      const pendingAlarm = storage.peekAlarmSync()
+      if (pendingAlarm !== null) storage.arm(pendingAlarm)
+    }
     return entry
   }
 
@@ -275,7 +409,8 @@ export class LocalNamespace<E, C extends object> {
     const target = entry.instance as { alarm?: () => Promise<void> }
     try {
       const due = await entry.storage.getAlarm()
-      if (due !== null && due > Date.now()) {
+      if (due === null) return
+      if (due > Date.now()) {
         entry.storage.arm(due)
         return
       }
@@ -304,13 +439,17 @@ export class LocalNamespace<E, C extends object> {
         if (prop === "then") return undefined
         if (prop === "id") return id
         return async (...args: unknown[]) => {
-          const target = this.open(id).instance as Record<PropertyKey, unknown>
+          const entry = this.open(id)
+          const target = entry.instance as Record<PropertyKey, unknown>
           const method = target[prop]
           if (typeof method !== "function") throw new Error(`The object has no method ${String(prop)}`)
+          entry.inFlight++
           try {
             return cloneAcross(await (method as (...a: unknown[]) => unknown).apply(target, args.map(cloneAcross)))
           } catch (error) {
             throw plainError(error)
+          } finally {
+            entry.inFlight--
           }
         }
       },
@@ -323,7 +462,20 @@ export class LocalNamespace<E, C extends object> {
 
   close(): void {
     this.closed = true
+    for (const evicted of this.evictedAlarms.values()) clearTimeout(evicted.timer)
+    this.evictedAlarms.clear()
     for (const { storage } of this.live.values()) storage.close()
+    this.live.clear()
+  }
+
+  async drainAndClose(): Promise<void> {
+    this.closed = true
+    for (const evicted of this.evictedAlarms.values()) clearTimeout(evicted.timer)
+    this.evictedAlarms.clear()
+    const entries = [...this.live.values()]
+    for (const { storage } of entries) storage.disarm()
+    await Promise.allSettled([...entries.map((entry) => entry.state.drain()), ...this.draining])
+    for (const { storage } of entries) storage.close()
     this.live.clear()
   }
 }

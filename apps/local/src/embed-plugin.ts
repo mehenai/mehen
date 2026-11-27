@@ -46,7 +46,8 @@ function assetsModule(): string {
 // apps/vault checks with its own.
 function vaultModule(): string {
   const entry = JSON.stringify(join(VAULT, "src/index.ts"))
-  return `export { default, WorkspaceVault, PlatformVault } from ${entry}\n`
+  const upstream = JSON.stringify(join(VAULT, "src/relay/upstream.ts"))
+  return `export { default, WorkspaceVault, PlatformVault } from ${entry}\nexport { setUpstreamFetch } from ${upstream}\n`
 }
 
 const VIRTUAL: Record<string, () => string> = {

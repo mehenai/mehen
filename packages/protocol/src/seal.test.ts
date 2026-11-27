@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { base64UrlDecode, base64UrlEncode, randomBytes, utf8 } from "./bytes.ts"
+import { IntakeSealedBoxSchema } from "./sealed-box.ts"
 import {
   type SealedBox,
   generateSealKeyPair,
@@ -122,36 +123,59 @@ describe("seal and open", () => {
     const box = await seal(recipient.publicKey, Uint8Array.of(0xff, 0xfe), CONTEXT)
     await expect(openText(recipient.privateKey, box, CONTEXT)).rejects.toThrow()
   })
+
+  test("open rejects non-12-byte IVs and sub-tag ciphertexts", async () => {
+    const box = await seal(recipient.publicKey, SECRET, CONTEXT)
+    await expect(open(recipient.privateKey, { ...box, iv: base64UrlEncode(randomBytes(8)) }, CONTEXT)).rejects.toThrow("sealed box failed authentication")
+    await expect(open(recipient.privateKey, { ...box, iv: base64UrlEncode(randomBytes(16)) }, CONTEXT)).rejects.toThrow("sealed box failed authentication")
+    await expect(open(recipient.privateKey, { ...box, ct: base64UrlEncode(randomBytes(15)) }, CONTEXT)).rejects.toThrow("sealed box failed authentication")
+  })
 })
 
 describe("isSealedBox", () => {
-  const valid: SealedBox = { v: 1, epk: { kty: "EC", crv: "P-256", x: "xx", y: "yy" }, iv: "iv", ct: "ct" }
+  const valid: SealedBox = {
+    v: 1,
+    epk: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+    iv: "i".repeat(16),
+    ct: "c".repeat(24),
+  }
 
   test("accepts the expected shape", () => {
     expect(isSealedBox(valid)).toBe(true)
+    expect(IntakeSealedBoxSchema.safeParse(valid).success).toBe(true)
   })
 
   test("rejects non-objects", () => {
     for (const value of [null, undefined, 1, "box", true, [] as unknown[]]) expect(isSealedBox(value)).toBe(false)
   })
 
-  test("rejects a wrong version, missing fields or wrong types", () => {
+  test("rejects a wrong version, missing fields, wrong types, or invalid base64url lengths", () => {
     const cases: unknown[] = [
       { ...valid, v: 2 },
       { ...valid, v: "1" },
       { ...valid, iv: undefined },
       { ...valid, iv: 12 },
+      { ...valid, iv: "i".repeat(15) },
+      { ...valid, iv: "i".repeat(17) },
+      { ...valid, iv: `${"i".repeat(15)}=` },
       { ...valid, ct: undefined },
       { ...valid, ct: ["ct"] },
+      { ...valid, ct: "c".repeat(21) },
+      { ...valid, ct: `${"c".repeat(22)}+` },
       { ...valid, epk: undefined },
       { ...valid, epk: null },
       { ...valid, epk: "epk" },
       { ...valid, epk: { ...valid.epk, kty: "OKP" } },
       { ...valid, epk: { ...valid.epk, crv: "P-384" } },
       { ...valid, epk: { ...valid.epk, x: 1 } },
+      { ...valid, epk: { ...valid.epk, x: "short" } },
+      { ...valid, epk: { ...valid.epk, y: "y".repeat(44) } },
       { ...valid, epk: { ...valid.epk, y: undefined } },
     ]
-    for (const value of cases) expect(isSealedBox(value)).toBe(false)
+    for (const value of cases) {
+      expect(isSealedBox(value)).toBe(false)
+      expect(IntakeSealedBoxSchema.safeParse(value).success).toBe(false)
+    }
   })
 
   test("rejects an oversized ciphertext", () => {

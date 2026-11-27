@@ -86,7 +86,7 @@ export type RelayStream = {
   item: string | null
 }
 
-export type RelayStreamOptions = { timeoutMs?: number; signal?: AbortSignal }
+export type RelayStreamOptions = { timeoutMs?: number; signal?: AbortSignal; maxResponseBytes?: number }
 
 export type WaitOption = { wait?: boolean }
 
@@ -199,9 +199,11 @@ export function parsedInput<T>(schema: z.ZodType<T>, value: unknown, what: strin
   return parsed.data
 }
 
+const TENANT_ID = /^tn_[A-Za-z0-9]{8,40}$/
+
 export function createClient(options: ClientOptions): MehenClient {
   const transport = transportFor(vaultOrigin(options.vaultUrl), options)
-  if (options.tenant.length === 0) throw new TypeError("tenant is the workspace id the device was enrolled in.")
+  if (!TENANT_ID.test(options.tenant)) throw new TypeError("tenant must be a workspace id (tn_...) the device was enrolled in.")
   const credentials: Credentials = { tenant: options.tenant, signer: options.signer, ...(options.session ? { session: options.session } : {}) }
   const session = options.session ? { session: options.session } : {}
   const linked = linkedSchemas(transport.origin)
@@ -243,8 +245,8 @@ export function createClient(options: ClientOptions): MehenClient {
   // refusal nor the upstream's is a MehenTransport, its body cancelled.
   async function upstreamAnswer(sent: Sent): Promise<Response> {
     const { response } = sent
-    if (response.headers.has(ERROR_HEADER)) throw await refusalOf(transport, sent)
-    if (!response.headers.has(UPSTREAM_HEADER)) {
+    if (response.headers.get(ERROR_HEADER) === "1") throw await refusalOf(transport, sent)
+    if (response.headers.get(UPSTREAM_HEADER) !== "1") {
       await response.body?.cancel().catch(() => undefined)
       throw new MehenTransport("unexpected", `The vault answered the relay with HTTP ${response.status} but neither ${UPSTREAM_HEADER} nor ${ERROR_HEADER}, so it is not the upstream's answer. Whether the upstream received the request is unknown.`, response.status)
     }
@@ -272,7 +274,11 @@ export function createClient(options: ClientOptions): MehenClient {
   }
 
   async function relayStream(input: RelayInput, options: RelayStreamOptions = {}): Promise<RelayStream> {
-    const sent = await sendRelay(input, { ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}), ...(options.signal ? { signal: options.signal } : {}) })
+    const sent = await sendRelay(input, {
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.maxResponseBytes !== undefined ? { maxResponseBytes: options.maxResponseBytes } : {}),
+    })
     const { response } = sent
     return { kind: "stream", status: response.status, headers: upstreamHeaders(response), body: deadlineBody(transport, sent), item: response.headers.get(ITEM_HEADER) }
   }

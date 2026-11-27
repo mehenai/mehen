@@ -8,7 +8,7 @@
 // The steps are a Disk so a test can record their order.
 
 import { dlopen, FFIType } from "bun:ffi"
-import { closeSync, fchmodSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs"
+import { closeSync, existsSync, fchmodSync, fsyncSync, linkSync, openSync, renameSync, rmSync, writeSync } from "node:fs"
 import { dirname } from "node:path"
 
 const F_FULLFSYNC = 51
@@ -87,4 +87,40 @@ export function replaceDurably(disk: Disk, path: string, text: string): void {
 export function removeDurably(disk: Disk, path: string): void {
   disk.remove(path)
   disk.syncDir(dirname(path))
+}
+
+// Writes raw bytes durably to a unique temp file (O_EXCL, 0600, fsync) and
+// publishes it to `path` without overwriting an existing file (atomic hard
+// link + directory fsync). Throws EEXIST if `path` already exists.
+export function writeBytesDurablyOnce(path: string, bytes: Uint8Array): void {
+  const temp = `${path}.${crypto.randomUUID()}.tmp`
+  try {
+    const fd = openSync(temp, "wx", 0o600)
+    try {
+      fchmodSync(fd, 0o600)
+      let at = 0
+      while (at < bytes.byteLength) at += writeSync(fd, bytes, at)
+      syncFd(fd)
+    } finally {
+      closeSync(fd)
+    }
+    try {
+      linkSync(temp, path)
+    } catch (error) {
+      const code = (error as { code?: string }).code
+      if (code === "EPERM" || code === "EXDEV" || code === "ENOSYS" || code === "EOPNOTSUPP") {
+        if (existsSync(path)) {
+          const existsErr = new Error(`EEXIST: file already exists, link '${path}'`) as NodeJS.ErrnoException
+          existsErr.code = "EEXIST"
+          throw existsErr
+        }
+        renameSync(temp, path)
+      } else {
+        throw error
+      }
+    }
+    DISK.syncDir(dirname(path))
+  } finally {
+    rmSync(temp, { force: true })
+  }
 }

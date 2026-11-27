@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimes
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { addressFor, canonicalLocalOrigin, defaultDataDir, LocalConfigError, parsePort, resolveConfig } from "../src/config.ts"
+import { LOCAL_AUTH_HEADER, mintBootstrapHandoff, readLocalControlToken } from "../src/control-auth.ts"
 import { hardenProcess } from "../src/harden.ts"
 import { BOOTSTRAP_FILE, INSTANCE_FILE, LOCK_FILE, startLocalVault, type LocalVault } from "../src/host.ts"
 import { LocalBucket } from "../src/r2.ts"
@@ -179,15 +180,30 @@ describe("the host", () => {
     expect(await Bun.file(join(dataDir, BOOTSTRAP_FILE)).text()).toBe(code)
   })
 
-  test("the start page sends the browser to sign-up with the code in the fragment, on loopback only", async () => {
+  test("the start page requires a valid single-use handoff token and sends the browser to sign-up with the code in the fragment, on loopback only", async () => {
     const dataDir = join(scratch(), "vault")
     const vault = await startLocalVault({ dataDir, port: 0, hostname: "127.0.0.1", origin: null })
     started.push(vault)
     const code = (await Bun.file(join(dataDir, BOOTSTRAP_FILE)).text()).trim()
-    const start = await fetch(`${vault.origin}/local/v1/start`, { redirect: "manual" })
+
+    const unauth = await fetch(`${vault.origin}/local/v1/start`, { redirect: "manual" })
+    expect(unauth.status).toBe(403)
+    expect(await unauth.text()).not.toContain(code)
+
+    const handoff = mintBootstrapHandoff(dataDir)!
+    expect(handoff).toBeTruthy()
+    const start = await fetch(`${vault.origin}/local/v1/start?t=${encodeURIComponent(handoff)}`, { redirect: "manual" })
     expect(start.status).toBe(302)
     expect(start.headers.get("location")).toBe(`/signup#${code}`)
     expect(start.headers.get("cache-control")).toBe("no-store")
+    expect(start.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(start.headers.get("x-frame-options")).toBe("DENY")
+    expect(start.headers.get("cross-origin-resource-policy")).toBe("same-origin")
+
+    // Replaying the same single-use handoff token is refused.
+    const replay = await fetch(`${vault.origin}/local/v1/start?t=${encodeURIComponent(handoff)}`, { redirect: "manual" })
+    expect(replay.status).toBe(403)
+    expect(await replay.text()).not.toContain(code)
   })
 
   test("a client cannot pick its own address to slip the rate limits", async () => {
@@ -202,11 +218,20 @@ describe("the host", () => {
     expect(statuses.at(-1)).toBe(429)
   })
 
-  test("answers its state on loopback, to GET only", async () => {
-    const vault = await startLocalVault({ dataDir: join(scratch(), "vault"), port: 0, hostname: "127.0.0.1", origin: null }, FILE_ONLY)
+  test("answers full state on loopback only with X-Mehen-Local-Token, and minimal ok unauthenticated", async () => {
+    const dataDir = join(scratch(), "vault")
+    const vault = await startLocalVault({ dataDir, port: 0, hostname: "127.0.0.1", origin: null }, { ...FILE_ONLY, version: "0.4.0-test" })
     started.push(vault)
-    expect(await (await fetch(`${vault.origin}/local/v1/state`)).json()).toMatchObject({ origin: vault.origin, accounts: false, bootstrap: true, workspaces: [] })
-    expect((await fetch(`${vault.origin}/local/v1/state`, { method: "POST" })).status).toBe(404)
+    const unauth = await fetch(`${vault.origin}/local/v1/state`)
+    expect(unauth.status).toBe(200)
+    expect(unauth.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(await unauth.json()).toEqual({ ok: true, local: true })
+
+    const token = readLocalControlToken(dataDir)!
+    const authed = await fetch(`${vault.origin}/local/v1/state`, { headers: { [LOCAL_AUTH_HEADER]: token } })
+    expect(authed.status).toBe(200)
+    expect(await authed.json()).toMatchObject({ origin: vault.origin, accounts: false, bootstrap: true, version: "0.4.0-test", workspaces: [] })
+    expect((await fetch(`${vault.origin}/local/v1/state`, { method: "POST", headers: { [LOCAL_AUTH_HEADER]: token } })).status).toBe(404)
   })
 })
 

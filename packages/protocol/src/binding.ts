@@ -73,7 +73,9 @@ export type DestinationError =
 
 const DEFAULT_PORT: Record<Scheme, number> = { https: 443, http: 80, wss: 443, ws: 80 }
 
-const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
+const IPV4_OCTET = "(?:0|[1-9]\\d?|1\\d\\d|2[0-4]\\d|25[0-5])"
+const IPV4 = new RegExp(`^${IPV4_OCTET}(?:\\.${IPV4_OCTET}){3}$`)
+const NUMERIC_HOST = /^\d+(?:\.\d+)*$/
 const HOST_PATTERN = /^(\*\.)?([a-z0-9-]+\.)*[a-z0-9-]+$/
 
 export function parseDestination(method: string, url: string): { ok: true; destination: Destination } | { ok: false; error: DestinationError } {
@@ -190,10 +192,14 @@ function looseForms(path: string): string[] {
 export function validHostPattern(pattern: string): boolean {
   const p = pattern.toLowerCase()
   if (p.startsWith("[")) return /^\[[0-9a-f:.]+\]$/.test(p)
-  if (IPV4.test(p)) return true
+  if (NUMERIC_HOST.test(p)) return IPV4.test(p)
   if (!HOST_PATTERN.test(p) || p.length > 253) return false
-  // A wildcard must keep at least two labels: "*.com" would bind a TLD.
-  if (p.startsWith("*.")) return p.slice(2).includes(".")
+  // A wildcard must keep at least two labels: "*.com" would bind a TLD, and
+  // numeric labels like "*.127.0.0.1" are never valid wildcard DNS names.
+  if (p.startsWith("*.")) {
+    const suffix = p.slice(2)
+    return suffix.includes(".") && !NUMERIC_HOST.test(suffix)
+  }
   return true
 }
 

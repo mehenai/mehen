@@ -3,8 +3,9 @@
 // written once and never overwritten. Old dailies are pruned as the hosted
 // lifecycle rule does (35 days), monthlies kept for a year.
 
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
+import { writeBytesDurablyOnce } from "./durable.ts"
 
 const DAILY_DAYS = 35
 const MONTHLY_DAYS = 366
@@ -39,22 +40,26 @@ export class LocalBucket {
     if (existsSync(path)) throw new Error(`backup ${key} already exists and is never overwritten`)
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : value
-    const temporary = `${path}.partial`
-    writeFileSync(temporary, bytes, { mode: 0o600 })
-    renameSync(temporary, path)
+    try {
+      writeBytesDurablyOnce(path, bytes)
+    } catch (error) {
+      if ((error as { code?: string }).code === "EEXIST") throw new Error(`backup ${key} already exists and is never overwritten`)
+      throw error
+    }
     return { key, size: bytes.length }
   }
 
   // Removes dailies older than 35 days and monthlies older than a year,
-  // judged by when the file was written.
+  // judged by when the file was written. Never follows symlinks.
   prune(now = Date.now()): number {
     let removed = 0
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name)
-        const info = statSync(path)
+        const info = lstatSync(path)
+        if (info.isSymbolicLink()) continue
         if (info.isDirectory()) walk(path)
-        else if (now - info.mtimeMs > (relative(this.dir, path).split(sep).includes("monthly") ? MONTHLY_DAYS : DAILY_DAYS) * DAY_MS) {
+        else if (info.isFile() && now - info.mtimeMs > (relative(this.dir, path).split(sep).includes("monthly") ? MONTHLY_DAYS : DAILY_DAYS) * DAY_MS) {
           rmSync(path)
           removed++
         }

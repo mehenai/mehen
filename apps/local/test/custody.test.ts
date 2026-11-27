@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join, relative } from "node:path"
+import { LOCAL_AUTH_HEADER, readLocalControlToken } from "../src/control-auth.ts"
 import { ENCLAVE_KEY_FILE, KEYRING_MARKER, KEYS_FILE, SEALED_FILE, type CustodyHost, loadSecrets, storedData } from "../src/custody.ts"
 import { DISK, type Disk } from "../src/durable.ts"
 import { startLocalVault, type LocalVault } from "../src/host.ts"
@@ -35,8 +36,8 @@ async function linuxHost(root: string, extra: Record<string, string> = {}): Prom
   const store = join(root, "store")
   mkdirSync(bin)
   mkdirSync(store)
-  await fakeSecretTool(bin)
-  const host: CustodyHost = { platform: "linux", env: { PATH: bin, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", FAKE_SECRET_TOOL_DIR: store, ...extra }, helper: null }
+  const tool = await fakeSecretTool(bin)
+  const host: CustodyHost = { platform: "linux", env: { PATH: bin, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", FAKE_SECRET_TOOL_DIR: store, ...extra }, helper: null, secretTool: tool }
   return { host, store, secrets: (dataDir) => keyringSecrets(store, { service: "mehen-local", "vault-id": vaultIdOf(dataDir) }) }
 }
 
@@ -124,7 +125,48 @@ describe("the keyring on Linux", () => {
     expect((await loadSecrets(noBus, { ...host, env: { PATH: host.env.PATH } })).custody).toBe("file")
     expect(mode(join(noBus, KEYS_FILE))).toBe(0o600)
     const noTool = vaultDir(root, "other")
-    expect((await loadSecrets(noTool, { ...host, env: { ...host.env, PATH: join(root, "nowhere") } })).custody).toBe("file")
+    expect((await loadSecrets(noTool, { ...host, secretTool: null })).custody).toBe("file")
+  })
+
+  test("ignores an untrusted secret-tool injected via PATH", async () => {
+    const root = scratch()
+    const bin = join(root, "hijack-bin")
+    const store = join(root, "hijack-store")
+    mkdirSync(bin)
+    mkdirSync(store)
+    await fakeSecretTool(bin)
+    const dataDir = vaultDir(root)
+    const host: CustodyHost = {
+      platform: "linux",
+      env: { PATH: bin, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent/bus", FAKE_SECRET_TOOL_DIR: store },
+      helper: null,
+    }
+    const loaded = await loadSecrets(dataDir, host)
+    expect(loaded.custody).toBe("file")
+    expect(existsSync(join(store, "args.log"))).toBe(false)
+  })
+
+  test("refuses keys.json with group/world permissions or symlink, and enforces strict custody", async () => {
+    const root = scratch()
+    const wide = vaultDir(root, "wide")
+    writeFileSync(join(wide, KEYS_FILE), JSON.stringify(OLD), { mode: 0o644 })
+    chmodSync(join(wide, KEYS_FILE), 0o644)
+    await expect(loadSecrets(wide, FILE_ONLY)).rejects.toThrow(/keys.json: it is not a private file/)
+
+    const target = join(root, "real-keys.json")
+    writeFileSync(target, JSON.stringify(OLD), { mode: 0o600 })
+    const linked = vaultDir(root, "linked")
+    symlinkSync(target, join(linked, KEYS_FILE))
+    await expect(loadSecrets(linked, FILE_ONLY)).rejects.toThrow(/keys.json: it is not a private file/)
+
+    const strictDir = vaultDir(root, "strict")
+    await expect(loadSecrets(strictDir, { ...FILE_ONLY, strict: true })).rejects.toThrow(/Strict custody/)
+    expect(existsSync(join(strictDir, KEYS_FILE))).toBe(false)
+
+    const strictFail = vaultDir(root, "strict-fail")
+    const { host } = await linuxHost(scratch(), { FAKE_SECRET_TOOL_STORE: "fail" })
+    await expect(loadSecrets(strictFail, { ...host, strict: true })).rejects.toThrow(/Strict custody/)
+    expect(existsSync(join(strictFail, KEYS_FILE))).toBe(false)
   })
 
   test("a keyring that refuses the item, or cannot be asked, leaves the keys in keys.json", async () => {
@@ -357,12 +399,15 @@ describe("a vault that is not new never gets new keys", () => {
 })
 
 describe("the host reports its custody", () => {
-  test("in its state and at /local/v1/state", async () => {
+  test("in its state and at authenticated /local/v1/state", async () => {
     const root = scratch()
-    const vault = await startLocalVault(config(join(root, "vault")), { custody: await macHost(root) })
+    const dataDir = join(root, "vault")
+    const vault = await startLocalVault(config(dataDir), { custody: await macHost(root) })
     started.push(vault)
     expect(vault.state().custody).toBe("secure-enclave")
-    expect(await (await fetch(`${vault.origin}/local/v1/state`)).json()).toMatchObject({ custody: "secure-enclave" })
+    expect(await (await fetch(`${vault.origin}/local/v1/state`)).json()).toEqual({ ok: true, local: true })
+    const token = readLocalControlToken(dataDir)!
+    expect(await (await fetch(`${vault.origin}/local/v1/state`, { headers: { [LOCAL_AUTH_HEADER]: token } })).json()).toMatchObject({ custody: "secure-enclave" })
   })
 })
 
