@@ -14,7 +14,7 @@ It is the only standing approval that covers sends and deletes, and the only one
 
 ## Switched on per workspace
 
-Mandates are switched on workspace by workspace. Where they are off, every mandate route answers `not_found` as an unknown route does, `mehen mandate` says "This workspace has no mandates: they are not switched on here, or this vault is older than them.", machine pages have no **Carry on without asking** card and no ask carries `mandateCover`. Every held request asks as usual. A managed workspace has none: its platform decides what each machine may do without asking, and a mandate request there is refused with `forbidden`. In a frozen workspace, proposing, signing and resuming are refused with `frozen`, and nothing is covered.
+Mandates are on by default in a local vault (`mehen up` or `mehen serve`), and switched on workspace by workspace on Mehen Cloud. Where they are off, every mandate route answers `not_found` as an unknown route does, `mehen mandate` says "This workspace has no mandates: they are not switched on here, or this vault is older than them.", machine pages have no **Carry on without asking** card and no ask carries `mandateCover`. Every held request asks as usual. A managed workspace has none: its platform decides what each machine may do without asking, and a mandate request there is refused with `forbidden`. In a frozen workspace, proposing, signing and resuming are refused with `frozen`, and nothing is covered.
 
 ## What a mandate names
 

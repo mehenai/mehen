@@ -38,7 +38,7 @@ If you got the request wrong and the human has not decided yet, send the correct
 mehen fetch linear-work POST https://api.linear.app/graphql -d @comment-fixed.json --replaces apr_7Hq2 --json
 ```
 
-The old ask must be this machine's own, still open, not part of a plan, and to the same credential, method, host and path; anything else is `bad_request`. When the new request is held, the old ask reads `superseded` and cannot be approved; hand over the new ask and wait on it. `mehen wait` on the old id ends at once with `superseded` (exit 5) and `next.command` naming the newer one. Without `--replaces`, a second ask stays open beside the first and the human sees both. Where deciding asks together is switched off, `--replaces` is refused with `forbidden`, "Replacing an ask is not available yet.": send the request again without it.
+The old ask must be this machine's own, still open, not part of a plan, and to the same credential, method, host and path; anything else is `bad_request`. When the new request is held, the old ask reads `superseded` and cannot be approved; hand over the new ask and wait on it. `mehen wait` on the old id ends at once with `superseded` (exit 5) and `next.command` naming the newer one. Without `--replaces`, a second ask stays open beside the first and the human sees both. Deciding asks together (and `--replaces`) is on by default in a local vault (`mehen up` or `mehen serve`) and switched on workspace by workspace on Mehen Cloud; where it is off, `--replaces` is refused with `forbidden`, "Replacing an ask is not available yet.": send the request again without it.
 
 ## Several writes at once
 
@@ -62,7 +62,7 @@ When a task needs several writes the human must approve, ask for them together i
 4. `mehen wait bnd_... --timeout 60 --json` returns once none of the requests waits: exit 0 when all were approved, 5 when any was denied, stopped or replaced. The approved ones stay usable either way, and `next.say` names them.
 5. Send each approved request with its `repeat` (MCP: pass its `fetch` to `vault_fetch` as it is). Do not change a byte.
 
-The human may approve some and deny others, so treat each request on its own. A request the plan marked `refused` was refused by rule: do not retry it. Where deciding asks together is switched off, `mehen plan submit` answers `forbidden`, "Asking for several requests at once is not available yet.": send the requests one by one.
+The human may approve some and deny others, so treat each request on its own. A request the plan marked `refused` was refused by rule: do not retry it. Bundles are on by default in a local vault and switched on workspace by workspace on Mehen Cloud; where deciding asks together is switched off, `mehen plan submit` answers `forbidden`, "Asking for several requests at once is not available yet.": send the requests one by one.
 
 Several asks you sent one at a time, from the same machine, task and credential, also come together: `mehen pending` follows them with one line per group, `3 asks from build-box: review together at <url>; the page shows code K7QM3P`, and `--json` adds `groups`, each with its `code`. A held request in a group prints the same link and code on its block's `group:` line. The human may decide them on that page with one passkey, or one by one. [Approvals](../concepts/approvals.md#deciding-several-together) says what is never decided together.
 

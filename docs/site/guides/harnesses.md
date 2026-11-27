@@ -1,6 +1,6 @@
 ---
 title: Register mehen with each agent
-question: How do I add the MCP server and the skill to Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop or any MCP client?
+question: How do I add the MCP server and the skill to Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline, Zed or any MCP client?
 section: guides
 covers: both
 order: 40
@@ -16,7 +16,7 @@ Every agent talks to the vault through `mehen`, either as a command or as `mehen
 mehen setup --json
 ```
 
-It registers one `mehen` MCP server and the skill in every agent it finds: Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code and Claude Desktop. It writes user settings only, never a project's, with the absolute path of the `mehen` binary, and installs the skill in both Agent Skills locations. Running it again is harmless.
+It registers one `mehen` MCP server and the skill in every agent it finds: Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline and Zed. It writes user settings only, never a project's, with the absolute path of the `mehen` binary, and installs the skill in both Agent Skills locations. Running it again is harmless.
 
 The report lists, per agent, `mcp`, `reason`, `skill`, `skillReason` and `restart`, and a `skills` list with each entry's `status` and `reason`:
 
@@ -35,12 +35,34 @@ Reload or restart each agent as `restart` says; the `vault_*` tools arrive then.
 mehen setup --agent claude-code --json
 ```
 
-The names are `claude-code`, `codex`, `cursor`, `pi`, `gemini`, `opencode`, `vscode` and `claude-desktop`; repeat `--agent` for several. Use the same `MEHEN_HOME` and workspace limit as the intended identity. VS Code setup targets the default user profile only; for another profile, ask the human which client and profile to register.
+The names are `claude-code`, `codex`, `cursor`, `pi`, `gemini`, `opencode`, `vscode`, `claude-desktop`, `antigravity`, `windsurf`, `cline` and `zed`; repeat `--agent` for several. Use the same `MEHEN_HOME` and workspace limit as the intended identity. VS Code setup targets the default user profile only; for another profile, ask the human which client and profile to register.
 
 Other options:
 
 - `--dry-run` previews and writes nothing; `--remove` undoes the entries setup still owns. Setup keeps a first-change backup beside every config it changes until `--remove` restores its entry.
 - `--workspaces <a,b>` requests a narrower entry ([Several workspaces on one machine](several-workspaces.md)); when an existing entry keeps a wider environment, `--reset-env` rebuilds it, with the human's agreement.
+
+## Per-agent paths and verification
+
+| Agent | Setup method | Config file / skills folder | Guard hooks | After setup |
+| --- | --- | --- | --- | --- |
+| Claude Code | Auto (`--agent claude-code`) | `~/.claude.json`, `~/.claude/skills` | Yes (`mehen guard install` + `/sandbox`) | Restart Claude Code; check `vault_status` |
+| Codex (CLI and app) | Auto (`--agent codex`) | `~/.codex/config.toml`, `~/.agents/skills` | Yes (`~/.codex/hooks.json`; trust in `/hooks`; use MCP tools outside shell sandbox) | Restart Codex; trust `/hooks`; check `vault_status` |
+| Cursor | Auto (`--agent cursor`) | `~/.cursor/mcp.json`, `~/.agents/skills` | Yes (`~/.cursor/hooks.json`, fail-closed) | Reload Cursor window; check MCP tools |
+| Gemini CLI | Auto (`--agent gemini`) | `~/.gemini/settings.json`, `~/.agents/skills` | No | Restart Gemini CLI; check `vault_status` |
+| OpenCode | Auto (`--agent opencode`) | `~/.config/opencode/opencode.json`, `~/.agents/skills` | No | Restart OpenCode; check `vault_status` |
+| pi | Auto (`--agent pi`) | `~/.pi/agent/mcp.json`, `~/.agents/skills` | Yes (`~/.pi/agent/extensions`) | Run `/reload` or restart pi |
+| VS Code | Auto (`--agent vscode`) | Default user profile `mcp.json` | No | Reload VS Code window |
+| Claude Desktop | Auto (`--agent claude-desktop`) | `claude_desktop_config.json` (no skill folder; draws MCP cards; `inspect,connect` toolsets) | No | Quit and reopen Claude Desktop |
+| Antigravity | Auto (`--agent antigravity`) | `~/.gemini/antigravity/mcp_config.json`, `~/.agents/skills` | No | Reload MCP servers in Antigravity |
+| Windsurf | Auto (`--agent windsurf`) | `~/.codeium/windsurf/mcp_config.json`, `~/.agents/skills` | No | Reload Windsurf MCP servers |
+| Cline | Auto (`--agent cline`) | `cline_mcp_settings.json` (VS Code globalStorage), `~/.agents/skills` | No | Reload Cline MCP servers |
+| Zed | Auto (`--agent zed`) | `~/.config/zed/settings.json` (`context_servers`), `~/.agents/skills` | No | Restart Zed |
+| Roo Code / other JSON MCP clients | `mehen setup --mcp-file <path> --json` | Client's `mcpServers` JSON file | No | Reload client MCP servers |
+| Other non-standard clients | `mehen setup --print --json` | Add the printed stdio command to client settings | No | Restart client |
+| Generic shell agents and cron jobs | CLI directly (no MCP needed) | Uses `~/.local/bin/mehen` (or Homebrew path) directly; set `MEHEN_SESSION` | Optional (`mehen hook check`) | Run `mehen status --json` and `mehen doctor` |
+
+To verify any MCP client after restarting, ask the agent to call `vault_status` (or `vault_doctor` when the `inspect` toolset is enabled). It should return your active workspace with `check.ok: true` and no error.
 
 ## Claude Desktop and the Codex app
 
@@ -50,14 +72,14 @@ Other options:
 
 ## Any other MCP client
 
-- **A JSON client that reads `mcpServers`:** `mehen setup --mcp-file <path> --json` writes `mcpServers.mehen` into that file.
+- **A JSON client that reads `mcpServers`:** `mehen setup --mcp-file <path> --json` writes `mcpServers.mehen` into that file. For example, for a custom JSON config path: `mehen setup --mcp-file ~/.config/my-agent/mcp.json --json`.
 - **Anything else:** `mehen setup --print --json` (or `--format toml`) prints the entry and writes nothing. Give it to the human to add; do not edit their configuration yourself.
 
 Command names and configuration locations vary by client and version; check the client's own documentation for where an entry goes. Never work round a skipped or failed entry by writing an unrestricted server by hand.
 
 ## The skill
 
-The skill is what Claude and pi agents load: the rules, the commands and what to tell the human. It is served at [`/skill.md`](/skill.md) (rendered at [The skill](../skill.md)), and `mehen setup` installs and refreshes it. An agent without skills can be given the `AGENTS.md` snippet at its end instead.
+The skill is what Claude, Codex, Cursor, Gemini CLI, OpenCode, pi, Antigravity, Windsurf, Cline and Zed agents load: the rules, the commands and what to tell the human. It is served at [`/skill.md`](/skill.md) (rendered at [The skill](../skill.md)), and `mehen setup` installs and refreshes it. An agent without skills can be given the [`AGENTS.md` snippet](../reference/agent-reference.md#agentsmd-snippet) instead.
 
 ## Session labels
 

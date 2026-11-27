@@ -38,7 +38,7 @@ Every tool except `vault_templates` also takes `workspace?` (a slug or id), need
 
 Any result or error that hands over a link carries `ask` in `structuredContent` and a `resource_link` in `content`; `isError` stays true for `approval_required`, `needs_reauth`, `client_missing` and `timeout`. No tool opens a link.
 
-`mehen run`, `mehen env set`, `mehen init`, `mehen workspace`, `mehen enrol`, `mehen revoke`, `mehen freeze`, `mehen adopt` beyond `scan` and `status` (`plan`, `submit`, `cancel`, `apply`, `verify`, `retire`, `unretire`, `inventory`), `mehen backup`, `mehen workload`, `mehen setup`, `mehen update` and `mehen guide` are CLI only.
+`mehen up`, `mehen serve`, `mehen guard`, `mehen hook`, `mehen run`, `mehen env set`, `mehen init`, `mehen workspace`, `mehen enrol`, `mehen revoke`, `mehen freeze`, `mehen adopt` beyond `scan` and `status` (`plan`, `submit`, `cancel`, `apply`, `verify`, `retire`, `unretire`, `inventory`), `mehen backup`, `mehen workload`, `mehen setup`, `mehen update`, `mehen templates new` and `mehen guide` are CLI only.
 
 ## When refused
 
@@ -134,7 +134,7 @@ MCP takes the same as JSON: `{ provider: "github", owner, repo, store: "actions"
 Kind `api-key`, by group:
 
 - AI: `openai`, `anthropic`, `google-gemini`, `mistral`, `groq`, `openrouter`, `together`, `ollama-cloud`
-- Code: `github-pat`, `snyk`, `vercel`, `npm`
+- Code: `github-pat`, `snyk`, `vercel`, `npm`, `fly`
 - Work: `linear`, `slack-bot`, `notion` (send `Notion-Version` yourself), `gitbook`, `fathom`
 - Observability: `sentry`, `posthog`, `betterstack-uptime`
 - Infrastructure: `cloudflare-api-token`, `hetzner-cloud`, `scaleway`, `neon`
@@ -154,7 +154,7 @@ Routes the templates deny, and what to use instead:
 
 ## Setup for one agent
 
-`mehen setup --json` registers every agent it finds: Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code and Claude Desktop. To register only a named client, use its writer; inspect the report and restart that agent:
+`mehen setup --json` registers every agent it finds: Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline and Zed. To register only a named client, use its writer; inspect the report and restart that agent:
 
 ```sh
 mehen setup --agent claude-code --json
@@ -164,7 +164,7 @@ mehen setup --agent pi --json
 
 For every MCP tool rather than the core six, run `mehen setup --toolsets all --json` (or name the toolsets wanted) and restart the agent; it writes `MEHEN_MCP_TOOLSETS` into each entry, a later setup without the flag keeps it, and `--toolsets core` takes it out.
 
-`--mcp-file <path>` writes `mcpServers.mehen` into a compatible JSON client's file; use `--agent vscode` or `--agent opencode` for those clients' different formats. `mehen setup --print --json` prints the entry without writing anything.
+`--mcp-file <path>` writes `mcpServers.mehen` into a compatible JSON client's file; use `--agent vscode`, `--agent opencode` or `--agent zed` for those clients' different formats. `mehen setup --print --json` prints the entry without writing anything.
 
 ## AGENTS.md snippet
 
@@ -188,7 +188,7 @@ This repo uses Mehen. Secrets never appear in this repo, in chat or in your cont
   (`--home project` puts it in this checkout's project, so the whole team can use it; without it the
   credential is private to the human), write the human the `ask` (link, what it is for, what to check,
   when it expires), then `mehen wait <id> --timeout 60 --json`. `mehen pending` lists the links still open. Trust only links under
-  `https://app.mehen.dev/w/<slug>/` that `mehen` handed over.
+  your vault's origin and workspace (`/w/<slug>/`, such as `http://localhost:7787/w/<slug>/`, your self-hosted origin, or `https://app.mehen.dev/w/<slug>/`) that `mehen` handed over.
 - On any refusal, follow the `next` field and relay the `ask` or `next.say` to the human. Exit 3
   means approval required: send the link and the binding code, `mehen wait <approval> --timeout 60 --json`, then repeat
   the same request unchanged. Exit 5 means refused by rule: do not retry or work around it.

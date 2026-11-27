@@ -15,14 +15,14 @@ Mehen lets an agent use your API keys without ever receiving them. The agent ask
 ## Run it on your machine
 
 ```sh
-curl -fsSL https://mehen.dev/install | sh && mehen up
+curl -fsSL https://mehen.dev/install | sh -s -- --up
 ```
 
-Or, with Node.js: `npx @mehenai/cli up` (or `npm create mehen`).
+Or, with Node.js: `npx @mehenai/cli up` (or `npm create mehen`), or Homebrew: `brew install mehenai/tap/mehen && mehen up`.
 
-`mehen up` starts a vault on this machine at `http://localhost:7787`, opens a page where you make a passkey and your workspace, enrols this machine and wires your agents, with guard hooks that stop them reading `.env` files. On one machine it keeps keys out of model context, transcripts, logs, shell history, `.env` files and unbound hosts; to move the vault's files off the agent's machine too, [run it on another machine](start/another-machine.md).
+`--up` installs `mehen` into `~/.local/bin` and runs `mehen up` straight away in the same command. `mehen up` starts a vault on this machine at `http://localhost:7787`, opens a page where you make a passkey and your workspace, enrols this machine and wires your agents, with guard hooks that stop them reading `.env` files. On one machine it keeps keys out of model context, transcripts, logs, shell history, `.env` files and unbound hosts; to move the vault's files off the agent's machine too, [run it on another machine](start/another-machine.md). Prefer to inspect the script first, or run install and setup in two steps? [Start here](start.md) shows how.
 
-[Start here](start.md)
+[Start here](start.md) · [Troubleshooting](start/troubleshooting.md)
 
 ## Paste this to your agent
 

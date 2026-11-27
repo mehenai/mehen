@@ -43,7 +43,9 @@ Each file is backed up once, to `<file>.mehen-backup`, before Mehen first change
 - key and certificate stores (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.kdbx`) and SSH private keys (`id_ed25519` and the like; a `.pub` is fine);
 - `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.pgpass` and `.my.cnf`;
 - CLI logins: `gh`, kubeconfig, talosconfig, the gcloud application default credentials, the Cloudflare command line's and Docker's;
-- anything under `~/.aws`, `~/.ssh`, `~/.gnupg`, Mehen's own `~/.config/mehen`, and the local vault's data folder.
+- anything under `~/.aws`, `~/.ssh`, `~/.gnupg`, Mehen's own `~/.config/mehen`, and the local vault's data folder;
+- process environment files (`/proc/self/environ`, `/proc/<pid>/environ`);
+- shell globs targeting secret files (such as `.env*`, `*.pem`, `*.key`) and recursive `grep` searches (`grep -r` / `grep -R`) into secret folders; ripgrep (`rg`) is blocked when given explicit secret file or glob arguments.
 
 **How it reads a shell command.** The guard is a guardrail against an agent reading a key file by accident, or because a page or a file told it to, through the shell. It is not a sandbox. It reads the command line and nothing else: an agent that runs an interpreter (`python3 -c 'open(".env").read()'`, `node -e`, a script it wrote) is not inspected, and a program determined to read a file can always disguise it. Mehen's protection is that agents never hold keys: the vault makes the call with the key, and the agent sees a placeholder.
 
@@ -76,7 +78,7 @@ Within the grammar:
 - A program that reads files, fed by `xargs` or run by `find -exec` or `-execdir`, reads what `find` selects. The guard follows one form: `find [-H|-P] <start>... <tests>... [-print|-print0] | xargs [-0] <program> [args]`, or the same `find` with `-exec` or `-execdir <program> [args] {} +` or `\;` as its one, last action. The tests are `-name`, `-iname`, `-path`, `-ipath`, `-type f`, `d` or `l`, `-maxdepth` and `-mindepth`, joined by `-a`. It walks each start as `find` would, within the same bounds and skipping the same folders as `grep -r`, so the two behave alike, and judges every entry the tests select as the program would open it: from the program's own folder for `xargs` (an `env -C` or `cd` before `find` moves only `find`), from `find`'s folder for `-exec`, from the folder that holds the entry as `find` reaches it for `-execdir` (for a start that is a link, the link's own folder), links followed. A name with a blank, a quote or a backslash, which plain `xargs` would split, is stopped unless `-print0` and `xargs -0` come together, and either without the other is stopped. Anything else feeding a program that reads files is stopped: `-L`, `-follow`, `-o`, `!`, `-not`, parentheses, `-regex`, `-prune`, `-printf`, `-ls`, `-fprint`, `-delete` or any other test or action, more than one action, an action before a test, `xargs -I`, `-J`, `-a`, `-E` or `-d`, a start, pattern or other test value only the shell knows, a POSIX class in a pattern, a walk past the bounds, or an input that is not such a `find` (`git ls-files | xargs cat`). A `find` that feeds nothing that reads (`find . -name '*.tmp' -delete`, `| xargs rm`) is not checked.
 - The walks for `grep -r` and `find` do not go into folders named `.git`, `node_modules`, `.venv`, `venv` or `__pycache__`, which make up most of a typical tree. Neither is checked inside them, but grep and the program `find` feeds still read them, so a key file kept in one of them can reach the agent. Only folders are skipped, and a folder you name on the command line is walked whatever it is called.
 
-**Printing the environment or a key variable:** `env`, `printenv`, `set`, `export`, `declare`, `typeset`, `local` or `readonly` with no names; `printenv`, `echo` or `printf` of a key variable; `declare -p` and its kin with a key variable or a name only the shell knows; and `ps e`, which prints other processes' environments.
+**Printing the environment or a key variable:** `env`, `printenv`, `set`, `export` (including `export -p`), `declare` (including `declare -px`), `typeset`, `local` or `readonly` with no names; `printenv`, `echo` or `printf` of a key variable; `declare -p` and its kin with a key variable or a name only the shell knows; and `ps e`, which prints other processes' environments.
 
 **Putting a key into a command or a file:** a command, or a write or edit, that carries a PEM private key, a URL with a password in it, or a token that starts like a provider key (`sk-`, `ghp_` and the others Mehen knows) followed by a random-looking tail. Mehen's own placeholders are not keys and pass.
 
@@ -117,6 +119,20 @@ What is not checked:
 Cursor also loads Claude Code's hooks from `~/.claude/settings.json` while its "Include Third-Party Plugins, Skills, and Other Configs" setting is on, which it is by default. Mehen's Claude Code hooks then run in Cursor beside its Cursor hooks; a denial from either blocks the call.
 
 With Cursor's hooks failing closed, uninstall in order: run `mehen guard remove` before you delete the `mehen` binary, or Cursor blocks every shell command, read and write until you take Mehen's entries out of `~/.cursor/hooks.json` by hand.
+
+## What protects agents without guard hooks
+
+`mehen guard install` writes pre-tool hooks for Claude Code, pi, Cursor and Codex today. If you use Gemini CLI, OpenCode, Antigravity, Windsurf, Cline, Zed, VS Code or Claude Desktop, the real security boundary still holds:
+
+| Protection | Claude Code / pi / Cursor / Codex | Gemini CLI / OpenCode / Antigravity / Windsurf / Cline / Zed / VS Code |
+| --- | --- | --- |
+| Vault destination bindings, policy holds, passkey approvals, response scrubbing | Yes | Yes |
+| Placeholders through `mehen run` (no real keys in `.env`) | Yes | Yes |
+| Retiring local `.env` files with [`mehen adopt`](adopt.md) so no plaintext keys sit on disk | Yes | Yes |
+| Pre-tool blocking of `.env` / key-file reads and pasted tokens | Yes (`mehen guard install`) | Not built into the harness yet (integrate `mehen hook check` where supported) |
+| OS sandbox blocking the agent's shell from the local vault folder | Claude Code (`/sandbox` + `mehen guard install`) | Harness-specific (for strongest isolation, [run the vault on another machine](../start/another-machine.md)) |
+
+Moving existing secrets out of `.env` files with [`mehen adopt`](adopt.md) and retiring the old files removes the main thing an agent without guard hooks could accidentally read.
 
 ## Another harness
 

@@ -2,17 +2,34 @@
 
 An agent uses your API keys without ever receiving them.
 
-Mehen is a vault for AI agents. You put a key in once, through the vault's own page, and bind it to the hosts it may go to. When an agent (Claude Code, Codex, Cursor, pi, a cron job) needs to call an API, it asks Mehen to make the call. Mehen adds the key on the way out, only to a host the key is bound to, and scrubs the key from the response. The agent sees the result and never the key: not in its context, its transcript, its logs, its shell history or a `.env` file.
+Mehen is a vault for AI agents. You put a key in once, through the vault's own page, and bind it to the hosts it may go to. When an agent (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, pi, VS Code, Claude Desktop, Antigravity, Windsurf, Cline, Zed, a cron job) needs to call an API, it asks Mehen to make the call. Mehen adds the key on the way out, only to a host the key is bound to, and scrubs the key from the response. The agent sees the result and never the key: not in its context, its transcript, its logs, its shell history or a `.env` file.
 
 It is open source under the Apache 2.0 licence, and it runs on your own machine.
 
 ```sh
-curl -fsSL https://mehen.dev/install | sh && mehen up
+curl -fsSL https://mehen.dev/install | sh -s -- --up
 ```
 
 or, with Node.js, `npx @mehenai/cli up` (or `npm create mehen`), which runs the same signed installer the first time. From 0.5.0, Homebrew installs it too: `brew install mehenai/tap/mehen && mehen up`.
 
-`mehen up` starts a vault on this machine at `http://localhost:7787`, opens a page where you make a passkey and your workspace, enrols this machine, registers Mehen with the agents it finds and installs guard hooks that stop them reading `.env` files. The docs are at **https://docs.mehen.dev**, starting with [Run Mehen on your machine](https://docs.mehen.dev/start).
+`--up` installs `mehen` into `~/.local/bin` and runs `mehen up` straight away in the same command, without waiting for a new shell. `mehen up` starts a vault on this machine at `http://localhost:7787`, opens a page where you make a passkey and your workspace, enrols this machine, registers Mehen with the agents it finds and installs guard hooks that stop them reading `.env` files. Afterwards, run `mehen adopt scan` to find existing keys on this machine, or `mehen doctor` to check every part of your setup.
+
+The docs are at **https://docs.mehen.dev**, starting with [Run Mehen on your machine](https://docs.mehen.dev/start), [Troubleshooting](https://docs.mehen.dev/start/troubleshooting), [Backups](https://docs.mehen.dev/guides/backup) and [Local or Cloud](https://docs.mehen.dev/start/local-or-cloud).
+
+### Inspect, verify, or build from source
+
+Prefer not to pipe `curl` directly into `sh`?
+
+- **Inspect first:** download the script, read it, then run it:
+  ```sh
+  curl -fsSL https://mehen.dev/install -o install.sh
+  less install.sh
+  sh install.sh --up
+  ```
+- **What the installer checks:** `install.sh` checks both compressed and uncompressed SHA-256 checksums against `https://mehen.dev/dl/latest.json`, requires `openssl` to verify the manifest's ES256 signature (failing closed if `openssl` is missing unless `--insecure-skip-sig` is passed), runs a post-unpack `mehen version --json` smoke test, refuses `sudo` (so user files stay owned by you), and configures `PATH` for zsh, bash and fish (`~/.config/fish/conf.d/mehen.fish`).
+- **Installer flags and variables:** `--up` (`MEHEN_UP=1`, run `mehen up` after installing), `--uninstall` (remove the binary, sidecars and shell PATH lines), `--dir <path>` (`MEHEN_INSTALL_DIR`), `--no-rc` (`MEHEN_NO_RC=1`), `--version <v>` (`MEHEN_VERSION`), `--force` (`MEHEN_FORCE=1`), `--quiet` (`MEHEN_QUIET=1`), `--insecure-skip-sig` (explicit flag only, no environment variable), `--yes`.
+- **Two-step install:** run `curl -fsSL https://mehen.dev/install | sh`, then open a new shell (or run `~/.local/bin/mehen up`).
+- **Build from source:** clone this repo with [Bun](https://bun.sh) 1.4.2+ and run `bun install && bun run install:local` to compile and install `~/.local/bin/mehen` locally without downloading a release binary.
 
 ## What it looks like
 
@@ -102,14 +119,14 @@ A business can also build on Mehen as a platform and keep its own users' keys in
 - Every credential has a destination. A request to any other host is refused before anything is sent, whatever the agent was told.
 - Approvals are bound to a digest of the exact request and signed with a passkey.
 - Scrubbing has limits: it catches the key raw, URL-encoded, JSON-escaped and in supported base64 forms, not arbitrary transformations, and not values shorter than six characters.
-- On one machine, the vault's files are readable by programs running as you. The default local setup keeps keys out of the model's context, transcripts, logs, shell history and `.env` files, and stops an agent sending a key to a host it is not bound to, but it does not stop a determined program running as you from reading or editing the vault's own files. Running the vault on another machine, or turning on Claude Code's sandbox (then `mehen guard install` keeps the agent's shell out of the vault's data folder), closes that. A separate-user mode is planned.
+- On one machine, the local vault seals its root and seal keys in the macOS Secure Enclave, stores them in the Secret Service login keyring on Linux desktops, or falls back to a mode `0600` file on headless Linux (use `mehen serve --custody=strict` to refuse plaintext fallback). It also blocks outbound relay and OAuth requests to private/loopback/IMDS addresses (SSRF protection) and requires an authenticated single-use handoff token for `/local/v1/start` during first-run signup. Even so, because the Secure Enclave unwrap has no Touch ID prompt and an unlocked keyring is readable within your desktop session, a determined program running as you can still read or edit the vault's files. Running the vault on another machine, or turning on Claude Code's sandbox (then `mehen guard install` keeps the agent's shell out of the vault's data folder), closes that. A separate-user mode is planned.
 - Whoever can deploy the vault's code or change its files can read every secret while it is used: Cloudflare and the operator for Mehen Cloud, you and your machine for a vault you run.
 
 The [threat model](https://docs.mehen.dev/security/threat-model) goes attacker by attacker. To report a vulnerability, write to security@mehen.dev; [SECURITY.md](SECURITY.md) says how.
 
 ## Platforms
 
-The `mehen` command line runs on macOS, and on Linux with glibc (WSL included), on arm64 and x64. Windows and musl-based Linux are not supported yet. Install with the script above or through npm (`npx @mehenai/cli up` or `npm create mehen`), both of which run the same signed installer and check the binary's SHA-256. Each release is also on [GitHub Releases](https://github.com/mehenai/mehen/releases) with its signed manifest and a `SHA256SUMS`, and the self-hosted vault as an image, `ghcr.io/mehenai/mehen`. From 0.5.0 it is also on Homebrew, `brew install mehenai/tap/mehen` (macOS and glibc Linux), and a Homebrew install is updated by `brew upgrade mehen` rather than by itself. The unscoped npm package called `mehen` is an unrelated tool.
+The `mehen` command line runs on macOS, and on Linux with glibc (WSL included), on arm64 and x64. Windows and musl-based Linux are not supported yet. Install with the script above or through npm (`npx @mehenai/cli up` or `npm create mehen`), both of which run the same signed installer (verifying the binary's SHA-256 and the manifest's ES256 signature with `openssl`), or build from source with `bun run install:local`. Each release is also on [GitHub Releases](https://github.com/mehenai/mehen/releases) with its signed manifest and a `SHA256SUMS`, and the self-hosted vault as an image, `ghcr.io/mehenai/mehen`. From 0.5.0 it is also on Homebrew, `brew install mehenai/tap/mehen` (macOS and glibc Linux), and a Homebrew install is updated by `brew upgrade mehen` rather than by itself. The unscoped npm package called `mehen` is an unrelated tool.
 
 ## Repository layout
 
@@ -165,7 +182,7 @@ bun run --cwd apps/vault build:ui
 bun apps/cli/src/main.ts serve --port 7788 --data "$HOME/.cache/mehen-dev-vault"
 ```
 
-`apps/cli/scripts/build.ts` compiles the `mehen` binary with the vault engine inside. The UI gallery (`cd apps/vault && bun run build:ui && bun scripts/ui-gallery.ts <dir>`) renders every page and state at two widths in both colour schemes.
+`bun run install:local` compiles the `mehen` binary (with the web UI and vault engine embedded) and installs it to `~/.local/bin/mehen`. `apps/cli/scripts/build.ts` builds release targets directly. The UI gallery (`cd apps/vault && bun run build:ui && bun scripts/ui-gallery.ts <dir>`) renders every page and state at two widths in both colour schemes.
 
 House rules: TypeScript strict with no `any`, British English, no em or en dashes anywhere (CI checks), no new dependencies without a reason.
 

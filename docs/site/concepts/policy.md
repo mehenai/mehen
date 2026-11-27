@@ -76,7 +76,7 @@ Where standing rules are on, a member's **My rules** page (`/w/<slug>/rules`, in
 
 A rule only turns a request this policy would hold into one that goes through. It never changes a `deny`, the binding, the ceiling or the policy itself, and never applies to a lease, a reveal, a protected credential, environment or run, or a managed workspace. Requests that send, pay, share, change credentials or access, set up something that keeps running or delete never become rules, and nor does anything on a credential holding a live key. A rule ends at its deadline, when someone stops it, when access changes under it, or when the credential is replaced, reconnected or edited.
 
-Standing rules are off until the vault switches them on for your workspace, and never on in a managed workspace. Where they are off, `mehen policy propose` answers `forbidden`, "Standing rules are not switched on for this workspace yet." (over HTTP the vault's own message is "Policy widening is not available yet."), and every held request asks as usual. A rule never stands in for a protected context.
+Standing rules are on by default in a local vault (`mehen up` or `mehen serve`), switched on workspace by workspace on Mehen Cloud, and never on in a managed workspace. Where they are off, `mehen policy propose` answers `forbidden`, "Standing rules are not switched on for this workspace yet." (over HTTP the vault's own message is "Policy widening is not available yet."), and every held request asks as usual. A rule never stands in for a protected context.
 
 ## Task grants
 
@@ -111,10 +111,10 @@ The vault reads the posture after standing rules and task grants, and only for a
 
 The home page's **Asking often** card names a credential that asked at least ten times this week with nothing denied, at least five of them routine building, with a link to its How careful card and **Not now**, which quietens it for seven days.
 
-Postures are switched on per workspace, like standing rules, and never in a managed workspace. Where they are off, `mehen show` prints no How careful line.
+Postures are on by default in a local vault, switched on per workspace on Mehen Cloud like standing rules, and never on in a managed workspace. Where they are off, `mehen show` prints no How careful line.
 
 ## Mandates
 
 A [mandate](mandates.md) is read last, after standing rules, task grants and the posture, and only for a request the policy holds. Its signer lets one of their own machines send held requests of the kinds named (read, change, send, delete), with the credentials named, within daily caps, until a date at most 90 days away. Unlike the other three, it covers sends and deletes, and services nobody has reviewed.
 
-It never covers what the policy refuses, the floor's credential, persistence, sharing and money checks, a request the vault cannot read, a live key, a host only a wildcard in the binding admits, a protected credential, environment or run, a workload's request or anything in a managed or frozen workspace. On a service nobody has reviewed, the floor reads only the method, the path, the query names and the body's shape, so a mandate lets through what those do not name. Its daily caps, its rate trip at 120 requests beyond reading in a minute, and its signer's standing, checked at every use, bound the rest. Mandates are switched on per workspace, and never in a managed workspace.
+It never covers what the policy refuses, the floor's credential, persistence, sharing and money checks, a request the vault cannot read, a live key, a host only a wildcard in the binding admits, a protected credential, environment or run, a workload's request or anything in a managed or frozen workspace. On a service nobody has reviewed, the floor reads only the method, the path, the query names and the body's shape, so a mandate lets through what those do not name. Its daily caps, its rate trip at 120 requests beyond reading in a minute, and its signer's standing, checked at every use, bound the rest. Mandates are on by default in a local vault, switched on per workspace on Mehen Cloud, and never in a managed workspace.
