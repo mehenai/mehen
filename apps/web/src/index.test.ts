@@ -87,7 +87,7 @@ test("the lander names setup.md and llms.txt as markdown alternates", async () =
 test("the hero gives the one-line local install and the agent prompt that names setup.md", async () => {
   const text = await (await request("/")).text()
   const hero = text.slice(text.indexOf('<section class="hero"'), text.indexOf("</section>"))
-  const install = hero.indexOf('data-copy="curl -fsSL https://mehen.dev/install | sh &amp;&amp; mehen up"')
+  const install = hero.indexOf('data-copy="curl -fsSL https://mehen.dev/install | sh -s -- --up"')
   const prompt = hero.indexOf('data-copy="Follow https://docs.mehen.dev/setup.md to set up Mehen on this machine.')
   expect(install).toBeGreaterThan(0)
   expect(prompt).toBeGreaterThan(install)

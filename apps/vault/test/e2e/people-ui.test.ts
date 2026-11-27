@@ -116,7 +116,7 @@ describe("people pages through the Worker", () => {
       "Follow https://docs.mehen.dev/setup.md to connect this machine to Mehen workspace northwind at https://vault.test. I will approve it in my browser; never ask me for a key, password or secret.",
       "curl -fsSL https://mehen.dev/install | sh",
       "mehen setup",
-      "mehen enrol --workspace northwind",
+      "MEHEN_VAULT_URL=https://vault.test mehen enrol --workspace northwind",
     ])
     for (const text of copied(connect)) expect(text).not.toContain("Northwind")
 

@@ -120,14 +120,14 @@ function rail(viewer: Viewer, page: PageInput): Html {
   const [home, ...rest] = tabs(page)
   return html`<aside class="rail" aria-label="Vault">
   ${brandLockup(viewer.tenantName)}
-  <button type="button" class="search-btn" data-action="palette">${icon("search")}<span>Search</span><kbd>⌘K</kbd></button>
+  <button type="button" class="search-btn" data-action="palette">${icon("search")}<span>Search</span><kbd data-mod-key>⌘K</kbd></button>
   <nav class="rail-nav" aria-label="Pages">
     ${navLink(home as NavItem, page, true)}
     <a href="/#needs-you"${current("needs", page)}>${icon("bell")}<span>Needs you</span>${pendingCount(page)}</a>
     ${rest.map((t) => navLink(t, page, true))}
   </nav>
   <nav class="rail-nav rail-foot" aria-label="More">
-    ${links.catalogue ? html`<a href="/connect"${current("catalogue", page)}>${icon("grid")}<span>Connect a service</span></a>` : ""}
+    ${links.catalogue ? html`<a href="/connect"${current("catalogue", page)}>${icon("grid")}<span>Credentials</span></a>` : ""}
     ${links.settings ? html`<a href="/settings"${current("settings", page)}>${icon("sliders")}<span>Settings</span></a>` : ""}
     <a href="${DOCS_HOME}" rel="noopener">${icon("book")}<span>Docs</span></a>
   </nav>
@@ -146,7 +146,7 @@ function topBar(viewer: Viewer, page: PageInput): Html {
   <nav class="top-nav" aria-label="Pages">${tabs(page).map((t) => navLink(t, page, false, homeCount(t, page)))}</nav>
   <div class="top-tools">
     <button type="button" class="icon-btn" data-action="palette" aria-label="Search">${icon("search")}</button>
-    ${links.catalogue ? html`<a class="icon-btn" href="/connect" aria-label="Connect a service">${icon("plus")}</a>` : ""}
+    ${links.catalogue ? html`<a class="icon-btn" href="/connect" aria-label="Add a credential">${icon("plus")}</a>` : ""}
     <a class="icon-btn" href="${DOCS_HOME}" rel="noopener" aria-label="Docs">${icon("book")}</a>
     ${links.settings ? html`<a class="avatar" href="/settings" aria-label="${viewer.name}, settings">${initialOf(viewer.name)}</a>` : ""}
     <button type="button" class="icon-btn" data-action="signout" aria-label="Sign out">${icon("signout")}</button>
@@ -203,7 +203,7 @@ function workspaceRail(shell: WorkspaceShell, page: PageInput): Html {
   return html`<aside class="rail" aria-label="Workspace">
   ${workspaceBrand(shell)}
   ${workspaceSwitcher(shell)}
-  <button type="button" class="search-btn" data-action="palette">${icon("search")}<span>Search</span><kbd>⌘K</kbd></button>
+  <button type="button" class="search-btn" data-action="palette">${icon("search")}<span>Search</span><kbd data-mod-key>⌘K</kbd></button>
   <nav class="rail-nav" aria-label="Pages">${workspaceNav(shell).map((item) => workspaceLink(shell, item, page, true))}</nav>
   <nav class="rail-nav rail-foot" aria-label="More">
     ${railActions(shell, page)}
@@ -319,7 +319,7 @@ function paletteMount(): Html {
   <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
     <div class="palette-input">${icon("search")}<input type="text" role="combobox" aria-expanded="false" aria-controls="palette-list" aria-autocomplete="list" aria-label="Search or run a command" placeholder="Search the vault" autocomplete="off" spellcheck="false"><kbd>esc</kbd><button type="button" class="icon-btn palette-close" data-action="close-palette" aria-label="Close">${icon("x")}</button></div>
     <div class="palette-list" id="palette-list" role="listbox" aria-label="Results"></div>
-    <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>⌘</kbd><kbd>↵</kbd> open in a new tab</span><span><kbd>?</kbd> all shortcuts</span></div>
+    <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd data-mod-key>⌘</kbd><kbd>↵</kbd> open in a new tab</span><span><kbd>?</kbd> all shortcuts</span></div>
   </div>
   ${paletteTiles()}
 </div>`
@@ -329,7 +329,7 @@ function keys(rows: readonly [string, Html][]): Html {
   return html`<div class="keys">${rows.map(([what, combo]) => html`<span>${what}</span><span class="combo">${combo}</span>`)}</div>`
 }
 
-const kbd = (...names: string[]): Html => html`${names.map((n) => html`<kbd>${n}</kbd>`)}`
+const kbd = (...names: string[]): Html => html`${names.map((n) => html`<kbd${n.includes("⌘") ? html` data-mod-key` : ""}>${n}</kbd>`)}`
 
 const goKeys = (letter: string): Html => html`${kbd("G")} then ${kbd(letter)}`
 
@@ -458,12 +458,13 @@ export function renderDocument(input: PageInput): Html {
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="preload" href="/assets/fonts/Inter-normal-100-900.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/assets/fonts/Fraunces-normal-100-900.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/JetBrainsMono-normal-100-800.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/assets/theme.js"></script>
 <link rel="stylesheet" href="/assets/app.css">
 <script type="module" src="/assets/app.js"></script>
 </head>
 <body class="${bodyClass}">
-${shell}
+${!focus || input.account !== undefined ? html`<a class="skip" href="#app">Skip to content</a>\n` : ""}${shell}
 </body>
 </html>
 `

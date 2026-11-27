@@ -11,6 +11,7 @@ try {
   const stored = localStorage.getItem(THEME_KEY)
   if (stored === "dark" || stored === "system") {
     document.documentElement.dataset.theme = stored
+    document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", stored === "dark" ? "dark" : "light dark")
     const dark = stored === "dark" || matchMedia("(prefers-color-scheme: dark)").matches
     if (dark) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#0f1626")
   }

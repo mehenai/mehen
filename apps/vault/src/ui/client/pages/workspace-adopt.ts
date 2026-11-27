@@ -78,16 +78,24 @@ export function initWorkspaceAdoption(raw: Boot, maybe: ShellState | null): void
   const counts = find('[data-region="home-counts"]')
   const waiting = find('[data-region="undecided"]')
   const included = () => [...choicesOf(rows).values()].filter((c) => c.include).length
-  const g = gate([approve, cancel], (b) => b !== approve || (included() > 0 && adoptionUndecided(boot.adoption, boot.items, choicesOf(rows)) === 0), () => {
+  let expired = false
+  const g = gate([approve, cancel], (b) => !expired && (b !== approve || (included() > 0 && adoptionUndecided(boot.adoption, boot.items, choicesOf(rows)) === 0)), () => {
     const choices = choicesOf(rows)
     const n = [...choices.values()].filter((c) => c.include).length
     const undecided = adoptionUndecided(boot.adoption, boot.items, choices)
     if (label) label.textContent = adoptionApproveLabel(n)
     if (counts) counts.textContent = adoptionHomeCounts(choices.values(), boot.homes)
     if (waiting) {
-      waiting.textContent = undecided === 0 ? "" : adoptionUndecidedWords(undecided)
-      waiting.hidden = undecided === 0
+      waiting.textContent = expired ? "This batch ran out. Reload the page to check its status." : undecided === 0 ? "" : adoptionUndecidedWords(undecided)
+      waiting.hidden = !expired && undecided === 0
     }
+  })
+  document.addEventListener("vault:expired", () => {
+    const ring = find<SVGSVGElement>('[data-region="adopt-head"] [data-ring]')
+    const exp = Date.parse(ring?.dataset.expires ?? "")
+    if (!Number.isNaN(exp) && exp > Date.now()) return
+    expired = true
+    g.refresh()
   })
   for (const input of all<HTMLInputElement | HTMLSelectElement>('[data-input="include"], [data-input="home"], [data-input="action"], [data-input="rename-slug"]')) input.addEventListener("change", g.refresh)
   for (const row of rows) for (const radio of all<HTMLInputElement>('[data-input="action"]', row)) radio.addEventListener("change", () => showRename(row))

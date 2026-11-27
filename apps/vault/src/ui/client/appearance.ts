@@ -25,6 +25,10 @@ export function themeColour(choice: Appearance, systemDark: boolean): string {
   return dark ? THEME_COLOURS.dark : THEME_COLOURS.light
 }
 
+export function colorSchemeMeta(choice: Appearance): string {
+  return choice === "dark" ? "dark" : choice === "system" ? "light dark" : "light"
+}
+
 type Store = { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void }
 
 type Themed = { dataset: Record<string, string | undefined> }

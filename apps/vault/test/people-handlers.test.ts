@@ -635,6 +635,7 @@ describe("the account page", () => {
     const target = ACCOUNT_PASSKEYS[1]!.passkey
     openAccount((path) => (path === "/api/account/stepup/start" ? ok({ nonce: "n", options: { challenge: "c" } }) : path.endsWith("/remove") ? failed(409, "conflict", "Keep at least one account passkey.") : never()))
     $(`[data-action="remove-passkey"][data-passkey="${target}"]`).click()
+    $('[data-region="inline-confirm"] [data-action="confirm-ok"]').click()
     await settle()
     expect(browser!.calls).toEqual([
       { path: "/api/account/stepup/start", body: { action: { type: "passkey.remove", passkey: target } } },
@@ -645,10 +646,12 @@ describe("the account page", () => {
   })
 
   it("asks first and sends nothing when the removal is not confirmed", async () => {
-    const { asked } = openAccount(() => never(), false)
+    openAccount(() => never())
     $(`[data-action="remove-passkey"][data-passkey="${ACCOUNT_PASSKEYS[0]!.passkey}"]`).click()
+    expect($('[data-region="inline-confirm"]').textContent).toContain("Remove MacBook Touch ID?")
+    $('[data-region="inline-confirm"] [data-action="confirm-cancel"]').click()
     await settle()
-    expect(asked[0]).toContain("Remove MacBook Touch ID?")
+    expect(browser!.document.querySelector('[data-region="inline-confirm"]')).toBeNull()
     expect(browser!.calls).toEqual([])
   })
 
@@ -667,28 +670,31 @@ describe("the account page", () => {
   })
 
   it("ends another session in place, and ending this browser's own says so and goes to sign in", async () => {
-    const { asked } = openAccount((path) => (path.endsWith("/end") ? ok() : never()))
+    openAccount((path) => (path.endsWith("/end") ? ok() : never()))
     $('[data-action="end-session"][data-session="ses_phone01"]').click()
     await settle()
     expect(browser!.calls).toEqual([{ path: "/api/account/sessions/ses_phone01/end", body: {} }])
-    expect(asked).toEqual([])
+    expect(browser!.document.querySelector('[data-region="inline-confirm"]')).toBeNull()
     expect(browser!.reloaded).toBe(1)
     $('[data-action="end-session"][data-session="ses_current01"]').click()
+    expect($('[data-region="inline-confirm"]').textContent).toContain("Sign out of this browser? You will need your passkey to sign in here again.")
+    $('[data-region="inline-confirm"] [data-action="confirm-ok"]').click()
     await settle()
-    expect(asked).toEqual(["Sign out of this browser? You will need your passkey to sign in here again."])
     expect(browser!.calls[1]).toEqual({ path: "/api/account/sessions/ses_current01/end", body: {} })
     expect(browser!.assigned).toEqual(["/signin"])
   })
 
   it("signs out everywhere, this browser included, only once confirmed", async () => {
-    const declined = openAccount(() => never(), false)
+    openAccount(() => never())
     $('[data-action="end-all-sessions"]').click()
+    expect($('[data-region="inline-confirm"]').textContent).toContain("this browser too")
+    $('[data-region="inline-confirm"] [data-action="confirm-cancel"]').click()
     await settle()
-    expect(declined.asked[0]).toContain("this browser too")
     expect(browser!.calls).toEqual([])
     browser!.restore()
     openAccount((path) => (path === "/api/account/sessions/end-all" ? ok({ pending: false }) : never()))
     $('[data-action="end-all-sessions"]').click()
+    $('[data-region="inline-confirm"] [data-action="confirm-ok"]').click()
     await settle()
     expect(browser!.calls).toEqual([{ path: "/api/account/sessions/end-all", body: {} }])
     expect(browser!.assigned).toEqual(["/signin"])

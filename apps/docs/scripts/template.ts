@@ -161,16 +161,17 @@ ${input.sprite}
 <a class="lockup" href="/" aria-label="${site.name} docs home"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#m-coil-s"/></svg><span class="wordmark">mehen</span><span class="wordmark-docs">docs</span></a>
 <form class="search" action="/search" method="get" role="search">
 <label class="sr-only" for="q">Search the docs</label>
-<input id="q" type="search" name="q" placeholder="Search" autocomplete="off" value="${input.query}">
-<ul class="search-results" hidden></ul>
+<input id="q" type="search" name="q" placeholder="Search (/)" autocomplete="off" value="${input.query}" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list">
+<ul id="search-results" class="search-results" role="listbox" hidden></ul>
 </form>
 <nav class="top-links" aria-label="Sections">${sectionLinks(site, nav, page)}</nav>
 <div class="top-cta">
 <a class="btn quiet" href="https://mehen.dev/">mehen.dev</a>
-<a class="btn primary" href="${site.appOrigin}/">Sign in</a>
+<a class="btn quiet" href="${site.appOrigin}/">Sign in</a>
+<a class="btn primary" href="/start">Get started</a>
 <button class="theme" type="button" aria-label="Switch colour scheme" data-theme-toggle hidden><span>Theme</span></button>
 </div>
-<details class="menu"><summary>Menu</summary><div class="menu-panel"><nav class="menu-sections" aria-label="Sections, in the menu">${sectionLinks(site, nav, page)}</nav><nav class="menu-pages" aria-label="Pages, in the menu">${sideLinks(site, nav, page)}</nav><p class="menu-cta"><a class="btn quiet" href="https://mehen.dev/">mehen.dev</a><a class="btn primary" href="${site.appOrigin}/">Sign in</a><button class="theme" type="button" aria-label="Switch colour scheme" data-theme-toggle hidden><span>Theme</span></button></p></div></details>
+<details class="menu"><summary>Menu</summary><div class="menu-panel"><nav class="menu-sections" aria-label="Sections, in the menu">${sectionLinks(site, nav, page)}</nav><nav class="menu-pages" aria-label="Pages, in the menu">${sideLinks(site, nav, page)}</nav><p class="menu-cta"><a class="btn primary" href="/start">Get started</a><a class="btn quiet" href="${site.appOrigin}/">Sign in</a><a class="btn quiet" href="https://mehen.dev/">mehen.dev</a><button class="theme" type="button" aria-label="Switch colour scheme" data-theme-toggle hidden><span>Theme</span></button></p></div></details>
 </div>
 </header>
 <div class="wrap docs">

@@ -8,7 +8,7 @@ import { type LeaseOnlyDelivery, isLeaseOnly, leaseOnlyWords } from "@mehen/prot
 import type { FingerprintWord } from "@mehen/protocol/fingerprint"
 import { spellCardSegments, spellCardText } from "../relay/presentation.ts"
 import { ringState, ringText } from "./client/countdown.ts"
-import { type Html, type NativeAppLink, html, isVaultPath, nativeAppHref } from "./html.ts"
+import { type Html, html, isVaultPath } from "./html.ts"
 import { type IconName, icon } from "./icons.ts"
 import { TASK_LABEL_WORDS, askerName, bindingLimits, formatTime, isMemberAsk } from "./wording.ts"
 
@@ -19,7 +19,7 @@ export type { RequestedBy }
 // and the session label are spelled through cardText; the member line is
 // constant text, since the row records no name for a member.
 export function requesterDetails(by: RequestedBy): Html {
-  if (isMemberAsk(by)) return html`<dt>Asked from</dt><dd>${askerName(by)}, signed in to the vault, from Connect a service</dd>`
+  if (isMemberAsk(by)) return html`<dt>Asked from</dt><dd>${askerName(by)}, signed in to the vault, from Credentials</dd>`
   return html`<dt>Machine</dt><dd>${cardText(by.deviceName)} <code>${cardText(by.device)}</code></dd>
         ${by.workload ? html`<dt>Task</dt><dd><code>${cardText(by.workload.label)}</code> <span class="muted small">(${TASK_LABEL_WORDS})</span></dd>` : ""}
         <dt>Session</dt><dd>${by.session ? html`<code>${cardText(by.session)}</code>` : "not given"}</dd>`
@@ -254,12 +254,10 @@ export function chartLegend(): Html {
 // ---------------------------------------------------------------- rows and cards
 
 // `href` is a path on this vault; anything else (a scheme, `//`, `/\`, a
-// control character) renders as no link at all. A link into a native app
-// is named by `appLink`, never passed as a string.
-export type RowInput = { tile: Html; href?: string; appLink?: NativeAppLink; title: Html | string; sub?: Html | string; data?: Html; side?: Html; needs?: boolean }
+// control character) renders as no link at all.
+export type RowInput = { tile: Html; href?: string; title: Html | string; sub?: Html | string; data?: Html; side?: Html; needs?: boolean }
 
 function rowHref(opts: RowInput): string | null {
-  if (opts.appLink !== undefined) return nativeAppHref(opts.appLink)
   if (opts.href !== undefined && isVaultPath(opts.href)) return opts.href
   return null
 }

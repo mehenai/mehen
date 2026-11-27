@@ -11,10 +11,10 @@
 // shows the vault's own state. A refusal is shown as the vault words it.
 
 import { BACKUP_SHA256_HEADER, BackupRecipientAddSchema, backupRecipientAddAction, sha256Hex } from "@mehen/protocol/backup"
-import { ApprovalDialSchema, approvalDialAsksLess, type WorkspaceRef, type WorkspaceStepUpAction } from "@mehen/protocol/workspace"
+import { ApprovalDialSchema, WorkspaceSlugSchema, approvalDialAsksLess, type WorkspaceRef, type WorkspaceStepUpAction } from "@mehen/protocol/workspace"
 import { APPROVAL_DIAL_SAVE, APPROVAL_DIAL_SAVE_PASSKEY, approvalDialSignsWords } from "../../approval-dial-words.ts"
 import { VaultFailure, workspaceApi, workspaceFile } from "../api.ts"
-import { find, inputValue, must, withBusy } from "../dom.ts"
+import { find, inputValue, must, showProblems, withBusy } from "../dom.ts"
 import type { ShellState } from "../shell-logic.ts"
 import { workspaceStepUp } from "../step-up.ts"
 
@@ -42,7 +42,18 @@ function wireRename(shell: ShellState): void {
   const slugForm = find<HTMLFormElement>('[data-form="workspace-slug"]')
   slugForm?.addEventListener("submit", (event) => {
     event.preventDefault()
+    const slugInput = find<HTMLInputElement>('[data-input="workspace-slug"]', slugForm)
     const slug = inputValue('[data-input="workspace-slug"]', slugForm).trim().toLowerCase()
+    if (!WorkspaceSlugSchema.safeParse(slug).success) {
+      showProblems(["Short name must be 3 to 40 lowercase letters, digits and single dashes."])
+      slugInput?.focus()
+      return
+    }
+    if (slug === shell.identity.workspace.slug) {
+      showProblems(["Choose a different short name from the current one."])
+      slugInput?.focus()
+      return
+    }
     void withBusy(must<HTMLButtonElement>('button[type="submit"]', slugForm), "Waiting for your passkey...", async () => {
       const after = await signedUpdate(shell, { change: "slug", slug })
       location.assign(`/w/${encodeURIComponent(after.slug)}/settings`)

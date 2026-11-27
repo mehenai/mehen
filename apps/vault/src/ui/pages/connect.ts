@@ -25,7 +25,7 @@ const INTAKE_TOTAL_SECONDS = 24 * 3600
 // request shapes it. An agent's ask has no button: askLine says to ask that
 // agent, since the page does not know which agent or app it is.
 function askAgain(view: ConnectView): Html | undefined {
-  if (isMemberAsk(view.requestedBy)) return html`<a class="btn primary" href="/connect">${icon("grid")}<span>Start again from Connect a service</span></a>`
+  if (isMemberAsk(view.requestedBy)) return html`<a class="btn primary" href="/connect">${icon("grid")}<span>Start again from Credentials</span></a>`
   return undefined
 }
 
@@ -36,7 +36,7 @@ function expectText(view: ConnectView): Html | null {
 function askLine(view: ConnectView, then: Html | string = ""): Html {
   const expect = expectText(view)
   const by = view.requestedBy
-  if (isMemberAsk(by)) return html`<p>Start the connection to ${view.providerName}${expect !== null ? html` as ${expect}` : ""} again from Connect a service. ${then}</p>`
+  if (isMemberAsk(by)) return html`<p>Start the connection to ${view.providerName}${expect !== null ? html` as ${expect}` : ""} again from Credentials. ${then}</p>`
   return html`<p>Ask the agent on ${cardText(by.deviceName)} for a new link to connect ${view.providerName}${expect !== null ? html` as ${expect}` : ""}. ${then}</p>`
 }
 
@@ -121,7 +121,7 @@ function expiredCard(view: ConnectView): Html {
     icon: "clock",
     level: 2,
     heading: view.expiresAt !== undefined ? html`This link ran out at ${formatTime(view.expiresAt)}` : "This link has expired",
-    lead: html`Nothing was saved. This link no longer works; ${isMemberAsk(view.requestedBy) ? "start again from Connect a service" : "ask for a new link"}.`,
+    lead: html`Nothing was saved. This link no longer works; ${isMemberAsk(view.requestedBy) ? "start again from Credentials" : "ask for a new link"}.`,
     primary: askAgain(view),
     or: askLine(view),
   })}</div>`

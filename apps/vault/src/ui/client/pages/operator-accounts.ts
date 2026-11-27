@@ -9,7 +9,7 @@
 import { type OperatorBreakGlassLink, type OperatorProposalAnswer, type OperatorProposalKind, type OperatorProposalTerms, accountDeleteNameHash, operatorBreakGlassLinkStepUpAction, operatorProposeStepUpAction } from "@mehen/protocol"
 import { CONSOLE_ROUTES } from "@mehen/protocol/platform-console"
 import { api } from "../api.ts"
-import { all, find, inputValue, must, readBoot, showProblems, withBusy } from "../dom.ts"
+import { all, find, inlineConfirm, inputValue, must, readBoot, showProblems, withBusy } from "../dom.ts"
 import { consoleStepUp } from "../step-up.ts"
 
 const WAITING = "Waiting for your passkey..."
@@ -38,8 +38,9 @@ export function initOperatorAccount(): void {
     button.addEventListener("click", () => {
       const kind = button.dataset.kind as AccountKind
       const creation = button.dataset.creation
-      if (!confirm(CONFIRM_WORDS[kind](name, creation))) return
-      void withBusy(button, WAITING, async () => done(await propose({ kind, target, params: creation !== undefined ? { creation } : {} })))
+      inlineConfirm(button, CONFIRM_WORDS[kind](name, creation), "Confirm with passkey", () => {
+        void withBusy(button, WAITING, async () => done(await propose({ kind, target, params: creation !== undefined ? { creation } : {} })))
+      }, kind === "account.suspend" || kind === "account.delete" ? "danger" : "secondary")
     })
   }
   const recover = find<HTMLFormElement>('[data-form="break-glass"]')
@@ -47,16 +48,20 @@ export function initOperatorAccount(): void {
     event.preventDefault()
     const verified = inputValue('[data-input="verified"]', recover).trim()
     if (verified === "") return showProblems(["Say how you checked, out of band, that the person asking holds this account."])
-    if (!confirm(CONFIRM_WORDS["account.break_glass"](name))) return
-    void withBusy(must<HTMLButtonElement>('button[type="submit"]', recover), WAITING, async () => done(await propose({ kind: "account.break_glass", target, params: { verified } })))
+    const submit = must<HTMLButtonElement>('button[type="submit"]', recover)
+    inlineConfirm(submit, CONFIRM_WORDS["account.break_glass"](name), "Propose with passkey", () => {
+      void withBusy(submit, WAITING, async () => done(await propose({ kind: "account.break_glass", target, params: { verified } })))
+    })
   })
   const remove = find<HTMLFormElement>('[data-form="delete-account"]')
   if (remove) remove.addEventListener("submit", (event) => {
     event.preventDefault()
     const typed = inputValue('[data-input="confirm-name"]', remove)
     if (typed !== name) return showProblems(["Type the account's name exactly as shown to confirm."])
-    if (!confirm(CONFIRM_WORDS["account.delete"](name))) return
-    void withBusy(must<HTMLButtonElement>('button[type="submit"]', remove), WAITING, async () => done(await propose({ kind: "account.delete", target, params: { nameHash: await accountDeleteNameHash(target, typed) } })))
+    const submit = must<HTMLButtonElement>('button[type="submit"]', remove)
+    inlineConfirm(submit, CONFIRM_WORDS["account.delete"](name), "Propose deletion", () => {
+      void withBusy(submit, WAITING, async () => done(await propose({ kind: "account.delete", target, params: { nameHash: await accountDeleteNameHash(target, typed) } })))
+    })
   })
   const link = find<HTMLButtonElement>('[data-action="break-glass-link"]')
   if (link) link.addEventListener("click", () => {

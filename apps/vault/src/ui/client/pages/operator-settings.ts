@@ -11,7 +11,7 @@ import { DEPLOYMENT_SETTING_WORDS, type DeploymentSettingKey } from "@mehen/prot
 import { type OperatorProposalAnswer, type OperatorProposalTerms, operatorProposeStepUpAction } from "@mehen/protocol/operator-proposals"
 import { CONSOLE_ROUTES } from "@mehen/protocol/platform-console"
 import { api } from "../api.ts"
-import { all, withBusy } from "../dom.ts"
+import { all, inlineConfirm, withBusy } from "../dom.ts"
 import { consoleStepUp } from "../step-up.ts"
 import { CONFIRM_WORDS, initProposalDecisions } from "./operators.ts"
 
@@ -24,12 +24,13 @@ export function initOperatorSettings(): void {
       const value = button.dataset.value ?? ""
       const terms: OperatorProposalTerms = { kind, target: key, params: kind === "settings.widen" ? { value, from: button.dataset.from ?? "" } : { value } }
       const title = DEPLOYMENT_SETTING_WORDS[key]?.title.toLowerCase() ?? key
-      if (!confirm(CONFIRM_WORDS[kind](`${title} to ${button.dataset.label ?? value}`))) return
-      void withBusy(button, "Waiting for your passkey...", async () => {
-        const stepUp = await consoleStepUp(CONSOLE_ROUTES.operatorStepUp, await operatorProposeStepUpAction(terms))
-        await api<OperatorProposalAnswer>(CONSOLE_ROUTES.operatorProposals, { ...terms, stepUp })
-        reload()
-      })
+      inlineConfirm(button, CONFIRM_WORDS[kind](`${title} to ${button.dataset.label ?? value}`), "Confirm with passkey", () => {
+        void withBusy(button, "Waiting for your passkey...", async () => {
+          const stepUp = await consoleStepUp(CONSOLE_ROUTES.operatorStepUp, await operatorProposeStepUpAction(terms))
+          await api<OperatorProposalAnswer>(CONSOLE_ROUTES.operatorProposals, { ...terms, stepUp })
+          reload()
+        })
+      }, kind === "settings.widen" ? "danger" : "secondary")
     })
   }
   initProposalDecisions(reload)

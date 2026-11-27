@@ -13,11 +13,11 @@ import type { TeamView, WorkspaceMemberView, WorkspaceProject, WorkspaceRole } f
 import type { WorkspaceInviteView } from "../../vault/areas/workspace-runtime.ts"
 import { ACTIVATION_BUTTON, type CredentialHomeOf, INVITE_MAX_DAYS, type PeopleViewer, ROLE_LABELS, ROLE_PLACEHOLDER, activationWords, delegatedCredentials, elevated, inviteMadeWords, inviteRoles, memberActions, onJoinWords, personLabel, roleChoices } from "../client/people-logic.ts"
 import { spellCardText } from "../../relay/spelling.ts"
-import { cardText, emptyState, notice, pageHead, pill, timeTag } from "../components.ts"
+import { cardText, emptyState, notice, pageHead, pill, plainText, timeTag } from "../components.ts"
 import { type Html, html } from "../html.ts"
 import { icon } from "../icons.ts"
 import type { PageInput } from "../layout.ts"
-import type { WorkspaceShell } from "../shell.ts"
+import { type WorkspaceShell, workspaceHref } from "../shell.ts"
 
 export type PeopleData = {
   viewer: PeopleViewer | null
@@ -108,12 +108,13 @@ function shareDelegation(project: string, data: PeopleData): Html {
 
 // A vault that cannot verify an email address offers the one invitation it
 // can complete: an open guest link, which an owner or admin confirms.
-function inviteBinding(linkOnly: boolean, projects: number): Html {
+function inviteBinding(shell: WorkspaceShell, linkOnly: boolean, projects: number): Html {
   if (linkOnly) return html`<fieldset class="field" data-region="invite-binding">
         <legend class="label">Who may use the link</legend>
         <label class="tick" data-region="invite-open"><input type="radio" name="invite-binding" data-input="invite-binding" value="open" checked><span>Anyone with the link (guests only)</span></label>
       </fieldset>
-      <p class="small muted" data-region="invite-link-only">${LINK_ONLY_INVITE_WORDS}${projects === 0 ? ` ${LINK_ONLY_NO_PROJECT_WORDS}` : ""}</p>`
+      <p class="small muted" data-region="invite-link-only">${LINK_ONLY_INVITE_WORDS}${projects === 0 ? ` ${LINK_ONLY_NO_PROJECT_WORDS}` : ""}</p>
+      ${projects === 0 ? html`<p data-region="invite-create-project"><a class="btn secondary sm" href="${workspaceHref(shell.identity.workspace.slug, "/projects")}">Create a project</a></p>` : ""}`
   return html`<fieldset class="field" data-region="invite-binding">
         <legend class="label">Who may use the link</legend>
         <label class="tick"><input type="radio" name="invite-binding" data-input="invite-binding" value="email" checked><span>Only the person with this email, after they prove it</span></label>
@@ -124,12 +125,13 @@ function inviteBinding(linkOnly: boolean, projects: number): Html {
       <label class="tick" data-region="invite-confirm-myself"><input type="checkbox" data-input="invite-confirm-myself"><span>Confirm them myself when they join</span></label>`
 }
 
-function inviteForm(viewer: PeopleViewer, data: PeopleData): Html {
+function inviteForm(shell: WorkspaceShell, viewer: PeopleViewer, data: PeopleData): Html {
   const linkOnly = data.emailInvites === false
   const roles = inviteRoles(viewer).filter((r) => !linkOnly || r === "guest")
   if (roles.length === 0) return html``
   const selected = linkOnly ? "guest" : "member"
   const projects = data.projects ?? []
+  const noProjects = linkOnly && projects.length === 0
   // A guest joins no team, so a link-only form offers none.
   const teams = linkOnly ? [] : data.teams ?? []
   return html`<section class="card" data-region="invite">
@@ -137,7 +139,7 @@ function inviteForm(viewer: PeopleViewer, data: PeopleData): Html {
     <form class="stack" data-form="invite" novalidate>
       <label class="field"><span class="label">Role</span>
         <select data-input="invite-role">${roles.map((r) => html`<option value="${r}"${r === selected ? html` selected` : ""}>${ROLE_LABELS[r]}</option>`)}</select></label>
-      ${inviteBinding(linkOnly, projects.length)}
+      ${inviteBinding(shell, linkOnly, projects.length)}
       <div class="oidc-slot" data-slot="oidc-invite-proof" hidden></div>
       ${teams.length > 0 || projects.length > 0 ? html`<details class="fold" data-region="invite-access"${linkOnly ? html` open` : ""}><summary>${icon("chevronRight")}<span>${linkOnly ? "Access: projects" : "Access: teams and projects"}</span></summary><div class="stack">
       ${teams.length > 0 ? html`<fieldset class="field" data-region="invite-teams"><legend class="label">Teams (not for guests)</legend>${teams.map((t) => html`<label class="tick"><input type="checkbox" data-input="invite-team" value="${t.id}"><span>${cardText(t.name)} <code>${t.slug}</code></span></label>`)}</fieldset>` : ""}
@@ -150,13 +152,14 @@ function inviteForm(viewer: PeopleViewer, data: PeopleData): Html {
       <div class="card-inset" data-region="invite-delegation" hidden><p class="label">This also lets them use</p><ul class="plain" data-region="invite-delegation-list"></ul><p class="inline-error" data-region="invite-delegation-unknown" hidden>${DELEGATION_UNKNOWN_WORDS}</p></div>
       <label class="field"><span class="label">Ends after</span>
         <select data-input="invite-days">${Array.from({ length: INVITE_MAX_DAYS }, (_, i) => i + 1).map((d) => html`<option value="${d}"${d === INVITE_MAX_DAYS ? html` selected` : ""}>${d} day${d === 1 ? "" : "s"}</option>`)}</select></label>
-      <button type="submit" class="btn primary" data-action="invite-create">${icon("passkey")}<span>Create invitation with passkey</span></button>
+      <button type="submit" class="btn primary" data-action="invite-create"${noProjects ? html` data-keep-disabled disabled` : ""}>${icon("passkey")}<span>Create invitation with passkey</span></button>
     </form>
     <div data-region="invite-made" hidden>
       <p class="lead" data-region="invite-made-lead">${inviteMadeWords({ role: "member", email: null })}</p>
       <div class="copybox"><code data-region="invite-url"></code><button type="button" class="btn secondary sm" data-copy>${icon("copy")}<span>Copy</span></button></div>
       <p class="label">Or copy a message to send with it</p>
       <div class="copybox"><code data-region="invite-message"></code><button type="button" class="btn secondary sm" data-copy>${icon("copy")}<span>Copy</span></button></div>
+      <div class="actions"><button type="button" class="btn secondary sm" data-action="invite-another">Invite someone else</button></div>
     </div>
   </section>`
 }
@@ -209,7 +212,8 @@ function personName(member: { member: string; name: string }, everyone: readonly
 
 function memberRow(viewer: PeopleViewer | null, member: WorkspaceMemberView, data: PeopleData): Html {
   const you = viewer?.member === member.member
-  return html`<li class="person" data-person="${member.member}">
+  const search = spellCardText(`${member.name} ${member.member} ${ROLE_LABELS[member.role]} ${STATUS_WORDS[member.status]}`).toLowerCase()
+  return html`<li class="person" data-person="${member.member}" data-row data-search="${search}">
     <div class="person-head">${personName(member, data.members)}${you ? html` <span class="muted">(you)</span>` : ""} ${pill(ROLE_LABELS[member.role], member.role === "owner" ? "accent" : "muted", false)}${member.pendingRole !== null ? html` ${pill(`becoming ${ROLE_LABELS[member.pendingRole]}`, "warn", false)}` : ""} ${pill(STATUS_WORDS[member.status], member.status === "active" ? "ok" : "warn")}</div>
     <p class="small muted">${member.teams.length > 0 ? html`Teams: ${member.teams.map((t, i) => html`${i > 0 ? ", " : ""}${teamName(data.teams, t)}`)}. ` : ""}${member.machines} machine${member.machines === 1 ? "" : "s"}. Joined ${timeTag(member.joinedAt)}.</p>
     ${memberControls(viewer, member, data)}
@@ -228,8 +232,9 @@ export function peoplePage(shell: WorkspaceShell, data: PeopleData): PageInput {
     boot: { page: "people" },
     body: html`${head("People", "Everyone in this workspace, their role and whether they can act yet.")}
       ${blockedNote(viewer)}
-      <section class="card"><h2>People</h2>${data.members.length === 0 ? emptyState("users", "Nobody yet", "Invite someone below.") : html`<ul class="list people">${data.members.map((m) => memberRow(viewer, m, data))}</ul>`}</section>
-      ${viewer !== null ? inviteForm(viewer, data) : ""}
+      ${data.members.length > 0 ? html`<div class="toolbar"><label class="search">${icon("search")}<input type="search" data-input="search" placeholder="Search people" aria-label="Search people by name, role or status" autocomplete="off"><kbd>/</kbd></label></div>` : ""}
+      <section class="card"><h2>People</h2>${data.members.length === 0 ? emptyState("users", "Nobody yet", "Invite someone below.") : html`<ul class="list people" data-region="list">${data.members.map((m) => memberRow(viewer, m, data))}</ul><div data-region="no-match" hidden>${emptyState("search", "Nothing matches", "Try another word.")}</div>`}</section>
+      ${viewer !== null ? inviteForm(shell, viewer, data) : ""}
       ${invites !== null ? html`<section class="card" data-region="invites"><h2>Invitations</h2>${invites.length === 0 ? html`<p class="muted">No invitations.</p>` : html`<ul class="list invites">${invites.map((i) => inviteRow(i, data))}</ul>`}</section>` : ""}`,
   }
 }
@@ -251,7 +256,7 @@ function teamCard(viewer: PeopleViewer | null, team: TeamView, data: PeopleData)
     ${team.shares.length === 0 ? html`<p class="muted">No projects shared with this team yet. Share one with it under Shared with, on the project's page.</p>` : html`<ul class="plain">${team.shares.map((s) => html`<li>${projectSlug(data.projects, s.project)}: ${s.level}${s.protected ? ", including protected environments" : ""}${s.expiresAt !== null ? html`, until ${timeTag(s.expiresAt)}` : ""}</li>`)}</ul>`}
     ${manage ? html`<details class="fold"><summary>${icon("chevronRight")}<span>Rename${team.machines === 0 ? " or delete" : ""}</span></summary>
       <form class="stack" data-form="team-rename" data-team="${team.id}" novalidate>
-        <label class="field"><span class="label">Name</span><input type="text" data-input="team-name" maxlength="64" value="${team.name}"></label>
+        <label class="field"><span class="label">Name</span><input type="text" data-input="team-name" maxlength="64" value="${plainText(team.name) ? team.name : ""}"></label>
         <label class="field"><span class="label">Short name</span><input type="text" data-input="team-slug" maxlength="32" value="${team.slug}" autocapitalize="off" spellcheck="false"></label>
         <button type="submit" class="btn secondary sm">${icon("passkey")}<span>Rename with passkey</span></button>
       </form>

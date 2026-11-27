@@ -42,7 +42,9 @@ async function workspaceOptional<T>(shell: ShellState, path: string): Promise<T 
   }
 }
 
-async function loadWorkspaceSources(shell: ShellState): Promise<PaletteSources> {
+async function loadWorkspaceSources(shell: ShellState): Promise<{ sources: PaletteSources; allFailed: boolean }> {
+  const reads = ["/pending", "/items", "/devices", "/projects", "/settings"]
+  const expected = reads.filter((r) => shell.identity.reads.includes(r)).length
   const [pending, items, devices, projects, settings] = await Promise.all([
     workspaceOptional<{ pending: WorkspacePendingAsk[] }>(shell, "/pending"),
     workspaceOptional<{ items: ItemSummary[] }>(shell, "/items"),
@@ -50,17 +52,25 @@ async function loadWorkspaceSources(shell: ShellState): Promise<PaletteSources> 
     workspaceOptional<{ projects: Project[] }>(shell, "/projects"),
     workspaceOptional<WorkspaceSettingsView>(shell, "/settings"),
   ])
-  return { pending: pending !== null ? workspacePaletteAsks(pending.pending) : null, items: items?.items ?? null, devices: devices?.devices ?? null, projects: projects?.projects ?? null, settings }
+  const anyOk = [pending, items, devices, projects, settings].some((v) => v !== null)
+  return {
+    sources: { pending: pending !== null ? workspacePaletteAsks(pending.pending) : null, items: items?.items ?? null, devices: devices?.devices ?? null, projects: projects?.projects ?? null, settings },
+    allFailed: expected > 0 && !anyOk,
+  }
 }
 
-async function loadSources(): Promise<PaletteSources> {
+async function loadSources(): Promise<{ sources: PaletteSources; allFailed: boolean }> {
   const [pending, items, devices, projects] = await Promise.all([
     optional<PendingList>("/api/pending"),
     optional<{ items: ItemSummary[] }>("/api/items"),
     optional<{ devices: DeviceView[] }>("/api/devices"),
     optional<{ projects: Project[] }>("/api/projects"),
   ])
-  return { pending: pending?.pending ?? null, items: items?.items ?? null, devices: devices?.devices ?? null, projects: projects?.projects ?? null }
+  const anyOk = [pending, items, devices, projects].some((v) => v !== null)
+  return {
+    sources: { pending: pending?.pending ?? null, items: items?.items ?? null, devices: devices?.devices ?? null, projects: projects?.projects ?? null },
+    allFailed: !anyOk,
+  }
 }
 
 // Tiles are cloned from the <template>s the shell renders beside the
@@ -125,6 +135,7 @@ export function initPalette(shell: ShellState | null = null): PaletteHandle | nu
   const tiles = must('[data-region="palette-tiles"]', scrim)
   let entries: PaletteEntry[] | null = null
   let loading: Promise<void> | null = null
+  let loadFailed = false
   let shown: HTMLAnchorElement[] = []
   let selected = -1
   let opener: HTMLElement | null = null
@@ -150,7 +161,21 @@ export function initPalette(shell: ShellState | null = null): PaletteHandle | nu
       return
     }
     if (entries === null) {
-      list.append(el("p", "palette-note", "Loading..."))
+      if (loadFailed) {
+        const local = location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "::1" || location.hostname === "[::1]"
+        const note = el("p", "palette-note", local ? "Could not reach your local vault. Check mehen up --status or mehen serve. " : "Could not load search results. ")
+        const retry = el("button", "link", "Try again") as HTMLButtonElement
+        retry.type = "button"
+        retry.addEventListener("click", () => {
+          loadFailed = false
+          render()
+          load()
+        })
+        note.append(retry)
+        list.append(note)
+      } else {
+        list.append(el("p", "palette-note", "Loading..."))
+      }
       select(-1)
       return
     }
@@ -176,13 +201,19 @@ export function initPalette(shell: ShellState | null = null): PaletteHandle | nu
   const load = () => {
     if (entries !== null || loading !== null || shell?.stale) return
     const start = shell?.begin()
-    loading = (shell === null ? loadSources() : loadWorkspaceSources(shell)).then((sources) => {
+    loading = (shell === null ? loadSources() : loadWorkspaceSources(shell)).then(({ sources, allFailed }) => {
       loading = null
       // Lists that landed after the tab went stale or moved on are dropped.
       if (shell !== null && (start === undefined || !start.ok || shell.settle(start.generation) !== null)) {
         render()
         return
       }
+      if (allFailed) {
+        loadFailed = true
+        render()
+        return
+      }
+      loadFailed = false
       entries = buildEntries(sources, Date.now(), scope)
       render()
     })

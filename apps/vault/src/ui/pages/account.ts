@@ -36,20 +36,40 @@ function hostOf(origin: string): string {
   }
 }
 
+export function isLocalOrigin(origin?: string): boolean {
+  if (origin === undefined) return false
+  try {
+    const { hostname } = new URL(origin)
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]"
+  } catch {
+    return false
+  }
+}
+
 // `origin` is the vault's own VAULT_ORIGIN, so a person can check the
 // address bar against it before using a passkey.
-export function signinPage(next: string, origin?: string): PageInput {
+export function signinPage(next: string, origin?: string, opts?: { firstAccount?: boolean }): PageInput {
+  const local = isLocalOrigin(origin)
+  const firstAccount = opts?.firstAccount === true
+  const setupLead = local && firstAccount
+    ? html`<div data-region="signin-local-setup">${notice("info", "Set up your local vault first", html`This vault has no account yet. Run <code>mehen up</code> in your terminal to open the one-time setup link and create your passkey.`)}</div>`
+    : ""
+  const newHere = local
+    ? html`<p class="muted" data-region="signin-no-invitation">${firstAccount ? html`Already started setup? Re-run <code>mehen up</code> in your terminal to reopen the setup link.` : html`Setting up this machine again? Run <code>mehen up</code> in your terminal to check status or open a fresh link.`}</p>
+      <p class="muted">Lost your passkey? Use another passkey or <a href="/recover">a recovery code</a>. If you have neither on a local vault, follow the <a href="https://docs.mehen.dev/guides/remove" rel="noopener">remove and reset guide</a> (on Linux desktops, clear the old keyring entry with <code>secret-tool clear</code> only after deleting the data folder).</p>`
+    : html`<p class="muted">New here? Open the invitation link you were sent to create your passkey.</p>
+      <p class="muted" data-region="signin-no-invitation">No invitation yet? Ask the person who runs your workspace to invite you; Mehen never creates accounts on its own.</p>
+      <p class="muted">Lost your passkey? Use another passkey or <a href="/recover">a recovery code</a>. If you have neither, contact the operator of this deployment for account recovery; a workspace owner cannot reset your account.</p>`
   return {
     title: "Sign in",
     viewer: null,
     boot: { page: "signin", next },
     body: html`<section class="card narrow">
       <h1>Sign in</h1>
-      <p class="lead">Use the passkey you created for this vault. Your phone or computer will ask for Face ID, Touch ID or your device code.</p>
+      ${setupLead}
+      <p class="lead">${local && firstAccount ? "Once you have created your passkey, sign in here using Touch ID, Face ID, a security key or your device code." : "Use the passkey you created for this vault. Your phone or computer will ask for Face ID, Touch ID or your device code."}</p>
       <button type="button" class="button primary" data-action="signin" disabled>Sign in with a passkey</button>
-      <p class="muted">New here? Open the invitation link you were sent to create your passkey.</p>
-      <p class="muted" data-region="signin-no-invitation">No invitation yet? Ask the person who runs your workspace to invite you; Mehen never creates accounts on its own.</p>
-      <p class="muted">Lost your passkey? Use another passkey or <a href="/recover">a recovery code</a>. If you have neither, contact the operator of this deployment for account recovery; a workspace owner cannot reset your account.</p>
+      ${newHere}
       ${origin !== undefined ? html`<p class="small muted recognise">The real vault is at <b>${cardText(hostOf(origin))}</b> and shows this mark ${vaultMark("inline", "coil-s")}. Check the address bar before you use your passkey.</p>` : ""}
     </section>`,
   }

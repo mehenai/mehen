@@ -111,7 +111,9 @@ function messageLine(className: string | null, text: string): HTMLElement {
 export function browserRefusalWords(error: unknown): { title: string; say: string } | null {
   const name = error instanceof DOMException || error instanceof Error ? error.name : null
   if (name === "InvalidStateError") return { title: "This device already has a passkey for your account.", say: "Add the new one on another device or a security key instead. Nothing was changed." }
-  if (error instanceof DOMException || name === "NotAllowedError") return { title: "The passkey check did not finish.", say: "It was cancelled or timed out. Nothing was changed; try again when you are ready." }
+  if (name === "SecurityError") return { title: "This browser cannot use a passkey at this address.", say: "Passkeys require HTTPS on a real domain, or http://localhost locally (not a raw IP address or mismatched host). Check the address bar and try again." }
+  if (name === "NotSupportedError") return { title: "This browser or device cannot use that kind of passkey here.", say: "On Linux or WSL, or in a browser without built-in passkeys, choose a security key or use your phone when prompted, and check passkey support in your browser settings." }
+  if (error instanceof DOMException || name === "NotAllowedError" || name === "AbortError") return { title: "The passkey check did not finish.", say: "It was cancelled or timed out. Nothing was changed; try again when you are ready." }
   return null
 }
 
@@ -169,4 +171,69 @@ export async function withBusy(button: HTMLButtonElement, waiting: string, actio
 
 export function inputValue(selector: string, root: ParentNode = document): string {
   return find<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(selector, root)?.value ?? ""
+}
+
+let closeOpenConfirm: (() => void) | null = null
+let confirmSeq = 0
+
+// Accessible inline confirmation replacing window.confirm(): hides the trigger
+// while open, shows the consequence with explicit Confirm and Cancel buttons,
+// focuses Cancel for destructive actions to prevent accidental confirmation,
+// closes on Escape or Cancel returning focus to the trigger, and calls
+// `onConfirm` once confirmed.
+export function inlineConfirm(
+  trigger: HTMLButtonElement,
+  message: string,
+  confirmLabel: string,
+  onConfirm: () => void,
+  tone: "danger" | "secondary" = "danger",
+): void {
+  closeOpenConfirm?.()
+  const msgId = `inline-confirm-msg-${++confirmSeq}`
+  const box = el("div", "inline-confirm")
+  box.setAttribute("data-region", "inline-confirm")
+  box.setAttribute("role", "group")
+  box.setAttribute("aria-label", "Confirm action")
+  box.setAttribute("aria-describedby", msgId)
+  const text = el("p", "small", message)
+  text.setAttribute("id", msgId)
+  const actions = el("div", "inline-confirm-actions")
+  const ok = el("button", `btn ${tone} sm`, confirmLabel) as HTMLButtonElement
+  ok.type = "button"
+  ok.setAttribute("data-action", "confirm-ok")
+  ok.setAttribute("aria-describedby", msgId)
+  const cancel = el("button", "btn quiet sm", "Cancel") as HTMLButtonElement
+  cancel.type = "button"
+  cancel.setAttribute("data-action", "confirm-cancel")
+  actions.append(ok, cancel)
+  box.append(text, actions)
+
+  let active = true
+  const restore = (refocus: boolean) => {
+    if (!active) return
+    active = false
+    if (typeof document.removeEventListener === "function") document.removeEventListener("keydown", onKey)
+    box.remove()
+    trigger.hidden = false
+    if (closeOpenConfirm === dismiss) closeOpenConfirm = null
+    if (refocus) trigger.focus()
+  }
+  const dismiss = () => restore(false)
+  const onKey = (event: KeyboardEvent) => {
+    if (!active || event.key !== "Escape") return
+    event.preventDefault()
+    restore(true)
+  }
+  closeOpenConfirm = dismiss
+  cancel.addEventListener("click", () => restore(true))
+  ok.addEventListener("click", () => {
+    restore(false)
+    onConfirm()
+  })
+  document.addEventListener("keydown", onKey)
+  trigger.hidden = true
+  const anchor = trigger.closest<HTMLElement>(".side, .row-side, .actions") ?? trigger
+  if (typeof anchor.insertAdjacentElement === "function") anchor.insertAdjacentElement("afterend", box)
+  else (anchor.parentElement ?? anchor.closest("li, section, div, form") ?? document.body).append(box)
+  ;(tone === "danger" ? cancel : ok).focus()
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { ERROR_CODES } from "@mehen/protocol/api"
 import { parseArgs } from "../../cli/src/args.ts"
@@ -62,9 +62,38 @@ test("mcp.json is the server's full tool list, each tool with its toolset", asyn
   expect(mcp.tools.find((tool) => tool.name === "vault_doctor")?.toolset).toBe("inspect")
 })
 
+async function privateTempBase(): Promise<string> {
+  for (const candidate of [process.env.XDG_RUNTIME_DIR, path.join(homedir(), ".cache"), tmpdir()]) {
+    if (!candidate) continue
+    const dir = path.join(candidate, "mehen-docs-test")
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await chmod(dir, 0o700)
+      let current = await realpath(dir)
+      let safe = true
+      for (;;) {
+        const info = await lstat(current)
+        if ((info.mode & 0o022) !== 0) {
+          safe = false
+          break
+        }
+        const parent = path.dirname(current)
+        if (parent === current) break
+        current = parent
+      }
+      if (safe) return dir
+    } catch {
+      // Try next candidate directory.
+    }
+  }
+  return tmpdir()
+}
+
 test("providers.json is what mehen templates --json prints", async () => {
-  // A private home: mehen refuses one below a world-writable directory.
-  const home = await mkdtemp(path.join(tmpdir(), "mehen-docs-"))
+  // A private home: mehen refuses one below a world-writable directory such as /tmp on Linux.
+  const base = await privateTempBase()
+  const home = await mkdtemp(path.join(base, "run-"))
+  await chmod(home, 0o700)
   try {
     const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? home, MEHEN_HOME: path.join(home, "mehen"), MEHEN_NO_AUTO_UPDATE: "1" }
     const proc = Bun.spawn(["bun", path.join(REPO_ROOT, "apps/cli/src/main.ts"), "templates", "--json"], { env, stdout: "pipe", stderr: "pipe" })

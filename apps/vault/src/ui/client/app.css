@@ -1748,24 +1748,10 @@ mark.marker {
   box-shadow: none;
 }
 
-.btn.busy,
+.btn[aria-busy="true"],
 .button[aria-busy="true"] {
   position: relative;
-}
-
-.btn.busy {
-  color: transparent;
-}
-
-.btn.busy::after {
-  content: "";
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: 2px solid color-mix(in oklab, currentColor 35%, transparent);
-  border-top-color: var(--primary-ink);
-  animation: spin 800ms linear infinite;
+  pointer-events: none;
 }
 
 .link {
@@ -2629,8 +2615,12 @@ textarea:focus-visible {
   margin-right: 4px;
 }
 
-.field.sealed input {
+.field.sealed input[type="password"] {
   -webkit-text-security: disc;
+}
+
+.field.sealed input[type="text"] {
+  -webkit-text-security: none;
 }
 
 /* The mandate sign page (pages/mandates.ts): short ticks side by side,
@@ -4504,4 +4494,102 @@ html:not([data-theme]) .step.done::before {
 
 .get-started .copybox {
   margin-top: 4px;
+}
+
+/* ---------------------------------------------------------------- skip, secret toggle, copy inline, inline confirm, audit toolbar */
+
+.skip {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+}
+
+.skip:focus {
+  left: 8px;
+  z-index: 40;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-2);
+}
+
+.secret-field {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.secret-field > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.secret-toggle {
+  flex: none;
+}
+
+.copy-inline {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.inline-confirm {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in oklab, var(--danger) 40%, var(--line));
+  background: var(--danger-soft);
+  display: grid;
+  gap: 10px;
+}
+
+.inline-confirm p {
+  margin: 0;
+  color: var(--ink);
+}
+
+.inline-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.audit-toolbar {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.audit-toolbar select {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+@media print {
+  .rail,
+  .top,
+  .tabs,
+  .actions,
+  [data-region="codes-actions"],
+  [data-action="confirm-codes"],
+  [data-input="codes-confirm"],
+  .skip {
+    display: none !important;
+  }
+  body {
+    background: #fff;
+    color: #000;
+  }
+  .card {
+    box-shadow: none;
+    border: 1px solid #ccc;
+  }
 }

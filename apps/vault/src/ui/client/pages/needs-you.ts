@@ -21,7 +21,7 @@
 
 import { api } from "../api.ts"
 import type { InboxResponse } from "@mehen/protocol/inbox"
-import { type Boot, all, find, must, showError } from "../dom.ts"
+import { type Boot, all, find, must, withBusy } from "../dom.ts"
 import { SHELL_CHANNEL, type ShellIdentity, type ShellState, parseShellMessage, readShellIdentity } from "../shell-logic.ts"
 import { wireRings, wireTimes } from "../wires.ts"
 import { CHECKING_AFTER_MS, badgePollMs, type HomeNeedsShown, InboxPoll, rowFate, NEEDS_YOU_API, NEEDS_YOU_POLL_MS, type PollAnswer, type PollOutcome, countWords, elsewhere, elsewhereWords, homeNeedsRedraw, homeNeedsShown, homeNeedsStep, needsYouTitle, nextPollIn, updatedWords } from "./needs-you-logic.ts"
@@ -335,19 +335,14 @@ function wireCancel(root: ParentNode, refresh: () => void): void {
   root.addEventListener("click", (event) => {
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-action="cancel-ask"]')
     const row = button?.closest<HTMLElement>("li.inbox-row")
-    if (!button || !row) return
+    if (!button || !row || button.disabled) return
     const kind = button.dataset.kind === "connect" ? "connect" : "intakes"
     const slug = row.dataset.slug ?? ""
     const id = button.dataset.id ?? ""
-    button.disabled = true
-    button.textContent = "Stopping..."
-    void api(`/api/w/${encodeURIComponent(slug)}/${kind}/${encodeURIComponent(id)}/cancel`, {}, { "Mehen-Workspace": row.dataset.workspace ?? "" })
-      .then(() => refresh())
-      .catch((error: unknown) => {
-        button.disabled = false
-        button.textContent = "Stop"
-        showError(error)
-      })
+    void withBusy(button, "Stopping...", async () => {
+      await api(`/api/w/${encodeURIComponent(slug)}/${kind}/${encodeURIComponent(id)}/cancel`, {}, { "Mehen-Workspace": row.dataset.workspace ?? "" })
+      refresh()
+    })
   })
 }
 

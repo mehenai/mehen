@@ -30,21 +30,54 @@ export function setCallGuard(guard: ((path: string) => ApiError | null) | null):
   callGuard = guard
 }
 
+const REQUEST_TIMEOUT_MS = 30_000
+
+function fetchSignal(): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined
+}
+
+function isLocalHost(): boolean {
+  try {
+    const host = location.hostname
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1"
+  } catch {
+    return false
+  }
+}
+
+function unreachableError(error: unknown): VaultFailure {
+  const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+  if (isLocalHost()) {
+    return new VaultFailure(0, {
+      error: "upstream_failed",
+      message: timedOut ? "Your local vault took too long to answer." : "Could not reach your local vault.",
+      next: { say: "Check that it is running with `mehen up --status` or `mehen serve`, then try again." },
+    })
+  }
+  return new VaultFailure(0, {
+    error: "upstream_failed",
+    message: timedOut ? "The vault took too long to answer." : "Could not reach the vault.",
+    next: { say: "Check your connection and try again." },
+  })
+}
+
 // GET without a body, POST with one.
 export async function api<T>(path: string, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<T> {
   const refused = callGuard?.(path) ?? null
   if (refused !== null) throw new VaultFailure(STALE_TAB_STATUS, refused)
   let response: Response
   try {
+    const signal = fetchSignal()
     response = await fetch(path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin",
       cache: "no-store",
       headers: body === undefined ? { accept: "application/json", ...extraHeaders } : { accept: "application/json", "content-type": "application/json", ...extraHeaders },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(signal !== undefined ? { signal } : {}),
     })
-  } catch {
-    throw new VaultFailure(0, { error: "upstream_failed", message: "Could not reach the vault.", next: { say: "Check your connection and try again." } })
+  } catch (error) {
+    throw unreachableError(error)
   }
   let parsed: unknown = null
   try {
@@ -104,9 +137,17 @@ export async function workspaceFile(shell: ShellState, path: string, body: unkno
   if (!start.ok) throw new VaultFailure(STALE_TAB_STATUS, start.refusal)
   let response: Response
   try {
-    response = await fetch(full, { method: "POST", credentials: "same-origin", cache: "no-store", headers: { accept: "application/octet-stream, application/json", "content-type": "application/json", [WORKSPACE_HEADER]: shell.identity.workspace.id }, body: JSON.stringify(body) })
-  } catch {
-    throw new VaultFailure(0, { error: "upstream_failed", message: "Could not reach the vault.", next: { say: "Check your connection and try again." } })
+    const signal = fetchSignal()
+    response = await fetch(full, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { accept: "application/octet-stream, application/json", "content-type": "application/json", [WORKSPACE_HEADER]: shell.identity.workspace.id },
+      body: JSON.stringify(body),
+      ...(signal !== undefined ? { signal } : {}),
+    })
+  } catch (error) {
+    throw unreachableError(error)
   }
   if (!response.ok) {
     let parsed: unknown = null

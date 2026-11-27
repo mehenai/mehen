@@ -99,9 +99,17 @@ function fieldInput(field: Field, template: Template | null): Html {
   const shape = fieldShape(field, template)
   const expect = shape === null ? "" : html` data-expect-${shape.words === "Starts" ? "start" : "end"}="${shape.literals.join(" ")}"`
   const common = html`data-field="${field.name}"${expect} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"${field.required ? html` required` : ""}`
+  if (!field.multiline && field.secret) {
+    const id = `intake-field-${field.name.replace(/[^a-zA-Z0-9_-]/g, "_")}`
+    return html`<div class="field sealed">
+      <label class="label" for="${id}">${field.label}${field.required ? "" : html` <span class="muted">(optional)</span>`}</label>
+      <div class="secret-field"><input id="${id}" type="password" ${common} class="mono"><button type="button" class="btn quiet sm secret-toggle" data-action="toggle-secret" data-field-label="${field.label}" aria-pressed="false" aria-label="Show ${field.label}">${icon("eye")}<span>Show</span></button></div>
+      ${fieldHint(field, shape)}
+    </div>`
+  }
   const control = field.multiline
     ? html`<textarea ${common} rows="5" class="${field.secret ? "secret" : "mono"}"></textarea>`
-    : html`<input type="${field.secret ? "password" : "text"}" ${common} class="mono">`
+    : html`<input type="text" ${common} class="mono">`
   return html`<label class="field${field.secret ? " sealed" : ""}">
     <span class="label">${field.label}${field.required ? "" : html` <span class="muted">(optional)</span>`}</span>
     ${control}
@@ -176,7 +184,7 @@ function machinesBlock(view: IntakeView): Html {
 function askAgain(view: IntakeView): { primary: Html | undefined; or: Html | undefined } {
   const by = view.requestedBy
   if (isMemberAsk(by)) {
-    return { primary: html`<a class="btn primary" href="/connect">${icon("grid")}<span>Start again from Connect a service</span></a>`, or: undefined }
+    return { primary: html`<a class="btn primary" href="/connect">${icon("grid")}<span>Start again from Credentials</span></a>`, or: undefined }
   }
   const primary = undefined
   const device = cardText(by.deviceName)
@@ -269,7 +277,7 @@ function expiredCard(view: IntakeView): Html {
     icon: "clock",
     level: 2,
     heading: html`This link ran out at ${formatTime(view.expiresAt)}`,
-    lead: html`Nothing was stored. The form no longer saves; ${isMemberAsk(view.requestedBy) ? "start again from Connect a service" : "ask for a new link"}.`,
+    lead: html`Nothing was stored. The form no longer saves; ${isMemberAsk(view.requestedBy) ? "start again from Credentials" : "ask for a new link"}.`,
     primary,
     or,
   })}</div>`

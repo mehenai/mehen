@@ -51,16 +51,3 @@ export function safeHref(url: string): string {
 export function isVaultPath(path: string): boolean {
   return path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\") && !/[\u0000-\u001F\u007F]/.test(path)
 }
-
-// Links into a native app. Only the vault builds these, from a fixed set of
-// targets; a string from data can never become one.
-export type NativeAppLink = "ask-again" | "open-app"
-
-const NATIVE_APP_LINKS: Record<NativeAppLink, string> = {
-  "ask-again": "jeff://ask?text=Try%20the%20vault%20link%20again",
-  "open-app": "jeff://",
-}
-
-export function nativeAppHref(link: NativeAppLink): string {
-  return NATIVE_APP_LINKS[link]
-}

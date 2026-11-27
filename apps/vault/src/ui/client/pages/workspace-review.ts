@@ -14,15 +14,17 @@
 // keeps its tick.
 
 import type { ApprovalBatchResult } from "@mehen/protocol/workspace"
-import { type Boot, all, find } from "../dom.ts"
-import type { ShellState } from "../shell-logic.ts"
+import { VaultFailure } from "../api.ts"
+import { type Boot, all, find, showError } from "../dom.ts"
+import { SHELL_CHANNEL, type ShellState, WORKSPACE_HEADER, parseShellMessage, readShellIdentity } from "../shell-logic.ts"
+import { wireRings, wireTimes } from "../wires.ts"
 import { type ReviewRowBoot, reviewBindingMismatches, reviewChoices } from "../workspace-logic.ts"
 import { decideReviewBatch } from "../workspace-sign.ts"
 import { gate } from "./workspace-asks.ts"
 import { REVIEW_NEW_WORDS, REVIEW_POLL_MS, reviewApproveLabel, reviewChangedWords, reviewCodesWords, reviewOutcomeWords, reviewLacksButtonFor, reviewRedraw, reviewReloadsForArrivals } from "./workspace-review-logic.ts"
 import { needShell } from "./workspace.ts"
 
-type ReviewBoot = { group: string; rows: ReviewRowBoot[] }
+type ReviewBoot = { group: string; rows: ReviewRowBoot[]; shell?: unknown }
 
 function rowEl(id: string, root: ParentNode = document): HTMLElement | null {
   return all<HTMLElement>("[data-row]", root).find((r) => r.dataset.approval === id) ?? null
@@ -44,7 +46,7 @@ function retire(row: HTMLElement): void {
 function bootOf(doc: Document): ReviewBoot | null {
   try {
     const boot = JSON.parse(doc.getElementById("app")?.dataset.boot ?? "") as Partial<ReviewBoot> & Boot
-    return boot.page === "ws-review" && Array.isArray(boot.rows) && typeof boot.group === "string" ? { group: boot.group, rows: boot.rows } : null
+    return boot.page === "ws-review" && Array.isArray(boot.rows) && typeof boot.group === "string" ? { group: boot.group, rows: boot.rows, shell: boot.shell } : null
   } catch {
     return null
   }
@@ -110,12 +112,48 @@ export function initWorkspaceReview(raw: Boot, maybe: ShellState | null): void {
   }
 
   // The group as the server now draws it.
+  let etag: string | null = typeof raw.etag === "string" ? raw.etag : null
+  let ended = false
+  let polling = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const endSession = () => {
+    if (ended) return
+    ended = true
+    clearTimeout(timer)
+    for (const r of all("[data-row]")) r.remove()
+    rows.clear()
+    matched.clear()
+    for (const hide of all('[data-region="bar"], .ask-next')) hide.hidden = true
+    document.body.classList.remove("has-bar")
+    g.refresh()
+    showError(
+      new VaultFailure(401, {
+        error: "unauthenticated",
+        message: "Your session has ended.",
+        next: { url: `/signin?next=${encodeURIComponent(location.pathname)}`, say: "Sign in with your passkey and the vault brings you back to this page." },
+      }),
+    )
+  }
+
+  const wireImported = (node: HTMLElement) => {
+    wireRings(Date.now, node)
+    wireTimes(node)
+  }
+
   const redraw = async () => {
+    if (ended || shell.stale !== null) return
     const response = await fetch(location.pathname, { credentials: "same-origin", cache: "no-store", headers: { accept: "text/html" } })
-    if (response.status !== 200) return
+    if (response.status === 401) {
+      endSession()
+      return
+    }
+    if (response.status !== 200 || ended || shell.stale !== null) return
     const doc = new DOMParser().parseFromString(await response.text(), "text/html")
     const next = bootOf(doc)
     if (next === null || next.group !== boot.group) return
+    const nextIdentity = readShellIdentity(next.shell, location.origin)
+    if (nextIdentity === null || nextIdentity.account !== shell.identity.account || nextIdentity.workspace.id !== shell.identity.workspace.id) return
     // The group closed and opened again on a new code: the code this page
     // shows is no longer the one the agent was given. Nothing is decided
     // under it; the page is drawn again with the new one.
@@ -135,8 +173,11 @@ export function initWorkspaceReview(raw: Boot, maybe: ShellState | null): void {
       // Left pending, or no longer shown to this viewer: greyed and unticked in place.
       rows.set(id, { ...row, pending: false })
       const drawn = now !== undefined ? rowEl(id, doc) : null
-      if (el !== null && drawn !== null) el.replaceWith(document.importNode(drawn, true))
-      else if (el !== null) {
+      if (el !== null && drawn !== null) {
+        const imported = document.importNode(drawn, true)
+        el.replaceWith(imported)
+        wireImported(imported)
+      } else if (el !== null) {
         retire(el)
         el.classList.add("settled")
       }
@@ -165,6 +206,7 @@ export function initWorkspaceReview(raw: Boot, maybe: ShellState | null): void {
         to.hidden = false
         if (from !== null && find("[data-row]", from) === null) from.hidden = true
       }
+      wireImported(replacement)
     }
     for (const row of next.rows) {
       if (rows.has(row.approval) || !row.pending) continue
@@ -186,13 +228,21 @@ export function initWorkspaceReview(raw: Boot, maybe: ShellState | null): void {
       }
       find("ul", section)?.append(el)
       section.hidden = false
+      wireImported(el)
       rows.set(row.approval, row)
       arrived.push(row)
     }
-    // With nothing left pending, the head says so, as the server draws it.
+    // With nothing left pending, the head says so, as the server draws it,
+    // and the decision bar hides cleanly.
     if (!list().some((r) => r.pending)) {
       const head = find('[data-region="review-head"]'), drawnHead = find('[data-region="review-head"]', doc)
-      if (head && drawnHead) head.replaceWith(document.importNode(drawnHead, true))
+      if (head && drawnHead) {
+        const importedHead = document.importNode(drawnHead, true)
+        head.replaceWith(importedHead)
+        wireImported(importedHead)
+      }
+      for (const hide of all('[data-region="bar"], .ask-next')) hide.hidden = true
+      document.body.classList.remove("has-bar")
     }
     if (arrived.length > 0) {
       for (const tick of codeTicks) tick.checked = false
@@ -205,29 +255,50 @@ export function initWorkspaceReview(raw: Boot, maybe: ShellState | null): void {
     if (redrawn.length + arrived.length > 0) await check([...redrawn, ...arrived])
   }
 
-  // The group as the page was drawn: the first poll redraws only if it changed since.
-  let etag: string | null = typeof raw.etag === "string" ? raw.etag : null
-  let ended = false
   const poll = async () => {
-    if (g.busy()) return
-    const response = await fetch(shell.apiPath(`/approvals/groups/${encodeURIComponent(boot.group)}`), { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json", ...(etag !== null ? { "if-none-match": etag } : {}) } })
-    if (response.status === 401) {
-      ended = true
-      return
+    if (ended || polling || g.busy() || shell.stale !== null) return
+    polling = true
+    try {
+      const response = await fetch(shell.apiPath(`/approvals/groups/${encodeURIComponent(boot.group)}`), {
+        credentials: "same-origin",
+        cache: "no-store",
+        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? { signal: AbortSignal.timeout(30_000) } : {}),
+        headers: {
+          accept: "application/json",
+          [WORKSPACE_HEADER]: shell.identity.workspace.id,
+          ...(etag !== null ? { "if-none-match": etag } : {}),
+        },
+      })
+      if (response.status === 401) {
+        endSession()
+        return
+      }
+      if (response.status !== 200) return
+      // A 200 is a group changed since the last answer, or since the page
+      // was drawn for the first one.
+      etag = response.headers.get("etag")
+      await redraw()
+    } finally {
+      polling = false
     }
-    if (response.status !== 200) return
-    // A 200 is a group changed since the last answer, or since the page
-    // was drawn for the first one.
-    etag = response.headers.get("etag")
-    await redraw()
   }
-  let timer: ReturnType<typeof setTimeout> | undefined
   const visible = () => document.visibilityState === "visible"
   const schedule = () => {
     clearTimeout(timer)
-    if (!ended && visible()) timer = setTimeout(() => void poll().catch(() => undefined).finally(schedule), REVIEW_POLL_MS)
+    if (!ended && shell.stale === null && visible()) timer = setTimeout(() => void poll().catch(() => undefined).finally(schedule), REVIEW_POLL_MS)
   }
   document.addEventListener("visibilitychange", () => (visible() ? void poll().catch(() => undefined).finally(schedule) : clearTimeout(timer)))
+  document.addEventListener("vault:expired", () => {
+    if (!ended && shell.stale === null) void poll().catch(() => undefined)
+  })
+  if (typeof BroadcastChannel === "function") {
+    const channel = new BroadcastChannel(SHELL_CHANNEL)
+    channel.addEventListener("message", (event) => {
+      const message = parseShellMessage(event.data)
+      if (message === null || message.origin !== location.origin) return
+      if (message.kind === "signed-out" || message.account !== shell.identity.account) endSession()
+    })
+  }
   void poll().catch(() => undefined).finally(schedule)
 
   const decide = (button: HTMLButtonElement, decision: "approve" | "deny") => g.run(button, "Waiting for your passkey...", async () => {

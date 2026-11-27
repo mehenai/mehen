@@ -96,7 +96,7 @@ function fingerprintCard(view: WorkspaceEnrolView, typing: boolean, form: boolea
   return html`<section class="card fp" data-region="enrol-check"><p class="eyebrow">Does the terminal show this key?</p>
     <p class="muted small">Three groups are here; the ${which} is hidden. ${typing ? "Type it from the terminal to prove you looked." : "The person at the machine types it."}</p>
     ${fingerprintWords(fp.words)}${fingerprintGlyphs(glyphSlots(fp), fp.hidden)}
-    ${typing ? html`<div class="fp-input"><label for="fingerprint-group">Type the ${which} group</label><input id="fingerprint-group" type="text"${form ? html` form="decide"` : ""} data-input="fingerprint-group" placeholder="····" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="8"></div>` : ""}
+    ${typing ? html`<div class="fp-input"><label for="fingerprint-group">Type the ${which} group</label><input id="fingerprint-group" type="text"${form ? html` form="decide"` : ""} data-input="fingerprint-group" placeholder="····" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="8"><p class="inline-error" role="alert" data-region="fingerprint-error" hidden></p></div>` : ""}
     <p class="note">If anything differs, reject: someone else made this request.</p>
   </section>`
 }
@@ -177,6 +177,7 @@ function lapsedPage(shell: WorkspaceShell, view: WorkspaceEnrolView, data: Machi
   const warnings = enrolWarnings(view, data)
   const until = formatTime(view.hardExpiresAt)
   const fp = view.fingerprint
+  const enrolCmd = `${shell.identity.origin === "https://app.mehen.dev" ? "" : `MEHEN_VAULT_URL=${shell.identity.origin} `}mehen enrol --workspace ${view.workspace.slug}`
   return {
     ...base,
     boot: { page: "enrol-closed" },
@@ -184,7 +185,7 @@ function lapsedPage(shell: WorkspaceShell, view: WorkspaceEnrolView, data: Machi
       tone: "expired",
       icon: "clock",
       heading: "This link has lapsed",
-      lead: html`<b>${cardText(view.name)}</b> asked to join ${cardText(view.workspace.name)}. This link has lapsed. Ask the agent to run <code>mehen wait ${view.enrolment}</code> or <code>mehen enrol --workspace ${view.workspace.slug}</code> again; the same link comes back to life until ${until}.`,
+      lead: html`<b>${cardText(view.name)}</b> asked to join ${cardText(view.workspace.name)}. This link has lapsed. Ask the agent to run <code>mehen wait ${view.enrolment}</code> or <code>${enrolCmd}</code> again; the same link comes back to life until ${until}.`,
       after: html`<div data-region="enrol-lapsed">${fingerprintWords(fp.words)}${fingerprintGlyphs(glyphSlots(fp), fp.hidden)}</div>`,
       primary: reject ? html`<button type="button" class="btn ${warnings.length > 0 ? "danger" : "danger-quiet"}" data-action="enrol-reject" data-ref="${view.ref}">Reject</button>` : undefined,
       secondary: html`<a class="btn secondary" href="${workspaceHref(shell.identity.workspace.slug, "/devices")}">${icon("cpu")}<span>Machines</span></a>`,

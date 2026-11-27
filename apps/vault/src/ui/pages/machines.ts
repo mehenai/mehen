@@ -110,7 +110,8 @@ function cliVersion(device: WorkspaceDeviceView, cli: CliAdvice | undefined): Ht
 
 function deviceRow(shell: WorkspaceShell, device: WorkspaceDeviceView, data: MachinesData): Html {
   const version = cliVersion(device, data.cli)
-  return html`<li class="row${device.revoked ? " muted" : ""}">
+  const search = spellCardText(`${device.name} ${device.owner.name} ${device.host ?? ""} ${device.backend} ${device.lastCliVersion ?? ""}`).toLowerCase()
+  return html`<li class="row${device.revoked ? " muted" : ""}" data-row data-search="${search}">
     ${kindTile("machine", device.backend, undefined, device.name)}
     <a class="row-main" href="${workspaceHref(shell.identity.workspace.slug, `/devices/${encodeURIComponent(device.device)}`)}"><span class="row-title">${cardText(device.name)}</span><span class="row-sub">${ownerLine(device.owner)} · seen ${seen(device.lastSeenAt, data.now)}${version !== null ? html` · ${version}` : ""}</span></a>
     <span class="row-side">${device.revoked ? pill("revoked", "muted", false) : device.pendingRescope !== null ? pill("scope change waiting", "warn") : device.scope.privateCredentials ? pill("private credentials", "accent", false) : ""}</span>
@@ -127,7 +128,8 @@ export function machinesPage(shell: WorkspaceShell, devices: WorkspaceDeviceView
     current: "machines",
     boot: { page: "machines" },
     body: html`${pageHead({ title: "Machines", lead: "Each machine acts for its owner, a person or a team, and never reaches further than its owner may.", actions: html`<a class="btn secondary" href="${workspaceHref(shell.identity.workspace.slug, "/connect-agent")}">${icon("terminal")}<span>Connect an agent</span></a>` })}
-      <section class="card">${live.length === 0 ? emptyState("cpu", "No machines yet", "Connect an agent to enrol one.") : html`<ul class="rows">${live.map((d) => deviceRow(shell, d, data))}</ul>`}</section>
+      ${live.length > 0 ? html`<div class="toolbar"><label class="search">${icon("search")}<input type="search" data-input="search" placeholder="Search machines" aria-label="Search machines by name, owner or host" autocomplete="off"><kbd>/</kbd></label></div>` : ""}
+      <section class="card">${live.length === 0 ? emptyState("cpu", "No machines yet", "Connect an agent to enrol one.") : html`<ul class="rows" data-region="list">${live.map((d) => deviceRow(shell, d, data))}</ul><div data-region="no-match" hidden>${emptyState("search", "Nothing matches", "Try another word.")}</div>`}</section>
       ${gone.length > 0 ? html`<section class="card"><h2>Revoked</h2><ul class="rows compact">${gone.map((d) => deviceRow(shell, d, data))}</ul></section>` : ""}`,
   }
 }

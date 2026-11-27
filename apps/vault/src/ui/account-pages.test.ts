@@ -9,6 +9,7 @@ import type { AccountSessionsRead } from "@mehen/protocol/api"
 import type { AccountSession } from "@mehen/protocol/workspace"
 import { renderDocument } from "./layout.ts"
 import { type AccountCards, accountPage, accountStatusPage, signinPage } from "./pages/account.ts"
+import { auditOutcome } from "./pages/workspace-audit.ts"
 import { ACCOUNT_PASSKEYS, ACCOUNT_SESSIONS } from "./account-gallery.ts"
 import { PEOPLE_ORIGIN, PEOPLE_SESSION } from "./people-gallery.ts"
 import type { AccountShell } from "./shell.ts"
@@ -141,9 +142,38 @@ describe("/account", () => {
 })
 
 describe("sign in", () => {
-  it("tells someone with no invitation who to ask", () => {
+  it("tells someone with no invitation who to ask on hosted origins", () => {
     const body = renderDocument(signinPage("/")).value
     expect(body).toContain("No invitation yet? Ask the person who runs your workspace to invite you; Mehen never creates accounts on its own.")
+    const cloud = renderDocument(signinPage("/", "https://app.mehen.dev", { firstAccount: true })).value
+    expect(cloud).toContain("No invitation yet? Ask the person who runs your workspace to invite you; Mehen never creates accounts on its own.")
+  })
+
+  it("gives local-first mehen up guidance on loopback origins", () => {
+    const first = renderDocument(signinPage("/", "http://localhost:7787", { firstAccount: true })).value
+    expect(first).toContain("This vault has no account yet.")
+    expect(first).toContain("<code>mehen up</code>")
+    expect(first).toContain('href="https://docs.mehen.dev/guides/remove"')
+    expect(first).toContain("secret-tool clear")
+    expect(first).not.toContain("Ask the person who runs your workspace")
+    const existing = renderDocument(signinPage("/", "http://127.0.0.1:7787", { firstAccount: false })).value
+    expect(existing).toContain("Setting up this machine again?")
+    expect(existing).toContain("<code>mehen up</code>")
+    expect(existing).not.toContain("Ask the person who runs your workspace")
+  })
+})
+
+describe("auditOutcome", () => {
+  it("classifies present- and past-tense vault audit actions accurately", () => {
+    for (const action of ["relay.deny", "relay.refuse", "relay.tripwire", "approval.deny", "policy.deny", "device.revoke", "workspace.freeze", "policy.cancel", "adoption.expire", "mandate.stop", "mandate.trip", "push.not_sent"]) {
+      expect(auditOutcome(action), action).toBe("refused")
+    }
+    for (const action of ["approval.request", "policy.propose", "rule.propose", "mandate.propose", "intake.create", "adoption.create", "oauth.connect_create"]) {
+      expect(auditOutcome(action), action).toBe("pending")
+    }
+    for (const action of ["relay.allow", "approval.approve", "member.confirm", "workload.created"]) {
+      expect(auditOutcome(action), action).toBe("allowed")
+    }
   })
 })
 

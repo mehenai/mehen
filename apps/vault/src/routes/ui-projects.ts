@@ -279,7 +279,8 @@ export const WORKSPACE_PROJECT_PAGES: WorkspacePage[] = [
         optional<{ devices: WorkspaceDeviceView[] }>(rc, page, "/devices"),
       ])
       const names = { members: new Map((members ?? []).map((m) => [m.member, m.name])), devices: new Map((devices?.devices ?? []).map((d) => [d.device, d.name])) }
-      return render(rc, page, audit, (v) => workspaceAuditPage(page.shell, { viewer, page: v, names, item: query.includes("item=") ? item : null }))
+      const hasCursor = cursor !== null && /^[1-9][0-9]{0,15}$/.test(cursor)
+      return render(rc, page, audit, (v) => workspaceAuditPage(page.shell, { viewer, page: v, names, item: query.includes("item=") ? item : null, hasCursor }))
     },
   },
 ]
