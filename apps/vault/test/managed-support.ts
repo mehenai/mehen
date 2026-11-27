@@ -49,6 +49,7 @@ export function stubDirectory(limits: Partial<PlatformLimits> = {}): { directory
       return workspace ? structuredClone({ platform: { ...directory.platform, removing: false, limits: directory.limits, defaults: directory.defaults, defaultsRevision: directory.defaultsRevision }, workspace }) : null
     },
     async purged(_db, tenant, head) { directory.purged.push({ tenant, head }) },
+    has(tenant) { return directory.workspaces.has(tenant) },
   })
   return { directory, restore }
 }

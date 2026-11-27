@@ -312,7 +312,13 @@ export function secretRef(item: { id: string }, field: string) {
 // A stored fingerprint is only ever compared with one computed under the
 // root version stored beside it (item_secrets.fp_version).
 export async function fingerprint(ctx: Parameters<ItemsService["openSecrets"]>[0], itemId: string, value: string, version: number): Promise<string> {
-  const digest = await crypto.subtle.sign("HMAC", await ctx.fingerprintKey(version), new TextEncoder().encode(`${itemId}\n${value}`))
+  const encoded = new TextEncoder().encode(`${itemId}\n${value}`)
+  let digest: ArrayBuffer
+  try {
+    digest = await crypto.subtle.sign("HMAC", await ctx.fingerprintKey(version), encoded)
+  } finally {
+    encoded.fill(0)
+  }
   let bin = ""
   for (const b of new Uint8Array(digest)) bin += String.fromCharCode(b)
   return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "").slice(0, 12)
@@ -372,14 +378,21 @@ export type SealedSecret = { name: string; length: number; prefix: string; finge
 export async function sealSecrets(ctx: Parameters<ItemsService["openSecrets"]>[0], itemId: string, secrets: Record<string, string>): Promise<SealedSecret[]> {
   const fpVersion = ctx.rootVersion
   return Promise.all(
-    Object.entries(secrets).map(async ([name, value]) => ({
-      name,
-      length: value.length,
-      prefix: secretPrefix(value),
-      fingerprint: await fingerprint(ctx, itemId, value, fpVersion),
-      fpVersion,
-      sealed: await ctx.sealField(secretRef({ id: itemId }, name), new Uint8Array(new TextEncoder().encode(value))),
-    })),
+    Object.entries(secrets).map(async ([name, value]) => {
+      const raw = new Uint8Array(new TextEncoder().encode(value))
+      try {
+        return {
+          name,
+          length: value.length,
+          prefix: secretPrefix(value),
+          fingerprint: await fingerprint(ctx, itemId, value, fpVersion),
+          fpVersion,
+          sealed: await ctx.sealField(secretRef({ id: itemId }, name), raw),
+        }
+      } finally {
+        raw.fill(0)
+      }
+    }),
   )
 }
 
@@ -452,7 +465,12 @@ export const items: ItemsService = {
         wrappedDek: blob(s.wrapped_dek),
         ciphertext: blob(s.ciphertext),
       })
-      const value = new TextDecoder().decode(plain)
+      let value: string
+      try {
+        value = new TextDecoder().decode(plain)
+      } finally {
+        plain.fill(0)
+      }
       out[s.name] = value
       if (s.fp_version === null || s.fp_version < current) stale.push({ name: s.name, fingerprint: await fingerprint(ctx, item.id, value, current) })
     }

@@ -37,6 +37,7 @@ export const relayRoutes: Route<Handler>[] = [
       const host = new URL(material.url).host
       try {
         return await forwardRelay(material, body, {
+          signal: rc.request.signal,
           onEcho: (items) => {
             rc.ctx.waitUntil(
               invokeVault(rc.env, device.tenant, { op: "relay.echo", input: { items, host, ...(material.workspaceAudit?{workspaceAudit:material.workspaceAudit}:{}) }, auth: { kind: "system", reason: "relay echo" } }).catch(() => undefined),

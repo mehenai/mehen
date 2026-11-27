@@ -122,9 +122,14 @@ it("a workload proof that does not verify learns nothing about whether the workl
   expect(forged.status).toBe(401)
   expect(await forged.json()).toMatchObject({ error: "proof_invalid" })
   expect(await (await f.workloadCall(f.as(live), "/v1/me")).json()).toEqual(ended)
-  // The device's own proof keeps its order: revoked before the signature.
+  // A revoked device verifies its signature first too, so a forged proof does
+  // not reveal revocation state or bypass the refused-proof rate limit.
   const deviceForged = await f.deviceCall({ ...f.machine, keys: stranger }, "/v1/me")
-  expect(await deviceForged.json()).toMatchObject({ error: "device_revoked" })
+  expect(deviceForged.status).toBe(401)
+  expect(await deviceForged.json()).toMatchObject({ error: "proof_invalid" })
+  const deviceSigned = await f.deviceCall(f.machine, "/v1/me")
+  expect(deviceSigned.status).toBe(403)
+  expect(await deviceSigned.json()).toMatchObject({ error: "device_revoked" })
 })
 
 it("renew never passes the hard expiry, revoke is idempotent, and an ended workload is refused on its next request", async () => {

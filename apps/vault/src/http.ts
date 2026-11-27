@@ -2,7 +2,7 @@
 // ApiError with `Mehen-Error: 1`, so an agent can always tell a vault refusal
 // from an upstream response, and always gets a `next` step when one exists.
 
-import { type ApiError, ERROR_HEADER, HTTP_STATUS_FOR_ERROR, type ErrorCode, type NextStep } from "@mehen/protocol/api"
+import { type ApiError, ERROR_HEADER, HTTP_STATUS_FOR_ERROR, UPSTREAM_HEADER, type ErrorCode, type NextStep } from "@mehen/protocol/api"
 import type { z } from "zod"
 
 
@@ -48,15 +48,45 @@ const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-frame-options": "DENY",
-  "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
   "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=()",
 }
 
-export function withSecurityHeaders(response: Response): Response {
+const HSTS_DEFAULT = "max-age=63072000; includeSubDomains"
+const HSTS_PRELOAD = "max-age=63072000; includeSubDomains; preload"
+const HSTS_PRELOAD_ORIGIN = "https://app.mehen.dev"
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase()
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]" || lower.endsWith(".localhost")
+}
+
+// HSTS is never sent on http:// or loopback origins, and `; preload` is only
+// emitted on the production Cloud origin so self-hosted domains are not
+// accidentally pinned into browser preload lists.
+export function strictTransportSecurity(origin?: string, requestUrl?: URL): string | null {
+  if (requestUrl !== undefined && (requestUrl.protocol !== "https:" || isLoopbackHost(requestUrl.hostname))) return null
+  if (origin === undefined) return HSTS_DEFAULT
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== "https:" || isLoopbackHost(parsed.hostname)) return null
+  return parsed.origin === HSTS_PRELOAD_ORIGIN ? HSTS_PRELOAD : HSTS_DEFAULT
+}
+
+export function withSecurityHeaders(response: Response, origin?: string, requestUrl?: URL): Response {
   const out = new Response(response.body, response)
-  for (const [k, v] of Object.entries(SECURITY_HEADERS)) if (!out.headers.has(k)) out.headers.set(k, v)
+  const relay = out.headers.get(UPSTREAM_HEADER) === "1"
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    if (relay || !out.headers.has(k)) out.headers.set(k, v)
+  }
+  const hsts = strictTransportSecurity(origin, requestUrl)
+  if (hsts === null) out.headers.delete("strict-transport-security")
+  else if (relay || !out.headers.has("strict-transport-security")) out.headers.set("strict-transport-security", hsts)
   return out
 }
 
@@ -123,6 +153,10 @@ function nestedWithin(value: unknown, limit: number): boolean {
   return true
 }
 
+export function assertJsonDepth(value: unknown, limit = MAX_JSON_DEPTH): void {
+  if (!nestedWithin(value, limit)) fail("bad_request", `The body must be JSON nested at most ${limit} levels deep.`)
+}
+
 export function parseJson<T extends z.ZodType>(schema: T, bytes: Uint8Array): z.infer<T> {
   let value: unknown
   try {
@@ -130,7 +164,7 @@ export function parseJson<T extends z.ZodType>(schema: T, bytes: Uint8Array): z.
   } catch {
     fail("bad_request", "The body must be JSON.")
   }
-  if (!nestedWithin(value, MAX_JSON_DEPTH)) fail("bad_request", `The body must be JSON nested at most ${MAX_JSON_DEPTH} levels deep.`)
+  assertJsonDepth(value)
   const result = schema.safeParse(value)
   if (!result.success) {
     const issue = result.error.issues[0]

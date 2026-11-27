@@ -178,7 +178,9 @@ it("counts what each read costs a full workspace", async () => {
   // its identity check up once each (page-reads.ts).
   const lookups = (c: Cost) => [SESSION_READ, WORKSPACE_READ, CHECK_READ].map((read) => c.d1Queries.filter((q) => q.startsWith(read)).length)
   expect({ home: lookups(costs.home), credentials: lookups(costs.credentials) }).toEqual({ home: [1, 1, 1], credentials: [1, 1, 1] })
-  expect(Object.fromEntries(Object.entries(costs).map(([read, c]) => [read, c.d1]))).toEqual({ inbox: 5, needsYou: 6, me: 1, devices: 4, items: 4, projects: 4, home: 12, credentials: 11 })
+  // /v1/me makes two D1 reads on a cold DB handle: the cutover check and the
+  // directory tenant-existence gate (tenantKnown) before opening a DO.
+  expect(Object.fromEntries(Object.entries(costs).map(([read, c]) => [read, c.d1]))).toEqual({ inbox: 5, needsYou: 6, me: 2, devices: 4, items: 4, projects: 4, home: 12, credentials: 11 })
 }, 120_000)
 
 // With MANDATES on: 40 mandates on the workspace's machines, eight of them

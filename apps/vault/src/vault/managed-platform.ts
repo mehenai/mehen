@@ -36,6 +36,8 @@ export type ManagedPlatformRow = {
 export type ManagedDirectory = {
   read(db: D1Database, tenant: string): Promise<ManagedPlatformRow | null>
   purged(db: D1Database, tenant: string, finalAuditHead: string | null): Promise<void>
+  // Optional test-stub presence check that does not count as a platform refresh read.
+  has?(tenant: string): boolean
 }
 
 const D1RowSchema = z.object({

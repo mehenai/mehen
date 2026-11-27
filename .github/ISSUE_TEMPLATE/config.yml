@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security problem
-    url: https://github.com/mehenai/mehen/blob/main/SECURITY.md
+    url: https://docs.mehen.dev/security/disclosure
     about: Please report vulnerabilities privately by email, never in an issue.
   - name: Ask for a Mehen Cloud invitation
     url: https://mehen.dev/#cloud

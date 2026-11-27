@@ -82,6 +82,7 @@ it("allows signed own-ask cancellation, hides another machine's ids through the 
   const { createProof, webCryptoSigner } = await import("@mehen/protocol")
   const { fetchWorkspaceWorker, fetchWorker, ORIGIN } = await import("./helpers.ts")
   const f = await credentialsFixture(), owner = await newDeviceKey(), other = await newDeviceKey()
+  await env.DB.prepare("INSERT INTO workspaces(id,slug,name,status,created_at) VALUES (?,?,?,'active',?)").bind(f.tenant, `w${f.tenant.slice(3).toLowerCase()}`, "Work", Date.now()).run()
   await inAccess(f.tenant, async (ctx) => {
     ctx.sql.exec("UPDATE devices SET jwk=? WHERE id='dev_member'", JSON.stringify(await publicJwk(owner)))
     ctx.sql.exec("UPDATE devices SET jwk=? WHERE id='dev_kim'", JSON.stringify(await publicJwk(other)))
@@ -111,6 +112,7 @@ it("dispatches a signed workspace relay through the real Worker and hides privat
   const { createProof, webCryptoSigner } = await import("@mehen/protocol")
   const { fetchWorkspaceWorker, ORIGIN } = await import("./helpers.ts")
   const f = await credentialsFixture(), keys = await newDeviceKey()
+  await env.DB.prepare("INSERT INTO workspaces(id,slug,name,status,created_at) VALUES (?,?,?,'active',?)").bind(f.tenant, `w${f.tenant.slice(3).toLowerCase()}`, "Work", Date.now()).run()
   await inAccess(f.tenant, async ctx => {
     ctx.sql.exec("UPDATE devices SET jwk=? WHERE id='dev_member'", JSON.stringify(await publicJwk(keys)))
     await seedCredential(ctx, "dispatch-public")

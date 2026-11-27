@@ -13,6 +13,7 @@ import { WORKLOAD_DEFAULT_TTL_SECONDS, WORKLOAD_MAX_LIFE_SECONDS, WORKLOAD_MAX_L
 import type { CredentialHome, WorkloadScope, WorkloadView, WorkspaceDeviceScope } from "@mehen/protocol"
 import { z } from "zod"
 import { VaultError } from "../../http.ts"
+import { unauthenticatedDeviceError } from "../client.ts"
 import type { Area, DeviceAuth, PrincipalWorkload, VaultContext } from "../core.ts"
 import type { AccessPrincipal } from "../access.ts"
 import { workloadCovers } from "../access.ts"
@@ -60,10 +61,11 @@ export function askingWorkload(ctx: VaultContext, id: string | null): { workload
 export function principalWorkload(row: WorkloadRow): PrincipalWorkload { return { id: row.id, label: row.label, scope: workloadScope(row) } }
 
 // What the proof's `wkl` names, under the device that signed `dev`. An
-// unknown id is unauthenticated, as an unknown device is.
+// unknown id returns the same unauthenticated refusal as an unknown device,
+// so a bogus `wkl` cannot distinguish enrolled devices from unknown ones.
 export function workloadForProof(ctx: VaultContext, device: string, workload: string): WorkloadRow {
   const row = one(ctx.sql.exec<WorkloadRow>("SELECT * FROM workloads WHERE id=? AND device=?", workload, device))
-  if (!row) throw new VaultError("unauthenticated", "This workload is not known to this vault.", { next: { say: "Create the workload from its device, then sign with the key it registered." } })
+  if (!row) throw unauthenticatedDeviceError()
   return row
 }
 // Only once the proof verified against the workload's own key: a workload
