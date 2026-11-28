@@ -1011,9 +1011,10 @@ h2 {
 .ui-binding .arrow { color: var(--ink-faint); margin: 0 4px; }
 .ui-words { display: flex; flex-wrap: wrap; gap: 6px; }
 .ui-words span { background: var(--surface); border: 1px solid var(--line); padding: 4px 10px; border-radius: 8px; color: var(--accent-strong); font-weight: 500; }
-.tile-works { background: var(--canvas); }
-.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
-.chips li { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; color: var(--ink); }
+.tile-works { background: var(--canvas); grid-template-rows: auto auto auto; align-content: start; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 8px; margin-top: 6px; }
+.chips li { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; line-height: 1.25; color: var(--ink); }
+.chip-logo { width: 15px; height: 15px; flex: none; color: var(--accent-strong); }
 
 /* Closing CTA */
 .cta {
