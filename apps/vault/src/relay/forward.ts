@@ -9,7 +9,7 @@
 // is dropped: it is free text the redactor never sees as a header.
 
 import { ITEM_HEADER, MANDATE_HEADER, POSTURE_HEADER, RULE_HEADER, UPSTREAM_HEADER } from "@mehen/protocol/api"
-import { type RedactionSecret, StreamRedactor, buildNeedles, isReadMethod, redactText } from "@mehen/protocol"
+import { type RedactionSecret, StreamRedactor, buildNeedles, isReadMethod, redactTextWithMatches } from "@mehen/protocol"
 import { VaultError } from "../http.ts"
 import { upstreamFetch } from "./upstream.ts"
 
@@ -159,10 +159,10 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
   }
 
   const needles = buildNeedles(scrubSecrets(material.scrub))
-  const markers = material.items.map((slug) => ({ slug, marker: `[redacted:${slug}]` }))
+  const itemSet = new Set(material.items)
   const echoed = new Set<string>()
-  const noteEchoes = (text: string) => {
-    for (const m of markers) if (text.includes(m.marker)) echoed.add(m.slug)
+  const noteMatched = (labels: readonly string[]) => {
+    for (const label of labels) if (itemSet.has(label)) echoed.add(label)
   }
 
   const headers = new Headers()
@@ -170,9 +170,9 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
   for (const [name, value] of response.headers) {
     const lower = name.toLowerCase()
     if (dropped.has(lower) || lower.startsWith("mehen-")) continue
-    const clean = redactText(value, needles)
-    noteEchoes(clean)
-    headers.append(name, clean)
+    const clean = redactTextWithMatches(value, needles)
+    noteMatched(clean.matched)
+    headers.append(name, clean.text)
   }
   headers.set("cache-control", "no-store")
   headers.set(ITEM_HEADER, headerSafe(material.label))
@@ -201,13 +201,12 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
           return
         }
         const out = redactor.push(bytesToBinary(chunk))
-        noteEchoes(out)
         if (out.length > 0) controller.enqueue(binaryToBytes(out))
       },
       flush(controller) {
         options.signal?.removeEventListener("abort", onCallerAbort)
         const rest = redactor.end()
-        noteEchoes(rest)
+        noteMatched(redactor.matchedLabels())
         if (rest.length > 0) controller.enqueue(binaryToBytes(rest))
         if (echoed.size > 0) options.onEcho?.([...echoed])
       },

@@ -546,7 +546,7 @@ export const upCommand: Command = {
         const now = await ours()
         return now && now.accounts && now.workspaces.length > 0 ? now : null
       })
-      if (state === null) throw timedOut("a passkey and a workspace", url, signupAsk)
+      if (state === null) throw timedOut("a passkey and a workspace", url, json ? signupAsk : undefined)
     }
     const wanted = env.MEHEN_WORKSPACE
     const workspace = wanted ? state.workspaces.find((w) => w.slug === wanted) : state.workspaces[0]
@@ -586,7 +586,7 @@ export const upCommand: Command = {
       const waited = await self(command, ["wait", id, "--timeout", String(remaining), "--json"], childEnv)
       if (waited.code !== 0) {
         const body = lastJson(waited.out)
-        if (body?.error === "timeout") throw timedOut("this machine to be accepted", ask?.url ?? null, enrolAsk)
+        if (body?.error === "timeout") throw timedOut("this machine to be accepted", ask?.url ?? null, json ? enrolAsk : undefined)
         throw failed("finish enrolling this machine", waited)
       }
       machine = lastJson(waited.out)

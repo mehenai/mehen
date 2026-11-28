@@ -99,7 +99,7 @@ export const serveCommand: Command = {
         custody: { platform: process.platform, env, helper: await enclaveHelper(env), strict: custodyMode === "strict" },
         strictCustody: custodyMode === "strict",
         version: VERSION,
-      } as Parameters<typeof host.startLocalVault>[1])
+      })
     } catch (error) {
       if (error instanceof CliError) throw error
       // The engine is bundled with its own copy of CliError, so its refusals

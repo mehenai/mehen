@@ -289,7 +289,8 @@ describe("relay security headers and outbound timeout", () => {
     })
   })
 
-  it("scrubs and reports real secret echoes in streamed bodies and headers", async () => {
+  it("does not flag credentials when an upstream returns literal [redacted:<slug>], while real secret echoes still flag them", async () => {
+    const marker = "[redacted:api]"
     const encoder = new TextEncoder()
     const streamChunks = (parts: string[]) =>
       new ReadableStream<Uint8Array>({
@@ -299,9 +300,18 @@ describe("relay security headers and outbound timeout", () => {
         },
       })
 
-    // Seam A: once port/local-core adds redactTextWithMatches and
-    // StreamRedactor.matchedLabels(), wire them in src/relay/forward.ts and
-    // assert that literal "[redacted:api]" from upstream produces falseEchoes = [].
+    setUpstreamFetch(
+      async () =>
+        new Response(streamChunks(["upstream note: ", "[redacted:", "api] ok"]), {
+          status: 200,
+          headers: { "content-type": "text/plain", "x-note": `literal ${marker}` },
+        }),
+    )
+    const falseEchoes: string[][] = []
+    const literalRes = await forwardRelay(material, null, { onEcho: (items) => falseEchoes.push(items) })
+    expect(await literalRes.text()).toBe("upstream note: [redacted:api] ok")
+    expect(literalRes.headers.get("x-note")).toBe("literal [redacted:api]")
+    expect(falseEchoes).toEqual([])
 
     setUpstreamFetch(
       async () =>

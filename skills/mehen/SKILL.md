@@ -13,7 +13,7 @@ description: >
 
 Credentials live in a **workspace** in a vault; use them by name through the `mehen mcp` tools or the `mehen` CLI, never reading, printing or storing a value. With the CLI, pass `--json` wherever supported and read it; `mehen run`, `mehen env set` and `mehen mcp` do not accept it. If `MEHEN_SESSION` is already set in your environment, leave it. Otherwise prefix each command with `MEHEN_SESSION=<label>` (letters, digits, `.:_-`, up to 120); an `export` may not survive between calls.
 
-Not set up (no `mehen` or active workspace)? Follow https://docs.mehen.dev/setup.md (local: `mehen up --json` exits 4 on asks, rerun to resume; remote: use the slug the human gives, never guess one). Never reinstall over `mehen`: `mehen update --json` updates it.
+Not set up (no `mehen` or active workspace)? Follow https://docs.mehen.dev/setup.md (local: `mehen up --json` exits 4 on asks, rerun to resume; remote: use the slug the human gives, never guess one). Never reinstall over an installed `mehen`: `mehen update --json` updates it.
 
 ## The six tools
 
