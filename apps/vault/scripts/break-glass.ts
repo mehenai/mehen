@@ -8,23 +8,62 @@
 // D1 stores a hash, never the link. Cron installs every workspace's security
 // barrier before the script may print the one-hour, single-use link.
 import { randomToken, sha256Text } from "../src/directory/session.ts"
+import { parseJsonc } from "./operator.ts"
 import { spelledPrint } from "./terminal.ts"
 
 export type Target = { kind: "remote" | "local"; database: string; origin: string; flags: string[] }
-const targets: Record<Target["kind"],Target> = {
-  remote: { kind: "remote",database: "mehen",origin: "https://app.mehen.dev",flags: ["--remote","--env",""] },
-  local: { kind: "local",database: "mehen-local",origin: "http://localhost:8787",flags: ["--local","--env","local"] },
+const LOCAL_DEFAULT_ORIGIN = "http://localhost:8787"
+
+function normaliseOrigin(raw: string | undefined): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  let parsed: URL
+  try { parsed = new URL(trimmed) } catch { return null }
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") return null
+  return parsed.origin
 }
+
+export function originFromConfig(config: string, kind: Target["kind"]): string | null {
+  let parsed: unknown
+  try { parsed = parseJsonc(config) } catch { return null }
+  if (typeof parsed !== "object" || parsed === null) return null
+  const root = parsed as { vars?: Record<string, unknown>; env?: Record<string, { vars?: Record<string, unknown> }> }
+  const vars = kind === "remote" ? root.vars : root.env?.local?.vars
+  if (typeof vars !== "object" || vars === null) return null
+  return normaliseOrigin(typeof vars.VAULT_ORIGIN === "string" ? vars.VAULT_ORIGIN : undefined)
+}
+
 const accountId = /^acc_[A-Za-z0-9_-]{1,64}$/
 const actorId = /^operator:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
-export const USAGE = "Usage: bun scripts/break-glass.ts (--remote | --local) (--list | --account acc_id --actor operator:label)"
-export type BreakGlassArgs = { target: Target; command: { kind: "list" } | { kind: "account"; account: string; actor: string } }
-export function parseArgs(argv: string[]): BreakGlassArgs {
-  if (!["--remote","--local"].includes(argv[0] ?? "")) throw new Error(USAGE)
-  const target = targets[argv[0] === "--remote" ? "remote" : "local"]
-  if (argv.length === 2 && argv[1] === "--list") return { target,command: { kind: "list" } }
-  if (argv.length !== 5 || argv[1] !== "--account" || !accountId.test(argv[2] ?? "") || argv[3] !== "--actor" || !actorId.test(argv[4] ?? "")) throw new Error(USAGE)
-  return { target,command: { kind: "account",account: argv[2]!,actor: argv[4]! } }
+export const USAGE = "Usage: bun scripts/break-glass.ts (--remote | --local) [--config path] (--list | --account acc_id --actor operator:label)"
+export type BreakGlassArgs = { target: Target; command: { kind: "list" } | { kind: "account"; account: string; actor: string }; configPath?: string }
+export type ParseArgsOptions = { config?: string; env?: Record<string, string | undefined> }
+
+export function parseArgs(argv: string[], options: ParseArgsOptions = {}): BreakGlassArgs {
+  const rest: string[] = []
+  let configPath: string | undefined
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--config") {
+      const value = argv[i + 1]
+      if (!value || value.startsWith("-") || configPath !== undefined) throw new Error(USAGE)
+      configPath = value
+      i++
+      continue
+    }
+    rest.push(argv[i]!)
+  }
+  if (!["--remote","--local"].includes(rest[0] ?? "")) throw new Error(USAGE)
+  const kind: Target["kind"] = rest[0] === "--remote" ? "remote" : "local"
+  const envOrigin = normaliseOrigin(options.env?.MEHEN_VAULT_ORIGIN)
+  if (options.env?.MEHEN_VAULT_ORIGIN && envOrigin === null) throw new Error("Invalid MEHEN_VAULT_ORIGIN: expected an http:// or https:// origin.")
+  const configOrigin = options.config !== undefined ? originFromConfig(options.config, kind) : null
+  const origin = envOrigin ?? configOrigin ?? (kind === "local" ? LOCAL_DEFAULT_ORIGIN : "")
+  const baseFlags = kind === "remote" ? ["--remote","--env",""] : ["--local","--env","local"]
+  const flags = configPath !== undefined ? [...baseFlags,"--config",configPath] : baseFlags
+  const target: Target = { kind,database: kind === "remote" ? "mehen" : "mehen-local",origin,flags }
+  if (rest.length === 2 && rest[1] === "--list") return { target,command: { kind: "list" },...(configPath !== undefined ? { configPath } : {}) }
+  if (rest.length !== 5 || rest[1] !== "--account" || !accountId.test(rest[2] ?? "") || rest[3] !== "--actor" || !actorId.test(rest[4] ?? "")) throw new Error(USAGE)
+  return { target,command: { kind: "account",account: rest[2]!,actor: rest[4]! },...(configPath !== undefined ? { configPath } : {}) }
 }
 export function breakGlassStatement(account: string,actor: string,hash: string,now: number,id: string,notice: string): string {
   if (!accountId.test(account) || !actorId.test(actor) || !/^[A-Za-z0-9_-]{43}$/.test(hash) || !/^bgi_[a-f0-9]{32}$/.test(id) || !/^ntc_[a-f0-9]{32}$/.test(notice) || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(now+3600000)) throw new Error("Invalid break-glass intent")
@@ -48,6 +87,10 @@ export async function runBreakGlass(args: BreakGlassArgs,terminal: BreakGlassIo)
     return 0
   }
   if (!accountId.test(command.account) || !actorId.test(command.actor)) throw new Error("Invalid operator target")
+  if (normaliseOrigin(target.origin) === null) {
+    io.print("Nothing changed: set VAULT_ORIGIN in your wrangler config (or pass --config / MEHEN_VAULT_ORIGIN) before issuing a break-glass link.")
+    return 1
+  }
   const [account] = await io.query<{ id: string; name: string; status: string }>(target,`SELECT id,name,status FROM accounts WHERE id='${command.account}'`)
   if (!account || account.status !== "active" || account.id !== command.account) { io.print("Nothing changed: no active account with that id."); return 1 }
   const bookmark = await io.bookmark(target)
@@ -100,6 +143,14 @@ async function wranglerIo(): Promise<BreakGlassIo> {
   }
 }
 if ((import.meta as { main?: boolean }).main) {
-  try { process.exitCode = await runBreakGlass(parseArgs(process.argv.slice(2)),await wranglerIo()) }
+  try {
+    const argv = process.argv.slice(2)
+    const preliminary = parseArgs(argv, { env: process.env })
+    const { readFile } = await import("node:fs/promises")
+    const { resolve } = await import("node:path")
+    const configFile = preliminary.configPath ? resolve(preliminary.configPath) : `${import.meta.dirname}/../wrangler.jsonc`
+    const config = await readFile(configFile, "utf8")
+    process.exitCode = await runBreakGlass(parseArgs(argv, { config, env: process.env }), await wranglerIo())
+  }
   catch (error) { console.error(error instanceof Error ? error.message : "Break-glass failed."); process.exitCode = 1 }
 }

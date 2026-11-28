@@ -88,7 +88,9 @@
   "r2_buckets": [{ "binding": "VAULT_BACKUPS", "bucket_name": "mehen-vault-backups", "jurisdiction": "eu" }],
   // The lander, read for the published CLI release that Mehen-Cli recommends
   // (src/published-release.ts): a service binding, never the release bucket,
-  // so the vault cannot write a release. Production only.
+  // so the vault cannot write a release. Optional: standalone self-hosted
+  // deployments that do not deploy mehen-web may remove "services" (the vault
+  // falls back to CLI_RECOMMENDED_VERSION when RELEASES_WEB is unbound).
   "services": [{ "binding": "RELEASES_WEB", "service": "mehen-web" }],
   // Cloudflare Email Sending: the six-digit codes that prove an invited
   // email, to the invitation's own address and only from EMAIL_FROM.

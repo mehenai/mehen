@@ -9,7 +9,7 @@
 
 import { PLATFORM_PATH_PREFIX, PLATFORM_ROUTES, PLATFORM_SUBJECTS_PAGE_SIZE, type PlatformDefaults, type PlatformRoute, type PlatformRouteName, bodyHash, canonicalJson, platformSubjectHash, sha256B64 } from "@mehen/protocol"
 import { z } from "zod"
-import { VaultError, errorResponse, json, readBody } from "../http.ts"
+import { VaultError, assertJsonDepth, errorResponse, json, readBody } from "../http.ts"
 import { matchPath } from "../router.ts"
 import { type PlatformCaller, authenticatePlatform } from "../platform/auth.ts"
 import type { PlatformInvocationAuth } from "../vault/core.ts"
@@ -82,6 +82,7 @@ function parseBody(route: PlatformRoute, bytes: Uint8Array): unknown {
   } catch {
     throw new VaultError("bad_request", "The body must be JSON.")
   }
+  assertJsonDepth(value)
   const parsed = route.body.safeParse(value)
   if (!parsed.success) throw badRequest("body", parsed.error)
   return parsed.data

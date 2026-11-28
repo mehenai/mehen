@@ -20,11 +20,19 @@ export function webCredentialApps(env: Env): string[] {
     .filter((app) => app !== "")
 }
 
-export function securityTxt(origin: string): string {
+const DEFAULT_SECURITY_CONTACT = "mailto:security@mehen.dev"
+const DEFAULT_SECURITY_POLICY = "https://docs.mehen.dev/security/disclosure"
+
+function securityField(value: string | undefined, fallback: string): string {
+  const trimmed = value?.trim()
+  return trimmed && !/[\r\n]/.test(trimmed) ? trimmed : fallback
+}
+
+export function securityTxt(origin: string, contact?: string, policy?: string): string {
   return [
-    "Contact: mailto:security@mehen.dev",
+    `Contact: ${securityField(contact, DEFAULT_SECURITY_CONTACT)}`,
     "Expires: 2027-10-29T00:00:00.000Z",
-    "Policy: https://docs.mehen.dev/security/disclosure",
+    `Policy: ${securityField(policy, DEFAULT_SECURITY_POLICY)}`,
     "Preferred-Languages: en",
     `Canonical: ${origin}/.well-known/security.txt`,
     "",
@@ -44,6 +52,6 @@ export const wellKnownRoutes: Route<Handler>[] = [
   {
     method: "GET",
     path: "/.well-known/security.txt",
-    handler: async (rc) => new Response(rc.request.method === "HEAD" ? null : securityTxt(rc.env.VAULT_ORIGIN), { status: 200, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" } }),
+    handler: async (rc) => new Response(rc.request.method === "HEAD" ? null : securityTxt(rc.env.VAULT_ORIGIN, rc.env.SECURITY_CONTACT, rc.env.SECURITY_POLICY_URL), { status: 200, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" } }),
   },
 ]

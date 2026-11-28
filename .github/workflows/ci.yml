@@ -12,10 +12,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
-    # GitHub-hosted runners unless the repository variable CI_RUNS_ON is set:
-    # a deployment's own CI may set it to a JSON list of runner labels, such
-    # as ["self-hosted","linux","x64"], for both this job and ui-gallery.
-    runs-on: ${{ vars.CI_RUNS_ON && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-latest' }}
+    # GitHub-hosted runners unless CI_RUNS_ON is set AND the run is trusted
+    # (push or same-repository pull request; external fork PRs always stay on
+    # ubuntu-latest so untrusted code never reaches a self-hosted runner).
+    runs-on: ${{ vars.CI_RUNS_ON && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-latest' }}
     # About 15 minutes alone; jobs sharing a runner take it past 20.
     timeout-minutes: 40
     steps:
@@ -58,8 +58,9 @@ jobs:
       # ends anything else well before the job's.
       - timeout-minutes: 25
         run: bun tools/ci/vitest-guard.ts -- bun run --cwd apps/vault test --maxWorkers=3 --reporter=default --reporter=./scripts/vitest-progress.ts
-      - run: bun test tools ./deploy
+      - run: bun test ./tools ./deploy
       - run: bun run --cwd apps/web check
+      - run: bun run --cwd apps/web test
       # The docs site: generate, build, typecheck, the docs lint, its tests and a dry-run deploy.
       - run: bun run --cwd apps/docs check
   # The UI gallery's layout check, on the runner CI_RUNS_ON names (or
@@ -68,7 +69,8 @@ jobs:
   # screenshots, against apps/vault/scripts/ui-layout-baseline.json. It
   # fails on a new finding and on a baseline entry that no longer occurs.
   ui-gallery:
-    runs-on: ${{ vars.CI_RUNS_ON && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-latest' }}
+    # Same fork-PR protection as check: external forks always use ubuntu-latest.
+    runs-on: ${{ vars.CI_RUNS_ON && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       # Chrome's profile and its own temporary files go under tmpdir(). The
@@ -114,7 +116,6 @@ jobs:
   # rather than gitleaks-action, which needs a licence for an organisation's
   # repository; the archive is checked against the release's checksum.
   secret-scan:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:

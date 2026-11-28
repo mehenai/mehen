@@ -31,8 +31,11 @@ paths = [
 ]
 
 [[allowlists]]
-description = "Authenticator AAGUIDs: public identifiers of passkey providers, not secrets"
+description = "Authenticator AAGUIDs: public UUID identifiers of passkey providers, not secrets"
+condition = "AND"
 paths = ['''^apps/vault/src/directory/passkey-admin\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}":\s*"[^"]+",?$''']
 
 [[allowlists]]
 description = "UI gallery fixtures: passkey, ask and enrolment ids, and an age public recipient"
@@ -44,8 +47,14 @@ paths = [
 ]
 
 [[allowlists]]
-description = "The operator console shows a key pair the browser just made; the match is the variable that holds it, not a key"
+description = "The operator console shows a key pair the browser just made; the match is the DOM/variable wiring, not a key"
+condition = "AND"
 paths = ['''^apps/vault/src/ui/client/pages/console\.ts$''']
+regexTarget = "line"
+regexes = [
+  '''const privateKey = must\('\[data-region="private-key"\]', form\)''',
+  '''privateKey\.textContent = (?:""|key\.privatePkcs8)''',
+]
 
 [[allowlists]]
 description = "Relay, card and policy tests send made-up credentials through the vault, and the platform key test builds a PEM from a key it makes"

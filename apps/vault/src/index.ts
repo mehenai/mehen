@@ -104,7 +104,7 @@ export default {
     }
     const timedPage = timesRequest(request, url) && !isPlatformPath(url.pathname) && !Object.hasOwn(ROOT_ICONS, url.pathname)
     const response = timedPage ? await withServerTiming(() => answer(timedEnv(env)), (answered) => carriesServerTiming(url, answered)) : await answer(env)
-    return withCliAdvice(withSecurityHeaders(markRelayRefusal(request, url, await chargeRefusedDeviceProof(request, url, env, response))), url, env)
+    return withCliAdvice(withSecurityHeaders(markRelayRefusal(request, url, await chargeRefusedDeviceProof(request, url, env, response)), env.VAULT_ORIGIN, url), url, env)
   },
   async scheduled(_controller, env): Promise<void> {
     await assertWorkspaceCutover(env)

@@ -26,7 +26,7 @@ const DUMP_FORMAT = "mehen-vault-dump/v1"
 export const MAX_DUMP_DATABASE_BYTES = 32 * 1024 * 1024
 // A sealed dump is gzipped NDJSON: an object at a dump's key larger than
 // twice the storage limit cannot be one, and is not read.
-const MAX_STORED_DUMP_BYTES = 2 * MAX_DUMP_DATABASE_BYTES
+export const MAX_STORED_DUMP_BYTES = 2 * MAX_DUMP_DATABASE_BYTES
 // Cloudflare's DO point-in-time recovery reaches back 30 days.
 export const PITR_WINDOW_MS = 30 * 86_400_000
 
@@ -279,6 +279,10 @@ export async function stageDumpRestore(ctx: VaultContext, intent: string, date: 
   const bucket = ctx.env.VAULT_BACKUPS
   const object = await bucket.get(backupObjectKey(ctx.tenant, date)) ?? (date.endsWith("-01") ? await bucket.get(monthlyObjectKey(ctx.tenant, date)) : null)
   if (!object) throw new VaultError("not_found", "There is no backup of this workspace for that date.")
+  if (object.size > MAX_STORED_DUMP_BYTES) {
+    await object.body.cancel()
+    throw new VaultError("too_large", "That backup is larger than the vault allows to restore.")
+  }
   const dump = await openVaultDump(ctx, date, new Uint8Array(await object.arrayBuffer()))
   assertCompatible(ctx, dump)
   let rows = 0

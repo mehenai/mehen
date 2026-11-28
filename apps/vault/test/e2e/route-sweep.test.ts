@@ -48,7 +48,7 @@ it("fresh schema route sweep: every /v1 route called by the CLI and its real wor
     expect(cli.workspaceMachineNotices(pending.notices, context).notices.map(notice => notice.payload.device)).toEqual([machine.device])
     await call("POST", "/v1/intakes/:id/cancel", `/v1/intakes/${intake.intake}/cancel`, {})
     const adoption = await body<{ adoption: string }>(await call("POST", "/v1/adoptions", "/v1/adoptions", { machine: "smoke", expectedItems: 1 }), 201)
-    const box = { v: 1, epk: { kty: "EC", crv: "P-256", x: "x", y: "y" }, iv: "iv", ct: "ct" }
+    const box = { v: 1, epk: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) }, iv: "i".repeat(16), ct: "c".repeat(24) }
     expect(await body(await call("POST", "/v1/adoptions/:id/items", `/v1/adoptions/${adoption.adoption}/items`, { items: [{ ref: "a001", slug: "smoke-adopt", kind: "api-key", provider: "openai", binding: null, injection: null, home: { kind: "workspace" }, tags: [], publicFields: {}, sealed: { key: box }, sources: [{ path: "/smoke/.env", stale: [] }], repo: null }] }))).toEqual({ adoption: adoption.adoption, accepted: [], refused: [{ ref: "a001", reason: "The sealed field does not belong to this adoption." }] })
     await body(await call("GET", "/v1/adoptions/:id", `/v1/adoptions/${adoption.adoption}`))
     await body(await call("POST", "/v1/adoptions/:id/cancel", `/v1/adoptions/${adoption.adoption}/cancel`, {}))

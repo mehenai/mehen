@@ -57,7 +57,7 @@ describe("workspace machine key transfer", () => {
 // `mehen enrol --workspace <slug>`: the workspace's own slug where the vault
 // records one, else the CLI's `<slug>` placeholder. Codes and statuses stay.
 describe("device refusals name the enrol command the CLI accepts", () => {
-  it("a revoked device and an unknown device are told mehen enrol --workspace with this workspace's slug", async () => {
+  it("a verified revoked device names this workspace's slug, while an unauthenticated unknown device omits it", async () => {
     const { tenant } = await accessFixture()
     const signer = await signerFor(tenant)
     expect(await workspaceInvoke(tenant, "devices.revoke", { device: "dev_member" }, accountAuth("owner", { type: "device.revoke", device: "dev_member" }))).toEqual({ ok: true, value: {} })
@@ -66,7 +66,7 @@ describe("device refusals name the enrol command the CLI accepts", () => {
     const key = await newDeviceKey()
     const stranger = webCryptoSigner("dev_unknown", key.privateKey)
     const unknown = await workspaceInvoke(tenant, "devices.me", {}, await deviceAuth(tenant, stranger, "me"))
-    expect(unknown).toMatchObject({ ok: false, error: { status: 401, vaultError: { error: "unauthenticated", next: { command: "mehen enrol --workspace work", say: expect.stringContaining("`mehen enrol --workspace work`") } } } })
+    expect(unknown).toMatchObject({ ok: false, error: { status: 401, vaultError: { error: "unauthenticated", next: { command: "mehen enrol --workspace <slug>", say: expect.stringContaining("`mehen enrol --workspace <slug>`") } } } })
   })
 
   it("a vault with no valid slug recorded names the <slug> placeholder, never a bare mehen enrol", async () => {

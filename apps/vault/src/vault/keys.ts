@@ -16,7 +16,8 @@ export function parseRootKeys(json: string): RootKeyRing {
   for (const [k, v] of Object.entries(parsed)) {
     const version = Number(k)
     if (!Number.isInteger(version) || version < 1 || typeof v !== "string") throw new Error("ROOT_KEYS entries are version: base64url")
-    versions.set(version, importRootKey(base64UrlDecode(v), version))
+    const raw = base64UrlDecode(v)
+    versions.set(version, importRootKey(raw, version).finally(() => raw.fill(0)))
   }
   if (versions.size === 0) throw new Error("ROOT_KEYS is empty")
   return { current: Math.max(...versions.keys()), versions }

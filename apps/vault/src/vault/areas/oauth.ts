@@ -130,8 +130,39 @@ function clientSecretBinding(client: ItemRecord, url: string): void {
   }
 }
 
+export const MAX_OAUTH_RESPONSE_BYTES = 256 * 1024
+
+async function readBoundedText(response: Response, limit = MAX_OAUTH_RESPONSE_BYTES): Promise<string> {
+  const declared = Number(response.headers.get("content-length") ?? "0")
+  if (declared > limit) {
+    await response.body?.cancel()
+    throw new Error("oauth response too large")
+  }
+  const reader = response.body?.getReader()
+  if (!reader) return ""
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > limit) {
+      await reader.cancel().catch(() => {})
+      throw new Error("oauth response too large")
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
+}
+
 async function readBodyLoose(response: Response): Promise<unknown> {
-  const text = await response.text()
+  const text = await readBoundedText(response)
   try {
     return JSON.parse(text)
   } catch {
@@ -251,9 +282,15 @@ export async function probeIdentity(provider: OAuthProviderTemplate, accessToken
     } catch {
       return "failed"
     }
-    if (response.status === 401) return "unauthorised"
-    if (!response.ok) return "failed"
-    source = await response.json().catch(() => null)
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => {})
+      return "unauthorised"
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      return "failed"
+    }
+    source = await readBoundedText(response).then((text) => JSON.parse(text) as unknown).catch(() => null)
   }
   const subject = textAt(source, probe.subject)
   const label = textAt(source, probe.label)
@@ -297,6 +334,7 @@ export async function revokeToken(provider: Pick<OAuthExchange, "auth">, token: 
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       }),
     )
+    await response.body?.cancel().catch(() => {})
     return response.ok
   } catch {
     return false

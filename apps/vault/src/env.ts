@@ -90,6 +90,9 @@ export type Env = {
   // and Let it work lets through what posture trust would. Off: the dial
   // cannot be changed and every workspace reads as Ask on writes.
   APPROVAL_DIAL?: string
+  // Optional RFC 9116 /.well-known/security.txt overrides for self-hosted deployments.
+  SECURITY_CONTACT?: string
+  SECURITY_POLICY_URL?: string
   // Secrets.
   // JSON map of root key version to base64url of 32 random bytes. The
   // highest version encrypts; older ones only decrypt until rewrapped.
