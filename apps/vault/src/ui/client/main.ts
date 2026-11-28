@@ -1,6 +1,7 @@
 // The one client bundle: reads the page's boot payload and wires that page.
 
 import { initOidc } from "./pages/oidc-verify.ts"
+import { isVaultPath } from "../html.ts"
 import { all, readBoot, showError } from "./dom.ts"
 import { initThemeToggle } from "./theme-control.ts"
 import { initAccount, initRecover, initRecoverPasskey, initSignin, initSignout } from "./pages/account.ts"
@@ -32,6 +33,8 @@ import type { Boot } from "./dom.ts"
 import type { ShellState } from "./shell-logic.ts"
 import { initNudges } from "./pages/nudges.ts"
 import { initMandate, initMandateControls, initMandateSign, initMandates } from "./pages/mandates.ts"
+import { initWorkspaceUsage } from "./pages/usage.ts"
+import { initWidget } from "./pages/widget.ts"
 
 const PAGES: Record<string, (boot: Boot, shell: ShellState | null) => void> = {
   oidc: initOidc,
@@ -67,6 +70,8 @@ const PAGES: Record<string, (boot: Boot, shell: ShellState | null) => void> = {
   "ws-credentials": initWorkspaceCredentials,
   "ws-credential": initWorkspaceCredential,
   "ws-audit": initWorkspaceAudit,
+  "ws-usage": initWorkspaceUsage,
+  widget: initWidget,
   "ws-my-rules": (_boot, shell) => {
     initList()
     initPolicyRules(needShell(shell))
@@ -113,6 +118,16 @@ function wirePlatformKeys(): void {
   }
 }
 
+function initPopoutHud(): void {
+  for (const btn of all<HTMLButtonElement>('[data-action="popout-hud"]')) {
+    btn.addEventListener("click", () => {
+      const href = btn.dataset.href && isVaultPath(btn.dataset.href) ? btn.dataset.href : "/widget"
+      const win = window.open(href, "mehen-hud", "popup=yes,width=420,height=680,resizable=yes,scrollbars=yes")
+      if (!win) location.assign(href)
+    })
+  }
+}
+
 function start(): void {
   const boot = readBoot()
   try {
@@ -121,13 +136,14 @@ function start(): void {
     wirePlatformKeys()
     initThemeToggle()
     initSignout()
+    initPopoutHud()
     wireCopy()
     wireSecretToggle()
     const palette = initPalette(shell)
     initShortcuts(() => palette?.isOpen() ?? false, shell === null ? undefined : workspaceGoPlaces(shell.identity.workspace.slug, shell.identity.pages))
     initMoreSheet()
     PAGES[boot.page]?.(boot, shell)
-    if (boot.page !== "needs-you") initNeedsBadge(boot, shell)
+    if (boot.page !== "needs-you" && boot.page !== "widget") initNeedsBadge(boot, shell)
     wireTimes()
     // After the page's own wiring, so a ring already at zero on load reaches
     // the page's expiry listener.

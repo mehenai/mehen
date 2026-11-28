@@ -27,7 +27,27 @@ import {
   type RunVar,
   Slug,
 } from "@mehen/protocol/api"
+import {
+  MANDATE_TTL_DAYS,
+  MandateClassSchema,
+  MandateIdSchema,
+  MandateProposalIdSchema,
+  MandateScheduleSchema,
+  MandateStateSchema,
+  type MandateChanged,
+  type MandateList,
+  type MandateOpenProposal,
+  type MandateProposalStatus,
+  type MandateView,
+} from "@mehen/protocol/mandate-terms"
 import { PolicyDeviceIdSchema, type PolicyFloorView } from "@mehen/protocol/policy-mode"
+import {
+  YoloDurationSchema,
+  YoloMaxPerMinuteSchema,
+  YoloPresetSchema,
+  YoloSessionIdSchema,
+  type YoloMandateProposalCreated,
+} from "@mehen/protocol/usage"
 import { WorkloadViewSchema } from "@mehen/protocol/workload"
 import {
   CredentialHomeSchema,
@@ -54,6 +74,8 @@ export const INTAKE_ID = /^int_[A-Za-z0-9_-]{1,60}$/
 export const CONNECT_ID = /^con_[A-Za-z0-9_-]{1,60}$/
 export const RUN_ID = /^run_[A-Za-z0-9_-]{1,60}$/
 export const PROJECT_ID = /^prj_[A-Za-z0-9_-]{1,60}$/
+export const MANDATE_ID = /^mdt_[A-Za-z0-9_-]{1,60}$/
+export const MANDATE_PROPOSAL_ID = /^mdp_[A-Za-z0-9_-]{1,60}$/
 
 const Iso = z.iso.datetime()
 
@@ -179,6 +201,49 @@ const RequestedBySchema: z.ZodType<RequestedBy> = z.union([
 
 const PENDING_KINDS = ["intake", "connect", "approval", "reconnect", "review", "policy", "policy-review"] as const satisfies readonly PendingKind[]
 
+const MandateCountsSchema = z.object({
+  read: z.number().int().nonnegative(),
+  change: z.number().int().nonnegative(),
+  send: z.number().int().nonnegative(),
+  delete: z.number().int().nonnegative(),
+})
+
+export const MandateViewSchema: z.ZodType<MandateView> = z.object({
+  id: MandateIdSchema,
+  device: z.object({ id: z.string(), name: z.string() }),
+  signer: z.object({ name: z.string(), self: z.boolean().optional() }),
+  state: MandateStateSchema,
+  rev: z.number().int().min(1),
+  signerCurrent: z.boolean().optional(),
+  items: z.union([z.literal("all"), z.array(z.string())]),
+  hiddenItems: z.number().int().nonnegative(),
+  classes: z.array(MandateClassSchema),
+  caps: MandateCountsSchema,
+  today: MandateCountsSchema,
+  ttlDays: z.literal(MANDATE_TTL_DAYS),
+  duration: YoloDurationSchema.optional(),
+  preset: YoloPresetSchema.optional(),
+  sessionId: YoloSessionIdSchema.optional(),
+  maxPerMinute: YoloMaxPerMinuteSchema.optional(),
+  schedule: MandateScheduleSchema.nullable(),
+  note: z.string(),
+  createdAt: Iso,
+  expiresAt: Iso,
+  endedReason: z.enum(["stopped", "expired", "replaced", "revoked"]).nullable(),
+  proposal: z.string().nullable().optional(),
+})
+
+export const MandateChangedSchema: z.ZodType<MandateChanged> = z.object({
+  mandate: MandateViewSchema,
+})
+
+export const MandateProposalStatusSchema: z.ZodType<MandateProposalStatus> = z.object({
+  proposal: MandateProposalIdSchema,
+  state: z.enum(["open", "signed", "expired"]),
+  mandate: MandateIdSchema.nullable(),
+  expiresAt: Iso,
+})
+
 export const EmptySchema = z.object({})
 
 // The schemas whose answers carry a link a person opens: each link must be
@@ -226,11 +291,45 @@ export function linkedSchemas(origin: string) {
     z.object({ workspace: WorkspaceRefSchema, owner: OwnerRefSchema, view: z.literal("stop"), stop: MinimalStopViewSchema }),
   ])
 
+  const MandateOpenProposalSchema: z.ZodType<MandateOpenProposal> = z.object({
+    id: MandateProposalIdSchema,
+    url: Link,
+    expiresAt: Iso,
+    createdAt: Iso,
+    device: z.object({ id: z.string(), name: z.string() }),
+    classes: z.array(MandateClassSchema),
+    items: z.union([z.literal("all"), z.array(z.string())]),
+    hiddenItems: z.number().int().nonnegative(),
+    reason: z.string(),
+    duration: YoloDurationSchema.optional(),
+    preset: YoloPresetSchema.optional(),
+    sessionId: YoloSessionIdSchema.optional(),
+    maxPerMinute: YoloMaxPerMinuteSchema.optional(),
+  })
+
+  const MandateListSchema: z.ZodType<MandateList> = z.object({
+    mandates: z.array(MandateViewSchema),
+    proposals: z.array(MandateOpenProposalSchema),
+  })
+
+  const YoloMandateProposalCreatedSchema: z.ZodType<YoloMandateProposalCreated> = z.object({
+    id: MandateProposalIdSchema,
+    url: Link,
+    expiresAt: Iso,
+    sessionId: YoloSessionIdSchema,
+    preset: YoloPresetSchema,
+    duration: YoloDurationSchema,
+    maxPerMinute: YoloMaxPerMinuteSchema,
+    existing: z.literal(true).optional(),
+  })
+
   return {
     EnrolStart,
     IntakeCreated: IntakeCreatedSchema,
     ConnectCreated: ConnectCreatedSchema,
     PendingAsks: z.object({ pending: z.array(WorkspacePendingAskSchema), notices: z.array(z.unknown()).optional() }),
+    MandateList: MandateListSchema,
+    YoloMandateProposalCreated: YoloMandateProposalCreatedSchema,
   }
 }
 

@@ -1,11 +1,43 @@
-// Workspace freeze, audit projections and root-key rotation.
+// Workspace freeze, audit projections, usage analytics, and root-key rotation.
 
 import { Slug } from "@mehen/protocol/api"
 import { z } from "zod"
-import { PrivateEventSchema, WorkspaceAuditPageSchema, base64UrlDecode, base64UrlEncode } from "@mehen/protocol"
-import { can, effectiveAccess } from "../access.ts"
-import { authorise, eligibilityState } from "./workspace-runtime.ts"
-import { INLINE_AUDIT_VERIFY_MAX_SEQ, advanceAuditCheckpoint, auditNamesItem, hasFreshAuditCheckpoint, verifyAuditChainStreaming, verifyAuditTail } from "../audit.ts"
+import {
+  AuditScopeSchema,
+  AuditVerifyResponseSchema,
+  PrivateEventSchema,
+  UsageOutcomeSchema,
+  UsageRangeSchema,
+  UsageSummarySchema,
+  WorkspaceAuditPageSchema,
+  base64UrlDecode,
+  base64UrlEncode,
+  classifyAuditOutcome,
+  usageRangeDays,
+  type AuditVerifyResponse,
+  type MandateCounts,
+  type MandateTerms,
+  type UsageActorKind,
+  type UsageDay,
+  type UsageHygieneItem,
+  type UsageMandate,
+  type UsageRange,
+  type UsageSummary,
+} from "@mehen/protocol"
+import { can, effectiveAccess, type AccessPrincipal, type AccessState } from "../access.ts"
+import { accessState, authorise, eligibilityState } from "./workspace-runtime.ts"
+import {
+  INLINE_AUDIT_VERIFY_MAX_SEQ,
+  advanceAuditCheckpoint,
+  auditHash,
+  auditNamesItem,
+  backfillUsageDailyIfNeeded,
+  hasFreshAuditCheckpoint,
+  utcDayKey,
+  verifyAuditChainFull,
+  verifyAuditChainStreaming,
+  verifyAuditTail,
+} from "../audit.ts"
 import { VaultError } from "../../http.ts"
 import type { AuditRow } from "../audit.ts"
 import { type Area, type VaultContext, blob, one, rows } from "../core.ts"
@@ -13,14 +45,56 @@ import { auditGenesisOf } from "../managed-platform.ts"
 import { fingerprint, secretRef } from "./items.ts"
 
 export const AUDIT_PAGE_SIZE = 50
+const DAY_MS = 86_400_000
+const IDLE_CREDENTIAL_MS = 30 * DAY_MS
 
 const AUDIT_COLUMNS = "seq, at, actor, action, target, detail, prev, hash"
 const AUDIT_JOIN_COLUMNS = "a.seq, a.at, a.actor, a.action, a.target, a.detail, a.prev, a.hash, p.member AS private_owner"
 
 import { workspaceMemberOps } from "./workspace-members.ts"
 
+const AuditBaseQuery = z.strictObject({
+  cursor: z.string().regex(/^[1-9][0-9]*$/).refine(value => Number.isSafeInteger(Number(value))).optional(),
+  before: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  after: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  item: Slug.optional(),
+  actor: z.string().min(1).max(128).optional(),
+  action: z.string().min(1).max(128).optional(),
+  outcome: UsageOutcomeSchema.optional(),
+  since: z.number().int().nonnegative().optional(),
+  until: z.number().int().nonnegative().optional(),
+  q: z.string().min(1).max(120).optional(),
+  limit: z.number().int().min(1).max(200).default(AUDIT_PAGE_SIZE),
+})
+
 // Cursor and legacy before are exclusive, stable sequence bounds, not offsets.
-export const WorkspaceAuditQuery = z.strictObject({ cursor: z.string().regex(/^[1-9][0-9]*$/).refine(value => Number.isSafeInteger(Number(value))).optional(), before: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), item: Slug.optional(), limit: z.number().int().min(1).max(200).default(AUDIT_PAGE_SIZE) }).refine(q => q.cursor === undefined || q.before === undefined, "Use one audit cursor.")
+export const WorkspaceAuditQuery = AuditBaseQuery.refine(
+  q => q.cursor === undefined || q.before === undefined,
+  "Use one audit cursor.",
+)
+
+const DeviceAuditQuery = AuditBaseQuery.extend({
+  scope: AuditScopeSchema.default("self"),
+}).refine(
+  q => q.cursor === undefined || q.before === undefined,
+  "Use one audit cursor.",
+)
+
+const DeviceAuditVerifyQuery = z.strictObject({
+  scope: AuditScopeSchema.default("self"),
+})
+
+const UsageQuery = z.strictObject({
+  range: UsageRangeSchema.optional(),
+  days: z.union([z.literal(7), z.literal(30), z.literal(90)]).optional(),
+})
+
+const DeviceUsageQuery = UsageQuery.extend({
+  scope: AuditScopeSchema.default("self"),
+})
+
+type ParsedAuditQuery = z.infer<typeof WorkspaceAuditQuery>
+
 function auditObject(row: AuditRow): Record<string, unknown> | null {
   try { const detail: unknown = JSON.parse(row.detail); return typeof detail === "object" && detail !== null && !Array.isArray(detail) ? detail as Record<string, unknown> : null } catch { return null }
 }
@@ -48,12 +122,63 @@ function verifyForRead(ctx: VaultContext, head: { seq: number; hash: string } | 
   return verifyAuditTail(ctx.sql, genesis, pageRows)
 }
 
-function workspaceAudit(ctx: VaultContext, raw: unknown, invocation: import("./workspace-runtime.ts").WorkspaceInvocationContext) {
-  const decision = authorise(ctx, invocation, { type: "audit.read" }, {}, ctx.now())
-  if (decision.principal.kind !== "member") throw new VaultError("forbidden", "Only people read audit events.")
-  const q = WorkspaceAuditQuery.parse(raw ?? {}), state = eligibilityState(ctx, invocation), now = ctx.now()
-  const principal = decision.principal, member = state.members.find(m => m.id === principal.memberId)!
-  const elevated = member.standing.effectiveRole === "owner" || member.standing.effectiveRole === "admin"
+function buildSqlFilter(alias: string, q: ParsedAuditQuery, scanBound: number): { where: string; params: SqlStorageValue[] } {
+  const col = (name: string) => (alias ? `${alias}.${name}` : name)
+  const clauses: string[] = [`${col("seq")} < ?`]
+  const params: SqlStorageValue[] = [scanBound]
+  if (q.after !== undefined) {
+    clauses.push(`${col("seq")} > ?`)
+    params.push(q.after)
+  }
+  if (q.since !== undefined) {
+    clauses.push(`${col("at")} >= ?`)
+    params.push(q.since)
+  }
+  if (q.until !== undefined) {
+    clauses.push(`${col("at")} <= ?`)
+    params.push(q.until)
+  }
+  if (q.actor !== undefined) {
+    clauses.push(`${col("actor")} = ?`)
+    params.push(q.actor)
+  }
+  if (q.action !== undefined) {
+    if (q.action.endsWith("*")) {
+      const prefix = q.action.slice(0, -1)
+      clauses.push(`${col("action")} >= ? AND ${col("action")} < ?`)
+      params.push(prefix, `${prefix}\uffff`)
+    } else if (q.action.endsWith(".")) {
+      clauses.push(`${col("action")} >= ? AND ${col("action")} < ?`)
+      params.push(q.action, `${q.action}\uffff`)
+    } else {
+      clauses.push(`${col("action")} = ?`)
+      params.push(q.action)
+    }
+  }
+  return { where: clauses.join(" AND "), params }
+}
+
+function matchesNonSqlFilters(
+  row: AuditRow,
+  detail: Record<string, unknown> | null,
+  q: ParsedAuditQuery,
+  matchesItem: (row: AuditRow, detail: Record<string, unknown> | null) => boolean,
+): boolean {
+  if (!matchesItem(row, detail)) return false
+  if (q.outcome !== undefined && classifyAuditOutcome(row.action, detail ?? row.detail) !== q.outcome) return false
+  if (q.q !== undefined) {
+    const needle = q.q.toLowerCase()
+    const haystack = `${row.action} ${row.actor} ${row.target ?? ""} ${row.detail}`.toLowerCase()
+    if (!haystack.includes(needle)) return false
+  }
+  return true
+}
+
+function hasPostFilters(q: ParsedAuditQuery): boolean {
+  return q.item !== undefined || q.outcome !== undefined || q.q !== undefined
+}
+
+function queryElevatedAudit(ctx: VaultContext, state: AccessState, q: ParsedAuditQuery): ReturnType<typeof WorkspaceAuditPageSchema.parse> {
   const head = one(ctx.sql.exec<{ seq: number; hash: string }>("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1")) ?? null
   const bound = q.cursor === undefined ? q.before ?? Number.MAX_SAFE_INTEGER : Number(q.cursor)
   const targetItemIds = q.item === undefined ? null : new Set(state.credentials.filter(c => c.slug === q.item).map(c => c.id))
@@ -64,39 +189,66 @@ function workspaceAudit(ctx: VaultContext, raw: unknown, invocation: import("./w
     return (row.target !== null && targetItemIds.has(row.target)) || (typeof detail?.item === "string" && targetItemIds.has(detail.item))
   }
 
-  if (elevated) {
-    let events: AuditRow[] = []
-    let hasMore = false
-    if (q.item === undefined) {
-      const fetched = ctx.sql.exec<AuditRow>(`SELECT ${AUDIT_COLUMNS} FROM audit WHERE seq < ? ORDER BY seq DESC LIMIT ?`, bound, q.limit + 1).toArray()
-      hasMore = fetched.length > q.limit
-      events = hasMore ? fetched.slice(0, q.limit) : fetched
-    } else {
-      const chunkSize = Math.min(Math.max(q.limit * 2, 100), 200)
-      let scanBound = bound
-      const collected: AuditRow[] = []
-      while (collected.length <= q.limit) {
-        const chunk = ctx.sql.exec<AuditRow>(`SELECT ${AUDIT_COLUMNS} FROM audit WHERE seq < ? ORDER BY seq DESC LIMIT ?`, scanBound, chunkSize).toArray()
-        if (chunk.length === 0) break
-        for (const row of chunk) {
-          if (matchesItem(row, auditObject(row))) {
-            collected.push(row)
-            if (collected.length > q.limit) break
-          }
+  let events: AuditRow[] = []
+  let hasMore = false
+  if (!hasPostFilters(q)) {
+    const filter = buildSqlFilter("", q, bound)
+    const fetched = ctx.sql.exec<AuditRow>(
+      `SELECT ${AUDIT_COLUMNS} FROM audit WHERE ${filter.where} ORDER BY seq DESC LIMIT ?`,
+      ...filter.params,
+      q.limit + 1,
+    ).toArray()
+    hasMore = fetched.length > q.limit
+    events = hasMore ? fetched.slice(0, q.limit) : fetched
+  } else {
+    const chunkSize = Math.min(Math.max(q.limit * 2, 100), 200)
+    let scanBound = bound
+    const collected: AuditRow[] = []
+    while (collected.length <= q.limit) {
+      const filter = buildSqlFilter("", q, scanBound)
+      const chunk = ctx.sql.exec<AuditRow>(
+        `SELECT ${AUDIT_COLUMNS} FROM audit WHERE ${filter.where} ORDER BY seq DESC LIMIT ?`,
+        ...filter.params,
+        chunkSize,
+      ).toArray()
+      if (chunk.length === 0) break
+      for (const row of chunk) {
+        if (matchesNonSqlFilters(row, auditObject(row), q, matchesItem)) {
+          collected.push(row)
+          if (collected.length > q.limit) break
         }
-        if (chunk.length < chunkSize) break
-        scanBound = chunk.at(-1)!.seq
       }
-      hasMore = collected.length > q.limit
-      events = hasMore ? collected.slice(0, q.limit) : collected
+      if (chunk.length < chunkSize) break
+      scanBound = chunk.at(-1)!.seq
     }
-    return WorkspaceAuditPageSchema.parse({
-      events,
-      head: head ? { seq: head.seq, hash: head.hash } : null,
-      verified: verifyForRead(ctx, head, events),
-      filtered: false,
-      next: hasMore ? String(events.at(-1)!.seq) : null,
-    })
+    hasMore = collected.length > q.limit
+    events = hasMore ? collected.slice(0, q.limit) : collected
+  }
+  return WorkspaceAuditPageSchema.parse({
+    events,
+    head: head ? { seq: head.seq, hash: head.hash } : null,
+    verified: verifyForRead(ctx, head, events),
+    filtered: false,
+    next: hasMore ? String(events.at(-1)!.seq) : null,
+  })
+}
+
+function workspaceAudit(ctx: VaultContext, raw: unknown, invocation: import("./workspace-runtime.ts").WorkspaceInvocationContext) {
+  const decision = authorise(ctx, invocation, { type: "audit.read" }, {}, ctx.now())
+  if (decision.principal.kind !== "member") throw new VaultError("forbidden", "Only people read audit events.")
+  const q = WorkspaceAuditQuery.parse(raw ?? {}), state = eligibilityState(ctx, invocation), now = ctx.now()
+  const principal = decision.principal, member = state.members.find(m => m.id === principal.memberId)!
+  const elevated = member.standing.effectiveRole === "owner" || member.standing.effectiveRole === "admin"
+  if (elevated) return queryElevatedAudit(ctx, state, q)
+
+  const head = one(ctx.sql.exec<{ seq: number; hash: string }>("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1")) ?? null
+  const bound = q.cursor === undefined ? q.before ?? Number.MAX_SAFE_INTEGER : Number(q.cursor)
+  const targetItemIds = q.item === undefined ? null : new Set(state.credentials.filter(c => c.slug === q.item).map(c => c.id))
+  const matchesItem = (row: AuditRow, detail: Record<string, unknown> | null): boolean => {
+    if (q.item === undefined) return true
+    if (auditNamesItem(row, q.item)) return true
+    if (targetItemIds === null || targetItemIds.size === 0) return false
+    return (row.target !== null && targetItemIds.has(row.target)) || (typeof detail?.item === "string" && targetItemIds.has(detail.item))
   }
 
   const ownDevices = new Set(state.devices.filter(d => d.owner.kind === "member" && d.owner.id === member.id).map(d => `device:${d.id}`))
@@ -143,11 +295,17 @@ function workspaceAudit(ctx: VaultContext, raw: unknown, invocation: import("./w
   const collected: AuditRow[] = []
   let sawHidden = false
   let exhausted = false
+  const hasSqlConstraints = q.after !== undefined || q.since !== undefined || q.until !== undefined || q.actor !== undefined || q.action !== undefined
 
   if (visibleItem && head !== null) {
     let scanBound = bound
     while (collected.length <= q.limit) {
-      const chunk = ctx.sql.exec<JoinedAuditRow>(`SELECT ${AUDIT_JOIN_COLUMNS} FROM audit a LEFT JOIN audit_private_owners p ON p.seq = a.seq WHERE a.seq < ? ORDER BY a.seq DESC LIMIT ?`, scanBound, chunkSize).toArray()
+      const filter = buildSqlFilter("a", q, scanBound)
+      const chunk = ctx.sql.exec<JoinedAuditRow>(
+        `SELECT ${AUDIT_JOIN_COLUMNS} FROM audit a LEFT JOIN audit_private_owners p ON p.seq = a.seq WHERE ${filter.where} ORDER BY a.seq DESC LIMIT ?`,
+        ...filter.params,
+        chunkSize,
+      ).toArray()
       if (chunk.length === 0) { exhausted = true; break }
       for (const row of chunk) {
         const detail = auditObject(row)
@@ -155,7 +313,7 @@ function workspaceAudit(ctx: VaultContext, raw: unknown, invocation: import("./w
           sawHidden = true
           continue
         }
-        if (matchesItem(row, detail)) {
+        if (matchesNonSqlFilters(row, detail, q, matchesItem)) {
           collected.push(stripOwner(row))
           if (collected.length > q.limit) break
         }
@@ -168,7 +326,7 @@ function workspaceAudit(ctx: VaultContext, raw: unknown, invocation: import("./w
   let filtered: boolean
   if (head === null) filtered = false
   else if (sawHidden) filtered = true
-  else if (visibleItem && exhausted && bound > head.seq) filtered = false
+  else if (visibleItem && !hasSqlConstraints && exhausted && bound > head.seq) filtered = false
   else {
     // Bounded probe independent of q.item so hidden vs absent item queries answer identically,
     // without falsely marking large chains as filtered when zero rows are hidden.
@@ -197,6 +355,712 @@ function workspaceAudit(ctx: VaultContext, raw: unknown, invocation: import("./w
     filtered,
     next: hasMore ? String(events.at(-1)!.seq) : null,
   })
+}
+
+function workspaceAuditVerify(ctx: VaultContext, invocation: import("./workspace-runtime.ts").WorkspaceInvocationContext): AuditVerifyResponse {
+  const decision = authorise(ctx, invocation, { type: "audit.read" }, {}, ctx.now())
+  if (decision.principal.kind !== "member") throw new VaultError("forbidden", "Only people verify audit chains.")
+  const memberId = decision.principal.memberId
+  const state = eligibilityState(ctx, invocation)
+  const member = state.members.find(m => m.id === memberId)!
+  const elevated = member.standing.effectiveRole === "owner" || member.standing.effectiveRole === "admin"
+  if (!elevated) {
+    throw new VaultError("forbidden", "Only workspace owners and admins can verify the full audit chain.")
+  }
+  return AuditVerifyResponseSchema.parse(verifyAuditChainFull(ctx.sql, auditGenesisOf(ctx), ctx.now()))
+}
+
+function assertDeviceWorkspaceAuditScope(state: AccessState, principal: Extract<AccessPrincipal, { kind: "device" }>): AccessState["devices"][number] {
+  if (principal.workload !== undefined) {
+    throw new VaultError("forbidden", "Workloads cannot read workspace-wide audit or usage data.")
+  }
+  const device = state.devices.find(d => d.id === principal.deviceId && d.status === "active")
+  if (!device) throw new VaultError("not_found", "No such machine.")
+  if (device.scope.auditRead !== true) {
+    throw new VaultError("forbidden", "This machine does not hold workspace audit read scope.")
+  }
+  if (device.owner.kind !== "member") {
+    throw new VaultError("forbidden", "Only an owner or admin machine can read workspace-wide audit data.")
+  }
+  const owner = state.members.find(m => m.id === device.owner.id && m.status === "active")
+  if (!owner || (owner.standing.effectiveRole !== "owner" && owner.standing.effectiveRole !== "admin")) {
+    throw new VaultError("forbidden", "Only an active owner or admin machine can read workspace-wide audit data.")
+  }
+  return device
+}
+
+function rowWorkloadId(detail: Record<string, unknown> | null): string | null {
+  if (!detail) return null
+  const by = detail.by
+  if (typeof by === "object" && by !== null && !Array.isArray(by)) {
+    const wl = (by as Record<string, unknown>).workload
+    if (typeof wl === "object" && wl !== null && !Array.isArray(wl) && typeof (wl as Record<string, unknown>).id === "string") {
+      return (wl as Record<string, unknown>).id as string
+    }
+  }
+  const actor = detail.actor
+  if (typeof actor === "object" && actor !== null && !Array.isArray(actor)) {
+    const wl = (actor as Record<string, unknown>).workload
+    if (typeof wl === "object" && wl !== null && !Array.isArray(wl) && typeof (wl as Record<string, unknown>).id === "string") {
+      return (wl as Record<string, unknown>).id as string
+    }
+  }
+  return null
+}
+
+function deviceRowReadable(
+  state: AccessState,
+  principal: Extract<AccessPrincipal, { kind: "device" }>,
+  device: AccessState["devices"][number],
+  row: JoinedAuditRow,
+  detail: Record<string, unknown> | null,
+  now: number,
+  credById: Map<string, AccessState["credentials"][number]>,
+  credBySlug: Map<string, AccessState["credentials"][number]>,
+  canReadCredential: (credentialId: string) => boolean,
+): boolean {
+  if (row.actor !== `device:${principal.deviceId}`) return false
+  if (principal.workload !== undefined && rowWorkloadId(detail) !== principal.workload) return false
+  const minimal = PrivateEventSchema.safeParse(detail)
+  if (minimal.success || row.private_owner !== null) {
+    if (!device.scope.privateCredentials || device.owner.kind !== "member" || row.private_owner !== device.owner.id) return false
+    if (minimal.success) return canReadCredential(minimal.data.item)
+    return false
+  }
+  const detailItem = typeof detail?.item === "string" ? detail.item : null
+  const credential =
+    (row.target !== null ? credById.get(row.target) ?? credBySlug.get(row.target) : undefined) ??
+    (detailItem !== null ? credById.get(detailItem) ?? credBySlug.get(detailItem) : undefined)
+  if (credential) return canReadCredential(credential.id)
+  return true
+}
+
+function deviceAudit(
+  ctx: VaultContext,
+  principal: import("./workspace-runtime.ts").WorkspaceRuntimePrincipal,
+  raw: unknown,
+  invocation: import("./workspace-runtime.ts").WorkspaceInvocationContext,
+) {
+  if (principal.kind !== "device") throw new VaultError("forbidden", "Only an enrolled machine can call this operation.")
+  authorise(ctx, invocation, { type: "device.read_self" }, { device: principal.deviceId }, ctx.now())
+  const q = DeviceAuditQuery.parse(raw ?? {})
+  const state = accessState(ctx), now = ctx.now()
+  if (q.scope === "workspace") {
+    assertDeviceWorkspaceAuditScope(state, principal)
+    return queryElevatedAudit(ctx, state, q)
+  }
+  const device = state.devices.find(d => d.id === principal.deviceId && d.status === "active")
+  if (!device) throw new VaultError("not_found", "No such machine.")
+
+  const selfActor = `device:${principal.deviceId}`
+  if (q.actor !== undefined && q.actor !== selfActor) {
+    return WorkspaceAuditPageSchema.parse({ events: [], head: null, verified: true, filtered: true, next: null })
+  }
+  const scopedQuery: ParsedAuditQuery = { ...q, actor: selfActor }
+  const bound = scopedQuery.cursor === undefined ? scopedQuery.before ?? Number.MAX_SAFE_INTEGER : Number(scopedQuery.cursor)
+  const credById = new Map(state.credentials.map(c => [c.id, c]))
+  const credBySlug = new Map(state.credentials.flatMap(c => c.slug !== undefined ? [[c.slug, c] as const] : []))
+  const readableCache = new Map<string, boolean>()
+  const canReadCredential = (credentialId: string): boolean => {
+    let allowed = readableCache.get(credentialId)
+    if (allowed === undefined) {
+      allowed = can(state, principal, { type: "item.read" }, { credential: credentialId }, now).allowed
+      readableCache.set(credentialId, allowed)
+    }
+    return allowed
+  }
+  const targetItemIds = scopedQuery.item === undefined ? null : new Set(state.credentials.filter(c => c.slug === scopedQuery.item).map(c => c.id))
+  const matchesItem = (row: AuditRow, detail: Record<string, unknown> | null): boolean => {
+    if (scopedQuery.item === undefined) return true
+    if (auditNamesItem(row, scopedQuery.item)) return true
+    if (targetItemIds === null || targetItemIds.size === 0) return false
+    return (row.target !== null && targetItemIds.has(row.target)) || (typeof detail?.item === "string" && targetItemIds.has(detail.item))
+  }
+
+  const visibleItem = scopedQuery.item === undefined || state.credentials.some(c => c.slug === scopedQuery.item && canReadCredential(c.id))
+  const chunkSize = Math.min(Math.max(scopedQuery.limit * 2, 100), 200)
+  const collected: AuditRow[] = []
+  if (visibleItem) {
+    let scanBound = bound
+    while (collected.length <= scopedQuery.limit) {
+      const filter = buildSqlFilter("a", scopedQuery, scanBound)
+      const chunk = ctx.sql.exec<JoinedAuditRow>(
+        `SELECT ${AUDIT_JOIN_COLUMNS} FROM audit a LEFT JOIN audit_private_owners p ON p.seq = a.seq WHERE ${filter.where} ORDER BY a.seq DESC LIMIT ?`,
+        ...filter.params,
+        chunkSize,
+      ).toArray()
+      if (chunk.length === 0) break
+      for (const row of chunk) {
+        const detail = auditObject(row)
+        if (!deviceRowReadable(state, principal, device, row, detail, now, credById, credBySlug, canReadCredential)) continue
+        if (matchesNonSqlFilters(row, detail, scopedQuery, matchesItem)) {
+          collected.push(stripOwner(row))
+          if (collected.length > scopedQuery.limit) break
+        }
+      }
+      if (chunk.length < chunkSize) break
+      scanBound = chunk.at(-1)!.seq
+    }
+  }
+  const hasMore = collected.length > scopedQuery.limit
+  const events = hasMore ? collected.slice(0, scopedQuery.limit) : collected
+  let verified = true
+  for (const row of events) {
+    const { hash, prev, ...entry } = row
+    if (auditHash(prev, entry) !== hash) {
+      verified = false
+      break
+    }
+  }
+  return WorkspaceAuditPageSchema.parse({
+    events,
+    head: null,
+    verified,
+    filtered: true,
+    next: hasMore ? String(events.at(-1)!.seq) : null,
+  })
+}
+
+function deviceAuditVerify(
+  ctx: VaultContext,
+  principal: import("./workspace-runtime.ts").WorkspaceRuntimePrincipal,
+  raw: unknown,
+  invocation: import("./workspace-runtime.ts").WorkspaceInvocationContext,
+): AuditVerifyResponse {
+  if (principal.kind !== "device") throw new VaultError("forbidden", "Only an enrolled machine can call this operation.")
+  authorise(ctx, invocation, { type: "device.read_self" }, { device: principal.deviceId }, ctx.now())
+  const q = DeviceAuditVerifyQuery.parse(raw ?? {})
+  const state = accessState(ctx), now = ctx.now()
+  if (q.scope === "workspace") {
+    assertDeviceWorkspaceAuditScope(state, principal)
+    return AuditVerifyResponseSchema.parse(verifyAuditChainFull(ctx.sql, auditGenesisOf(ctx), now))
+  }
+  const device = state.devices.find(d => d.id === principal.deviceId && d.status === "active")
+  if (!device) throw new VaultError("not_found", "No such machine.")
+
+  const selfActor = `device:${principal.deviceId}`
+  const credById = new Map(state.credentials.map(c => [c.id, c]))
+  const credBySlug = new Map(state.credentials.flatMap(c => c.slug !== undefined ? [[c.slug, c] as const] : []))
+  const readableCache = new Map<string, boolean>()
+  const canReadCredential = (credentialId: string): boolean => {
+    let allowed = readableCache.get(credentialId)
+    if (allowed === undefined) {
+      allowed = can(state, principal, { type: "item.read" }, { credential: credentialId }, now).allowed
+      readableCache.set(credentialId, allowed)
+    }
+    return allowed
+  }
+
+  let checked = 0
+  let cursor = 0
+  const batchSize = 500
+  for (;;) {
+    const batch = ctx.sql.exec<JoinedAuditRow>(
+      `SELECT ${AUDIT_JOIN_COLUMNS} FROM audit a LEFT JOIN audit_private_owners p ON p.seq = a.seq WHERE a.actor = ? AND a.seq > ? ORDER BY a.seq ASC LIMIT ?`,
+      selfActor,
+      cursor,
+      batchSize,
+    ).toArray()
+    if (batch.length === 0) break
+    for (const row of batch) {
+      cursor = row.seq
+      const detail = auditObject(row)
+      if (!deviceRowReadable(state, principal, device, row, detail, now, credById, credBySlug, canReadCredential)) continue
+      const { hash, prev, private_owner: _owner, ...entry } = row
+      if (auditHash(prev, entry) !== hash) {
+        return AuditVerifyResponseSchema.parse({
+          verified: false,
+          checked,
+          headSeq: 0,
+          headHash: null,
+          partial: true,
+          firstFailure: { seq: row.seq, reason: "hash_mismatch" },
+        })
+      }
+      checked++
+    }
+    if (batch.length < batchSize) break
+  }
+  return AuditVerifyResponseSchema.parse({
+    verified: true,
+    checked,
+    headSeq: 0,
+    headHash: null,
+    partial: true,
+  })
+}
+
+function resolveUsageRange(input: z.infer<typeof UsageQuery>): UsageRange {
+  if (input.range !== undefined) return input.range
+  if (input.days === 90) return "90d"
+  if (input.days === 30) return "30d"
+  return "7d"
+}
+
+function actorKindOf(actor: string): UsageActorKind {
+  if (actor.startsWith("device:")) return "device"
+  if (actor.startsWith("workload:")) return "workload"
+  if (actor.startsWith("member:")) return "member"
+  if (actor.startsWith("platform:")) return "platform"
+  if (actor.startsWith("enrolment:")) return "enrolment"
+  if (actor === "system") return "system"
+  return "other"
+}
+
+function percentileMs(sorted: number[], p: number): number | null {
+  if (sorted.length === 0) return null
+  if (p === 0.5 && sorted.length % 2 === 0) {
+    const mid = sorted.length / 2
+    return Math.round((sorted[mid - 1]! + sorted[mid]!) / 2)
+  }
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1))
+  return Math.round(sorted[index]!)
+}
+
+type UsageBucketRow = { day: string; item: string; actor: string; outcome: string; n: number }
+type ItemMetaRow = { id: string; slug: string; status: string; review_reason: string | null; last_used_at: number | null; home_kind: string; home_id: string | null }
+
+function buildUsageSummary(
+  ctx: VaultContext,
+  state: AccessState,
+  range: UsageRange,
+  now: number,
+  viewer:
+    | { kind: "elevated"; memberId: string | null }
+    | { kind: "member"; memberId: string; guest: boolean; principal: Extract<AccessPrincipal, { kind: "member" }> }
+    | { kind: "device-self"; principal: Extract<AccessPrincipal, { kind: "device" }>; device: AccessState["devices"][number] },
+): UsageSummary {
+  // One-time lazy 90d backfill gated exclusively on tenant_state.usage_daily_backfilled
+  // so a post-upgrade append never permanently skips historical audit rows.
+  const alreadyBackfilled = one(ctx.sql.exec<{ value: string }>("SELECT value FROM tenant_state WHERE key = 'usage_daily_backfilled'"))
+  if (!alreadyBackfilled) {
+    ctx.storage.transactionSync(() => {
+      backfillUsageDailyIfNeeded(ctx.sql, now)
+    })
+  }
+
+  const numDays = usageRangeDays(range)
+  const todayIndex = Math.floor(now / DAY_MS)
+  const dayKeys: string[] = []
+  const dayIndexByKey = new Map<string, number>()
+  for (let offset = numDays - 1; offset >= 0; offset--) {
+    const key = utcDayKey((todayIndex - offset) * DAY_MS)
+    dayIndexByKey.set(key, dayKeys.length)
+    dayKeys.push(key)
+  }
+  const fromDay = dayKeys[0]!
+  const sinceMs = (todayIndex - (numDays - 1)) * DAY_MS
+
+  // Load item metadata in one query and compute caller-visible item set.
+  const allItems = rows(ctx.sql.exec<ItemMetaRow>("SELECT id, slug, status, review_reason, last_used_at, home_kind, home_id FROM items"))
+  const itemById = new Map<string, ItemMetaRow>()
+  const itemBySlug = new Map<string, ItemMetaRow>()
+  for (const item of allItems) {
+    itemById.set(item.id, item)
+    itemBySlug.set(item.slug, item)
+  }
+
+  const visibleItems: ItemMetaRow[] = []
+  const visibleItemIds = new Set<string>()
+  const visibleItemSlugs = new Set<string>()
+  const privateItemKeysOfOthers = new Set<string>()
+  for (const item of allItems) {
+    let visible = false
+    if (viewer.kind === "elevated") {
+      visible = item.home_kind !== "member" || (viewer.memberId !== null && item.home_id === viewer.memberId)
+    } else if (viewer.kind === "member") {
+      visible = can(state, viewer.principal, { type: "item.read" }, { credential: item.id }, now).allowed
+    } else {
+      visible = can(state, viewer.principal, { type: "item.read" }, { credential: item.id }, now).allowed
+    }
+    if (visible) {
+      visibleItems.push(item)
+      visibleItemIds.add(item.id)
+      visibleItemSlugs.add(item.slug)
+    } else if (item.home_kind === "member") {
+      privateItemKeysOfOthers.add(item.id)
+      privateItemKeysOfOthers.add(item.slug)
+    }
+  }
+
+  // Load device and workload metadata for actor labels and lastSeenAt.
+  const deviceRows = rows(ctx.sql.exec<{ id: string; name: string; last_seen_at: number | null; owner_kind: string | null; owner_id: string | null }>(
+    "SELECT id, name, last_seen_at, owner_kind, owner_id FROM devices",
+  ))
+  const deviceById = new Map(deviceRows.map(d => [d.id, d]))
+  const memberById = new Map(state.members.map(m => [m.id, m]))
+  const workloadRows = rows(ctx.sql.exec<{ id: string; label: string; device: string; last_seen_at: number | null }>(
+    "SELECT id, label, device, last_seen_at FROM workloads",
+  ))
+  const workloadById = new Map(workloadRows.map(w => [w.id, w]))
+
+  const ownDeviceIds = viewer.kind === "member"
+    ? new Set(state.devices.filter(d => d.owner.kind === "member" && d.owner.id === viewer.memberId).map(d => d.id))
+    : viewer.kind === "device-self"
+      ? new Set([viewer.principal.deviceId])
+      : null
+  const ownDeviceActors = ownDeviceIds ? new Set([...ownDeviceIds].map(id => `device:${id}`)) : null
+
+  const usageRows: UsageBucketRow[] = []
+  if (viewer.kind === "device-self" && viewer.principal.workload !== undefined) {
+    // Workloads are strictly scoped to their own workload id inside audit rows.
+    const selfActor = `device:${viewer.principal.deviceId}`
+    const wlId = viewer.principal.workload
+    const rawRows = rows(ctx.sql.exec<JoinedAuditRow>(
+      `SELECT ${AUDIT_JOIN_COLUMNS} FROM audit a LEFT JOIN audit_private_owners p ON p.seq = a.seq WHERE a.actor = ? AND a.at >= ? ORDER BY a.seq ASC`,
+      selfActor,
+      sinceMs,
+    ))
+    const credById = new Map(state.credentials.map(c => [c.id, c]))
+    const credBySlug = new Map(state.credentials.flatMap(c => c.slug !== undefined ? [[c.slug, c] as const] : []))
+    const canReadCred = (id: string) => visibleItemIds.has(id)
+    for (const row of rawRows) {
+      const detail = auditObject(row)
+      if (!deviceRowReadable(state, viewer.principal, viewer.device, row, detail, now, credById, credBySlug, canReadCred)) continue
+      const itemKey = row.target && (visibleItemSlugs.has(row.target) || visibleItemIds.has(row.target))
+        ? (itemById.get(row.target)?.slug ?? row.target)
+        : typeof detail?.slug === "string" && visibleItemSlugs.has(detail.slug)
+          ? detail.slug
+          : ""
+      usageRows.push({
+        day: utcDayKey(row.at),
+        item: itemKey,
+        actor: `workload:${wlId}`,
+        outcome: classifyAuditOutcome(row.action, detail ?? row.detail),
+        n: 1,
+      })
+    }
+  } else if (viewer.kind === "device-self") {
+    const selfActor = `device:${viewer.principal.deviceId}`
+    for (const r of rows(ctx.sql.exec<UsageBucketRow>(
+      "SELECT day, item, actor, outcome, n FROM usage_daily WHERE actor = ? AND day >= ?",
+      selfActor,
+      fromDay,
+    ))) {
+      if (r.item !== "" && !visibleItemSlugs.has(r.item) && !visibleItemIds.has(r.item)) continue
+      usageRows.push(r)
+    }
+    if (viewer.device.scope.privateCredentials && viewer.device.owner.kind === "member") {
+      for (const r of rows(ctx.sql.exec<UsageBucketRow>(
+        "SELECT day, item, actor, outcome, n FROM usage_daily_private WHERE owner = ? AND actor = ? AND day >= ?",
+        viewer.device.owner.id,
+        selfActor,
+        fromDay,
+      ))) {
+        if (r.item !== "" && !visibleItemSlugs.has(r.item) && !visibleItemIds.has(r.item)) continue
+        usageRows.push(r)
+      }
+    }
+  } else {
+    // Workspace account viewer (elevated or member/guest)
+    for (const r of rows(ctx.sql.exec<UsageBucketRow>(
+      "SELECT day, item, actor, outcome, n FROM usage_daily WHERE day >= ?",
+      fromDay,
+    ))) {
+      if (viewer.kind === "member") {
+        const isOwnActor = r.actor === `member:${viewer.memberId}` || (ownDeviceActors?.has(r.actor) ?? false)
+        if (viewer.guest) {
+          if (!isOwnActor) continue
+        } else {
+          const itemVisible = r.item !== "" && (visibleItemSlugs.has(r.item) || visibleItemIds.has(r.item))
+          if (!isOwnActor && !itemVisible) continue
+        }
+      }
+      if (r.item !== "" && privateItemKeysOfOthers.has(r.item)) continue
+      usageRows.push(r)
+    }
+    const ownerMemberId = viewer.kind === "elevated" ? viewer.memberId : viewer.memberId
+    if (ownerMemberId !== null) {
+      for (const r of rows(ctx.sql.exec<UsageBucketRow>(
+        "SELECT day, item, actor, outcome, n FROM usage_daily_private WHERE owner = ? AND day >= ?",
+        ownerMemberId,
+        fromDay,
+      ))) {
+        if (viewer.kind === "member" && viewer.guest) {
+          const isOwnActor = r.actor === `member:${viewer.memberId}` || (ownDeviceActors?.has(r.actor) ?? false)
+          if (!isOwnActor) continue
+        }
+        usageRows.push(r)
+      }
+    }
+  }
+
+  // Aggregate daily series, totals, topItems, and topActors.
+  const days: UsageDay[] = dayKeys.map(day => ({ day, allowed: 0, denied: 0, held: 0, error: 0 }))
+  const totals = { allowed: 0, denied: 0, held: 0, error: 0, total: 0 }
+  const itemAgg = new Map<string, { slug: string; name: string; total: number; allowed: number; denied: number; held: number; error: number; lastUsedAt: string | null; days: number[] }>()
+  const actorAgg = new Map<string, { actor: string; label: string; kind: UsageActorKind; total: number; denied: number; lastSeenAt: string | null }>()
+
+  for (const row of usageRows) {
+    const idx = dayIndexByKey.get(row.day)
+    if (idx === undefined) continue
+    const bucket = days[idx]!
+    const outcome = row.outcome === "denied" || row.outcome === "held" || row.outcome === "error" ? row.outcome : "allowed"
+    bucket[outcome] += row.n
+    totals[outcome] += row.n
+    totals.total += row.n
+
+    if (row.item !== "") {
+      const resolved = itemBySlug.get(row.item) ?? itemById.get(row.item)
+      const slug = resolved?.slug ?? row.item
+      const allowedToList = resolved ? visibleItemIds.has(resolved.id) : viewer.kind === "elevated"
+      if (allowedToList) {
+        let entry = itemAgg.get(slug)
+        if (!entry) {
+          entry = {
+            slug,
+            name: slug,
+            total: 0,
+            allowed: 0,
+            denied: 0,
+            held: 0,
+            error: 0,
+            lastUsedAt: resolved?.last_used_at ? new Date(resolved.last_used_at).toISOString() : null,
+            days: new Array<number>(numDays).fill(0),
+          }
+          itemAgg.set(slug, entry)
+        }
+        entry.total += row.n
+        entry[outcome] += row.n
+        entry.days[idx] = (entry.days[idx] ?? 0) + row.n
+      }
+    }
+
+    let actorEntry = actorAgg.get(row.actor)
+    if (!actorEntry) {
+      const kind = actorKindOf(row.actor)
+      let label = row.actor
+      let lastSeenAt: string | null = null
+      if (kind === "device") {
+        const id = row.actor.slice("device:".length)
+        const d = deviceById.get(id)
+        if (d) {
+          label = d.name
+          lastSeenAt = d.last_seen_at !== null ? new Date(d.last_seen_at).toISOString() : null
+        }
+      } else if (kind === "workload") {
+        const id = row.actor.slice("workload:".length)
+        const w = workloadById.get(id)
+        if (w) {
+          label = w.label
+          lastSeenAt = w.last_seen_at !== null ? new Date(w.last_seen_at).toISOString() : null
+        }
+      } else if (kind === "member") {
+        const id = row.actor.slice("member:".length)
+        const m = memberById.get(id)
+        if (m) label = m.name
+      } else if (kind === "system") {
+        label = "System"
+      }
+      actorEntry = { actor: row.actor, label, kind, total: 0, denied: 0, lastSeenAt }
+      actorAgg.set(row.actor, actorEntry)
+    }
+    actorEntry.total += row.n
+    if (outcome === "denied") actorEntry.denied += row.n
+  }
+
+  const topItems = [...itemAgg.values()]
+    .sort((a, b) => b.total - a.total || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
+    .slice(0, 10)
+  const topActors = [...actorAgg.values()]
+    .sort((a, b) => b.total - a.total || (a.actor < b.actor ? -1 : a.actor > b.actor ? 1 : 0))
+    .slice(0, 10)
+
+  // Approvals SLA & breakdown
+  const approvalRows = rows(ctx.sql.exec<{ device: string; workload: string | null; item: string; status: string; created_at: number; expires_at: number; decided_at: number | null }>(
+    "SELECT device, workload, item, status, created_at, expires_at, decided_at FROM approvals WHERE created_at >= ? OR (status = 'pending' AND expires_at > ?)",
+    sinceMs,
+    now,
+  ))
+  let approved = 0, denied = 0, expired = 0, pending = 0
+  const latencies: number[] = []
+  for (const row of approvalRows) {
+    if (privateItemKeysOfOthers.has(row.item)) continue
+    if (viewer.kind === "device-self") {
+      if (row.device !== viewer.principal.deviceId) continue
+      if (viewer.principal.workload !== undefined && row.workload !== viewer.principal.workload) continue
+    } else if (viewer.kind === "member") {
+      const ownDev = ownDeviceIds?.has(row.device) ?? false
+      if (viewer.guest && !ownDev) continue
+      if (!viewer.guest && !ownDev && !visibleItemSlugs.has(row.item) && !visibleItemIds.has(row.item)) continue
+    }
+    if (row.status === "pending") {
+      if (row.expires_at > now) pending++
+      else if (row.created_at >= sinceMs) expired++
+    } else if (row.created_at >= sinceMs) {
+      if (row.status === "approved") approved++
+      else if (row.status === "denied") denied++
+      if (row.decided_at !== null && row.decided_at >= row.created_at) {
+        latencies.push(row.decided_at - row.created_at)
+      }
+    }
+  }
+  latencies.sort((a, b) => a - b)
+
+  // Live mandates capacity breakdown
+  const mandates: UsageMandate[] = []
+  const canReadMandates = !(viewer.kind === "device-self" && viewer.principal.workload !== undefined)
+  if (canReadMandates) {
+    const mandateRows = rows(ctx.sql.exec<{ id: string; device: string; terms: string; state: string; rev: number; expires_at: number }>(
+      "SELECT id, device, terms, state, rev, expires_at FROM mandates WHERE state IN ('active', 'paused', 'tripped') AND expires_at > ? ORDER BY created_at DESC LIMIT 50",
+      now,
+    ))
+    const countMap = new Map<string, MandateCounts>()
+    if (mandateRows.length > 0) {
+      for (const c of rows(ctx.sql.exec<{ mandate_id: string; cls: string; n: number }>("SELECT mandate_id, cls, n FROM mandate_counts WHERE day = ?", todayIndex))) {
+        let entry = countMap.get(c.mandate_id)
+        if (!entry) {
+          entry = { read: 0, change: 0, send: 0, delete: 0 }
+          countMap.set(c.mandate_id, entry)
+        }
+        if (c.cls === "read" || c.cls === "change" || c.cls === "send" || c.cls === "delete") {
+          entry[c.cls] = c.n
+        }
+      }
+    }
+    for (const row of mandateRows) {
+      if (viewer.kind === "device-self" && row.device !== viewer.principal.deviceId) continue
+      if (viewer.kind === "member" && !(ownDeviceIds?.has(row.device) ?? false)) continue
+      const terms = JSON.parse(row.terms) as MandateTerms
+      const counts: Record<string, number> = countMap.get(row.id) ?? { read: 0, change: 0, send: 0, delete: 0 }
+      mandates.push({
+        id: row.id,
+        name: terms.note || deviceById.get(row.device)?.name || row.device,
+        rev: row.rev,
+        ...(terms.preset !== undefined ? { preset: terms.preset } : {}),
+        expiresAt: new Date(row.expires_at).toISOString(),
+        paused: row.state === "paused" || row.state === "tripped",
+        counts,
+        caps: { ...terms.caps },
+        ...(terms.maxPerMinute !== undefined ? { maxPerMinute: terms.maxPerMinute } : {}),
+      })
+    }
+  }
+
+  // Runs telemetry
+  const runRows = rows(ctx.sql.exec<{ id: string; device: string; workload: string | null; leased_vars: string; created_at: number; expires_at: number; ended_at: number | null }>(
+    "SELECT id, device, workload, leased_vars, created_at, expires_at, ended_at FROM runs WHERE created_at >= ? OR (ended_at IS NULL AND expires_at > ?)",
+    sinceMs,
+    now,
+  ))
+  let activeRuns = 0, recentRuns = 0, leasedCount = 0
+  const matchedRunIds = new Set<string>()
+  for (const row of runRows) {
+    if (viewer.kind === "device-self") {
+      if (row.device !== viewer.principal.deviceId) continue
+      if (viewer.principal.workload !== undefined && row.workload !== viewer.principal.workload) continue
+    } else if (viewer.kind === "member") {
+      if (!(ownDeviceIds?.has(row.device) ?? false)) continue
+    }
+    matchedRunIds.add(row.id)
+    if (row.ended_at === null && row.expires_at > now) activeRuns++
+    if (row.created_at >= sinceMs) recentRuns++
+    try {
+      const parsed: unknown = JSON.parse(row.leased_vars)
+      if (Array.isArray(parsed)) leasedCount += parsed.length
+    } catch {
+      // Ignore malformed legacy rows
+    }
+  }
+  let placeholderCount = 0
+  if (matchedRunIds.size > 0) {
+    for (const p of rows(ctx.sql.exec<{ run: string; n: number }>("SELECT run, COUNT(*) AS n FROM run_placeholders GROUP BY run"))) {
+      if (matchedRunIds.has(p.run)) placeholderCount += p.n
+    }
+  }
+  const totalDelivered = placeholderCount + leasedCount
+  const placeholderRatio = totalDelivered > 0
+    ? Number((placeholderCount / totalDelivered).toFixed(4))
+    : (recentRuns > 0 || activeRuns > 0 ? 1 : 0)
+
+  // Credential hygiene (visible credentials ONLY)
+  let idleCount = 0, neverUsedCount = 0, reviewCount = 0
+  const hygieneItems: UsageHygieneItem[] = []
+  for (const item of visibleItems) {
+    const lastUsedIso = item.last_used_at !== null ? new Date(item.last_used_at).toISOString() : null
+    if (item.review_reason !== null || item.status === "needs_reauth" || item.status === "refresh_retrying") {
+      reviewCount++
+      hygieneItems.push({ slug: item.slug, name: item.slug, reason: "review", lastUsedAt: lastUsedIso, status: item.status })
+    } else if (item.last_used_at === null) {
+      neverUsedCount++
+      hygieneItems.push({ slug: item.slug, name: item.slug, reason: "never-used", lastUsedAt: null, status: item.status })
+    } else if (now - item.last_used_at >= IDLE_CREDENTIAL_MS) {
+      idleCount++
+      hygieneItems.push({ slug: item.slug, name: item.slug, reason: "idle", lastUsedAt: lastUsedIso, status: item.status })
+    }
+  }
+  const reasonRank: Record<UsageHygieneItem["reason"], number> = { review: 0, idle: 1, "never-used": 2 }
+  hygieneItems.sort((a, b) => reasonRank[a.reason] - reasonRank[b.reason] || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
+
+  return UsageSummarySchema.parse({
+    range,
+    generatedAt: new Date(now).toISOString(),
+    totals,
+    days,
+    topItems,
+    topActors,
+    approvals: {
+      approved,
+      denied,
+      expired,
+      pending,
+      medianMs: percentileMs(latencies, 0.5),
+      p95Ms: percentileMs(latencies, 0.95),
+    },
+    mandates,
+    runs: {
+      active: activeRuns,
+      recent: recentRuns,
+      placeholderRatio,
+    },
+    hygiene: {
+      idleCount,
+      neverUsedCount,
+      reviewCount,
+      items: hygieneItems.slice(0, 50),
+    },
+  })
+}
+
+function workspaceUsageSummary(ctx: VaultContext, raw: unknown, invocation: import("./workspace-runtime.ts").WorkspaceInvocationContext): UsageSummary {
+  const decision = authorise(ctx, invocation, { type: "audit.read" }, {}, ctx.now())
+  if (decision.principal.kind !== "member") throw new VaultError("forbidden", "Only people read workspace usage.")
+  const input = UsageQuery.parse(raw ?? {})
+  const range = resolveUsageRange(input)
+  const state = eligibilityState(ctx, invocation), now = ctx.now()
+  const principal = decision.principal
+  const member = state.members.find(m => m.id === principal.memberId)!
+  const elevated = member.standing.effectiveRole === "owner" || member.standing.effectiveRole === "admin"
+  if (elevated) {
+    return buildUsageSummary(ctx, state, range, now, { kind: "elevated", memberId: member.id })
+  }
+  return buildUsageSummary(ctx, state, range, now, {
+    kind: "member",
+    memberId: member.id,
+    guest: member.standing.effectiveRole === "guest",
+    principal,
+  })
+}
+
+function deviceUsageSummary(
+  ctx: VaultContext,
+  principal: import("./workspace-runtime.ts").WorkspaceRuntimePrincipal,
+  raw: unknown,
+  invocation: import("./workspace-runtime.ts").WorkspaceInvocationContext,
+): UsageSummary {
+  if (principal.kind !== "device") throw new VaultError("forbidden", "Only an enrolled machine can call this operation.")
+  authorise(ctx, invocation, { type: "device.read_self" }, { device: principal.deviceId }, ctx.now())
+  const input = DeviceUsageQuery.parse(raw ?? {})
+  const range = resolveUsageRange(input)
+  const state = accessState(ctx), now = ctx.now()
+  if (input.scope === "workspace") {
+    const device = assertDeviceWorkspaceAuditScope(state, principal)
+    const ownerMemberId = device.scope.privateCredentials && device.owner.kind === "member" ? device.owner.id : null
+    return buildUsageSummary(ctx, state, range, now, { kind: "elevated", memberId: ownerMemberId })
+  }
+  const device = state.devices.find(d => d.id === principal.deviceId && d.status === "active")
+  if (!device) throw new VaultError("not_found", "No such machine.")
+  return buildUsageSummary(ctx, state, range, now, { kind: "device-self", principal, device })
 }
 
 // A managed workspace's audit as its platform reads it: newest first,
@@ -536,6 +1400,13 @@ export const tenantArea: Area = {
   workspaceOps: {
     "tenant.freeze": workspaceMemberOps["access.freeze"]!,
     "tenant.audit": { auth: ["account"], handler(ctx, _p, raw, invocation) { return workspaceAudit(ctx, raw, invocation) } },
+    "tenant.audit_verify": { auth: ["account"], handler(ctx, _p, _raw, invocation) { return workspaceAuditVerify(ctx, invocation) } },
+    "tenant.auditVerify": { auth: ["account"], handler(ctx, _p, _raw, invocation) { return workspaceAuditVerify(ctx, invocation) } },
+    "tenant.usage": { auth: ["account"], handler(ctx, _p, raw, invocation) { return workspaceUsageSummary(ctx, raw, invocation) } },
+    "tenant.usageSummary": { auth: ["account"], handler(ctx, _p, raw, invocation) { return workspaceUsageSummary(ctx, raw, invocation) } },
+    "tenant.device_audit": { auth: ["device"], handler(ctx, p, raw, invocation) { return deviceAudit(ctx, p, raw, invocation) } },
+    "tenant.device_audit_verify": { auth: ["device"], handler(ctx, p, raw, invocation) { return deviceAuditVerify(ctx, p, raw, invocation) } },
+    "tenant.device_usage": { auth: ["device"], handler(ctx, p, raw, invocation) { return deviceUsageSummary(ctx, p, raw, invocation) } },
     "vault.rotateRootKey": { auth: ["system"], handler(ctx, _p, raw) { return rotateWorkspaceRootKey(ctx, raw) } },
   },
   async alarm(ctx, key) {

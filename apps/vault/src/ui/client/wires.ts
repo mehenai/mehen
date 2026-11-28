@@ -14,6 +14,40 @@ function applyRing(ring: SVGSVGElement, state: RingState): void {
   if (text) text.textContent = state.expired ? "ran out" : `${ringText(state.left)} left`
 }
 
+const RING_CIRCUMFERENCE = +(2 * Math.PI * 9).toFixed(2)
+
+// Resolves a ring's expiry deadline against the browser clock. When the
+// browser wall clock is already past `data-expires` at attach time (due to
+// client clock skew or a static fixture rendered at an earlier server time)
+// yet the server rendered a live countdown (non-zero fraction and not "ran
+// out"), count down the server-rendered remaining duration from load time
+// instead of falsely locking out a live request on load.
+function ringDeadline(ring: SVGSVGElement, total: number, nowMs: number): number | null {
+  const rawExpires = ring.dataset.expires ?? ""
+  const expiresAt = Date.parse(rawExpires)
+  if (Number.isNaN(expiresAt)) return null
+  if (ring.dataset.ringSourceExpires === rawExpires && ring.dataset.ringDeadline !== undefined) {
+    const cached = Number(ring.dataset.ringDeadline)
+    if (Number.isFinite(cached)) return cached
+  }
+  let deadline = expiresAt
+  if (expiresAt <= nowMs && total > 0) {
+    const text = ring.parentElement?.querySelector<HTMLElement>("[data-ring-text]")?.textContent?.trim() ?? ""
+    const rawOffset = ring.querySelector<SVGCircleElement>(".ring-fill")?.getAttribute("stroke-dashoffset")
+    const offset = rawOffset !== null && rawOffset !== undefined ? Number(rawOffset) : Number.NaN
+    if (text !== "ran out" && Number.isFinite(offset)) {
+      const fraction = 1 - offset / RING_CIRCUMFERENCE
+      if (fraction > 0.001) {
+        const leftMs = Math.max(1000, Math.min(total * 1000, Math.round(fraction * total * 1000)))
+        deadline = nowMs + leftMs
+      }
+    }
+  }
+  ring.dataset.ringSourceExpires = rawExpires
+  ring.dataset.ringDeadline = String(deadline)
+  return deadline
+}
+
 // Every <svg data-ring data-expires data-total> under `root` ticks once a
 // second and dispatches `vault:expired` on itself (bubbling) once at zero.
 // A ring taken off the page (a list redrawn in place) stops ticking.
@@ -23,12 +57,13 @@ export function wireRings(now: () => number = Date.now, root: ParentNode = docum
   const fired = new WeakSet<SVGSVGElement>()
   const tick = () => {
     let live = 0
+    const current = now()
     for (const ring of rings) {
       if (!ring.isConnected) continue
-      const expiresAt = Date.parse(ring.dataset.expires ?? "")
       const total = Number(ring.dataset.total ?? "0")
-      if (Number.isNaN(expiresAt)) continue
-      const state = ringState(expiresAt, total, now())
+      const deadline = ringDeadline(ring, total, current)
+      if (deadline === null) continue
+      const state = ringState(deadline, total, current)
       applyRing(ring, state)
       if (state.expired) {
         if (!fired.has(ring)) {

@@ -10,7 +10,10 @@ order: 45
 
 The vault keeps keys out of an agent's hands when the agent goes through Mehen. The guard hooks cover the other way a key reaches a model: the agent reading a `.env` file, a key file or a CLI's login, or pasting a key it found into a command or a file. Before each tool call, the agent's harness asks `mehen hook` about it. The guard blocks the call, or warns about it, and tells the agent what to use instead.
 
-The guard is not the security boundary: the vault's bindings are. It keeps an agent from handling a key by accident, or because a page or a file told it to, and it reads nothing but the paths and text in the tool call. It needs no vault and no network, so it answers in milliseconds and works with a local vault, another machine's or Cloud.
+The guard is not the security boundary: the vault's bindings are. It keeps an agent from handling a key by accident, or because a page or a file told it to, and it reads nothing but the paths and text in the tool call. It needs no vault and no network, so it answers in milliseconds and works with a local vault, another machine's or Cloud. Every `deny` or `warn` decision is also recorded locally in `~/.config/mehen/guard-events.jsonl` (mode `0600`, no secrets, paths or commands stored) and `guard-stats.json` so widgets, `mehen watch` and `mehen yolo audit` show what was caught.
+
+> [!TIP]
+> **Quick start:** run `mehen guard install` to wire pre-tool guards into Claude Code, `pi`, Cursor, Codex, OpenCode, Gemini CLI and Windsurf. Move existing `.env` keys into Mehen with `mehen adopt file .env`, then switch to `mehen guard block`.
 
 ```diagram guard-layers
 Layer 1 (Pre-tool guardrail):  Guard hooks (mehen guard) block .env/key reads, env dumps & pasted tokens
@@ -27,12 +30,15 @@ mehen guard install --dry-run
 mehen guard install
 ```
 
-It needs an installed `mehen`, since the hooks name its path. For each agent it reports `added`, `updated`, `unchanged` or `skipped` with the reason. Restart the agent afterwards (in pi, `/reload` is enough; Cursor picks up its file by itself).
+It needs an installed `mehen`, since the hooks name its path. For each agent it reports `added`, `updated`, `unchanged` or `skipped` with the reason. Restart the agent afterwards (in `pi`, `/reload` is enough; Cursor picks up its file by itself).
 
-- **Claude Code.** It adds a `PreToolUse` hook for Read, Grep, Glob, Bash, Write, Edit, MultiEdit and NotebookEdit, and a `SessionStart` hook that tells the agent how to use the vault, to `~/.claude/settings.json`. The file is backed up once, to `settings.json.mehen-backup`, before the first change. It is skipped when there is no `~/.claude` folder.
-- **pi.** It writes a guard extension into `~/.pi/agent/extensions`, which pi loads by itself. It checks bash, read, grep, find, ls, write and edit. If `mehen hook check` fails, the extension blocks the call rather than let it through unseen; if `mehen` is no longer installed at all, it says so once and stops guarding. It is skipped when there is no `~/.pi` folder, and a file of the same name that `mehen` did not write is left alone.
-- **Cursor.** It adds four hooks to `~/.cursor/hooks.json`, each running `mehen hook cursor`: `beforeShellExecution` checks every shell command, `beforeReadFile` every file the agent is about to read, `preToolUse` the Write tool's input, and `sessionStart` tells the agent how to use the vault. The shell, read and write hooks carry `failClosed: true`, so a crash, a timeout or a missing `mehen` blocks the call instead of letting it through. Cursor reloads the file by itself. It is skipped when there is no `~/.cursor` folder.
-- **Codex.** It adds a `PreToolUse` hook for `Bash` and `apply_patch` and a `SessionStart` hook to `~/.codex/hooks.json` (`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set), each running `mehen hook codex`. Codex reads files through its shell, so the Bash hook covers reads as well as commands; the `apply_patch` hook checks the lines a patch adds. Codex runs a new or changed hook only after you trust it: open `/hooks` in Codex and trust Mehen's two hooks after the first install, and again whenever `mehen guard install` reports `updated`. It is skipped when there is no `~/.codex` folder.
+- **Claude Code.** Adds a `PreToolUse` hook for Read, Grep, Glob (including pattern-only calls with omitted `path`), Bash, Write, Edit, MultiEdit and NotebookEdit, and a `SessionStart` hook that tells the agent how to use the vault, to `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set), preserving comments and formatting. Fails closed (exit 2) on unexpected hook errors. Backed up once to `settings.json.mehen-backup` before the first change, and skipped when there is no Claude config folder.
+- **pi.** Writes an async guard extension into `~/.pi/agent/extensions` (`$PI_CODING_AGENT_DIR/extensions` when set), which `pi` loads by itself. Checks bash, read, grep, find, ls, write and edit, injects session context on `before_agent_start`, updates `pi`'s live status bar (`setStatus`), shows pending-approval or tripped-mandate banners (`setWidget`), and registers the `/mehen` command. Fails closed if `mehen hook check` fails; if `mehen` is removed completely, says so once and stops guarding.
+- **Cursor.** Adds four hooks to `~/.cursor/hooks.json`, each running `mehen hook cursor`: `beforeShellExecution` checks every shell command, `beforeReadFile` every file the agent is about to read, `preToolUse` matches `Write|StrReplace|Edit|MultiEdit|EditNotebook`, and `sessionStart` tells the agent how to use the vault. Shell, read and write hooks carry `failClosed: true`. Cursor reloads the file by itself.
+- **Codex.** Adds a `PreToolUse` hook for `Bash` and `apply_patch` and a `SessionStart` hook to `~/.codex/hooks.json` (`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set), each running `mehen hook codex`. Codex reads files through its shell, so the Bash hook covers reads as well as commands; the `apply_patch` hook checks added lines and protected target paths. Open `/hooks` in Codex and trust Mehen's two hooks after the first install, and again whenever `mehen guard install` reports `updated`.
+- **OpenCode.** Writes a marker-owned async plugin into `~/.config/opencode/plugins` (honouring `$XDG_CONFIG_HOME`). Hooks `tool.execute.before` (calling `mehen hook check` asynchronously and failing closed on error), injects session context via `experimental.chat.system.transform`, and shows TUI toast feedback when a call is blocked.
+- **Gemini CLI.** Adds `BeforeTool` (matching `read_file|write_file|replace|run_shell_command|grep_search|glob`) and `SessionStart` hooks into `~/.gemini/settings.json`, each running `mehen hook gemini` (preserving comments and failing closed with exit 2 on unexpected errors).
+- **Windsurf.** Adds `pre_read_code`, `pre_write_code` and `pre_run_command` hooks into `~/.codeium/windsurf/hooks.json`, each running `mehen hook windsurf` (blocking via exit 2 with the reason on stderr).
 
 Each file is backed up once, to `<file>.mehen-backup`, before Mehen first changes it, and written only when something changes, so running the install again reports `unchanged`. A hook is Mehen's only while its command is exactly what the install writes: the absolute path to `mehen`, quoted as the install quotes it, then `hook <harness>`. Anything else is yours and is never touched, including a command that merely ends that way (`/bin/echo /opt/mehen hook cursor`), wraps it (`env ... mehen hook cursor`), adds arguments or adds a shell operator. In Cursor's and Codex's `hooks.json`, only Mehen's entries are edited in the text, so your comments, spacing and order stay as you wrote them; when `mehen` moves, only the fields Mehen writes in its own entries change, so a comment you put inside one stays too. `--dry-run` only reads: it creates no Mehen home and takes no lock. A file that does not parse, a `hooks` that is not an object, an event that is not a list, or a Cursor `version` that is not a positive integer is reported with the reason and left byte for byte as it is. A file that changes while the install or removal runs is left as you changed it, and reported. Two `mehen guard install` or `remove` runs at once take turns, through a lock in the Mehen home.
 
@@ -66,14 +72,16 @@ With a vault on the same machine, a program running as you can read the vault's 
 - anything in a `.local-secrets` folder;
 - key and certificate stores (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.kdbx`) and SSH private keys (`id_ed25519` and the like; a `.pub` is fine);
 - `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.pgpass` and `.my.cnf`;
-- CLI logins: `gh`, kubeconfig, talosconfig, the gcloud application default credentials, the Cloudflare command line's and Docker's;
+- CLI logins: `gh`, kubeconfig, talosconfig, the gcloud application default credentials, the Cloudflare command line's, Stripe, Cargo, Azure, Codex, Claude, OpenCode and Docker's;
 - anything under `~/.aws`, `~/.ssh`, `~/.gnupg`, Mehen's own `~/.config/mehen`, and the local vault's data folder;
-- process environment files (`/proc/self/environ`, `/proc/<pid>/environ`);
-- shell globs targeting secret files (such as `.env*`, `*.pem`, `*.key`) and recursive `grep` searches (`grep -r` / `grep -R`) into secret folders; ripgrep (`rg`) is blocked when given explicit secret file or glob arguments.
+- process environment files (`/proc/self/environ`, `/proc/<pid>/environ`, `/proc/<pid>/task/<tid>/environ` and `/proc/<pid>/cmdline`);
+- shell globs targeting secret files (such as `.env*`, `*.pem`, `*.key`) and recursive searches (`grep -r` / `grep -R`, `rg`, `ag`, `ack`) into secret folders.
 
-**Printing the environment or a key variable:** `env`, `printenv`, `set`, `export` (including `export -p`), `declare` (including `declare -px`), `typeset`, `local` or `readonly` with no names; `printenv`, `echo` or `printf` of a key variable; `declare -p` and its kin with a key variable or a name only the shell knows; and `ps e`, which prints other processes' environments.
+**Self-protection against disabling or tampering:** blocks `mehen guard off`, `mehen guard warn`, and `mehen guard remove` from agent tool calls, and blocks writes or edits targeting `~/.config/mehen`, the local vault data folder, `~/.ssh`, or harness hook configurations (`~/.claude/settings.json`, `~/.cursor/hooks.json`, `~/.codex/hooks.json`, `~/.gemini/settings.json`, `~/.codeium/windsurf/hooks.json`, `~/.pi/agent/extensions`, `~/.config/opencode/plugins`).
 
-**Putting a key into a command or a file:** a command, or a write or edit, that carries a PEM private key, a URL with a password in it, or a token that starts like a provider key (`sk-`, `ghp_` and the others Mehen knows) followed by a random-looking tail. Mehen's own placeholders are not keys and pass.
+**Printing or expanding the environment or a key variable:** `env`, `printenv`, `set`, `export` (including `export -p`), `declare` (including `declare -px`), `typeset`, `local` or `readonly` with no names; expanding key variables (including `DATABASE_URL`, `REDIS_URL`, `POSTGRES_URL`, `DSN`, `JWT`, `WEBHOOK`, `DB_PASS`, and `*_KEY`/`*_TOKEN`/`*_SECRET`) across commands (`echo`, `printf`, `curl`, `wget`, `base64`, etc.); inline interpreter secret reads or env dumps (`python3 -c`, `node -e`, `bun -e`, `deno eval`, `ruby -e`, `perl -e`, `php -r`, `jq -n env`, `awk ENVIRON`, `sed r/e`); and `ps e`.
+
+**Putting a key into a command or a file:** a command, or a write or edit, that carries a PEM private key, a URL with a password in it, or a token that starts like a provider key (`sk-`, `ghp_`, `whsec_` and the others Mehen knows) followed by a random-looking tail. Mehen's own placeholders are not keys and pass.
 
 A blocked agent reads a reason that says what to use instead: `mehen ls` to list keys, `mehen fetch` or `vault_fetch` to make the call, `mehen run` to give a program its variables, `mehen request` to ask you for a key it does not have, and for a key file such as `.env`, `mehen adopt file <path>` for you to move its keys into the vault. You see a short card saying what was blocked. For the full rules of how the guard parses shell commands, see [Shell grammar details](#shell-grammar-details) below.
 
@@ -81,13 +89,13 @@ A blocked agent reads a reason that says what to use instead: `mehen ls` to list
 
 The rules are the same everywhere; what reaches them depends on the hooks each agent offers.
 
-| | Claude Code | pi | Cursor | Codex |
-| --- | --- | --- | --- | --- |
-| Shell commands | Bash | bash | every command (`beforeShellExecution`) | Bash and `exec_command` |
-| The agent's file reads | Read, and Grep and Glob with a path | read, grep, find, ls | every agent read (`beforeReadFile`) | through the shell; Codex's only other file reader is `view_image`, for images |
-| Keys written to files | Write, Edit, MultiEdit, NotebookEdit | write, edit | Write (`preToolUse`) | `apply_patch`, the lines it adds |
-| When the check cannot answer | goes through, except input `mehen` cannot read (exit 2) | blocked | blocked (`failClosed`) | blocked when `mehen` answers with an error (exit 2); goes through when `mehen` cannot start at all or times out |
-| Warn | a card | a notice | allowed; Cursor documents `user_message` for denials, so the card may not show | a `systemMessage` warning |
+| | Claude Code | pi | Cursor | Codex | OpenCode | Gemini CLI | Windsurf |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Shell commands | Bash | bash | every command (`beforeShellExecution`) | Bash and `exec_command` | bash / shell (`tool.execute.before`) | `run_shell_command` (`BeforeTool`) | `pre_run_command` |
+| The agent's file reads | Read, Grep and Glob (even with omitted path) | read, grep, find, ls | every agent read (`beforeReadFile`) | through the shell (`view_image` is for images only) | read, list, ls, grep, glob | `read_file`, `grep_search`, `glob` | `pre_read_code` |
+| Keys written to files | Write, Edit, MultiEdit, NotebookEdit | write, edit | `Write`, `StrReplace`, `Edit`, `MultiEdit`, `EditNotebook` | `apply_patch` (added lines and target path) | write, edit, patch, multiedit | `write_file`, `replace` | `pre_write_code` |
+| When the check cannot answer | blocked (fail-closed exit 2) | blocked | blocked (`failClosed`) | blocked on error (exit 2) | blocked (throws error) | blocked (fail-closed exit 2) | blocked (exit 2) |
+| Live feedback / warn | card + `statusLine` widget | notice + live `setStatus`/`setWidget` + `/mehen` | allowed (`user_message` on denials) | `systemMessage` warning | TUI toast notification | `systemMessage` warning | stderr notice / exit 2 block |
 
 What is not checked:
 
@@ -101,21 +109,21 @@ Cursor also loads Claude Code's hooks from `~/.claude/settings.json` while its "
 
 ## What protects agents without guard hooks
 
-`mehen guard install` writes pre-tool hooks for Claude Code, pi, Cursor and Codex today. If you use Gemini CLI, OpenCode, Antigravity, Windsurf, Cline, Zed, VS Code or Claude Desktop, the real security boundary still holds:
+`mehen guard install` writes pre-tool hooks for Claude Code, `pi`, Cursor, Codex, OpenCode, Gemini CLI and Windsurf today. If you use Antigravity, Cline, Zed, VS Code or Claude Desktop, the real security boundary still holds:
 
-| Protection | Claude Code / pi / Cursor / Codex | Gemini CLI / OpenCode / Antigravity / Windsurf / Cline / Zed / VS Code |
+| Protection | Claude Code / pi / Cursor / Codex / OpenCode / Gemini CLI / Windsurf | Antigravity / Cline / Zed / VS Code / Claude Desktop |
 | --- | --- | --- |
 | Vault destination bindings, policy holds, passkey approvals, response scrubbing | Yes | Yes |
-| Placeholders through `mehen run` (no real keys in `.env`) | Yes | Yes |
+| Placeholders through `mehen run` (with ambient secret scrubbing, no real keys in `.env`) | Yes | Yes |
 | Retiring local `.env` files with [`mehen adopt`](adopt.md) so no plaintext keys sit on disk | Yes | Yes |
-| Pre-tool blocking of `.env` / key-file reads and pasted tokens | Yes (`mehen guard install`) | Not built into the harness yet (integrate `mehen hook check` where supported) |
+| Pre-tool blocking of `.env` / key-file reads and pasted tokens | Yes (`mehen guard install`) | Integrate `mehen hook check` where supported |
 | OS sandbox blocking the agent's shell from the local vault folder | Claude Code (`/sandbox` + `mehen guard install`) | Harness-specific (for strongest isolation, [run the vault on another machine](../start/another-machine.md)) |
 
 Moving existing secrets out of `.env` files with [`mehen adopt`](adopt.md) and retiring the old files removes the main thing an agent without guard hooks could accidentally read.
 
 ## Another harness
 
-`mehen hook check` takes one JSON object on stdin, `{ "tool": "read" | "write" | "shell", "path", "content", "command", "cwd" }`, and prints `{ decision, reason, card, findings }`, where `decision` is `deny`, `warn` or `allow`. A harness with a pre-tool hook of its own can call it and block on `deny`. `mehen hook claude-code`, `mehen hook cursor` and `mehen hook codex` are the same check in each of those agents' hook shapes.
+`mehen hook check` takes one JSON object on stdin, `{ "tool": "read" | "write" | "shell", "path", "content", "command", "cwd" }`, and prints `{ decision, reason, card, findings }`, where `decision` is `deny`, `warn` or `allow`. A harness with a pre-tool hook of its own can call it and block on `deny`. `mehen hook claude-code`, `mehen hook cursor`, `mehen hook codex`, `mehen hook gemini` and `mehen hook windsurf` are the same check in each of those agents' hook shapes.
 
 ## Shell grammar details
 

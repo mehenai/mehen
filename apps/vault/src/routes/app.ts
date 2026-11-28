@@ -7,6 +7,7 @@ import { WorkspaceApprovalDecisionInput } from "../vault/areas/approvals-workspa
 import { requireWorkspaceStepUp } from "../directory/workspace-stepup.ts"
 import { StepUpProofSchema } from "@mehen/protocol/step-up-proof"
 import { requireAppAccount } from "./account-app.ts"
+import { parseAuditQueryParams, parseUsageQueryParams } from "./audit-helpers.ts"
 import { workspaceCall, type WorkspaceRequest, type RequestContext, type Handler } from "./context.ts"
 import { VaultError, json, parseJson, readBody } from "../http.ts"
 import type { Route } from "../router.ts"
@@ -45,6 +46,20 @@ export const workspaceAppRoutes: Route<Handler>[] = [
     const input = { id: rc.params.id,...terms,surface: "app" as const },expected = WorkspaceStepUpActionSchema.parse(await workspaceCall(rc,workspace,"approvals.action",input))
     const evidence = await requireWorkspaceStepUp(rc,workspace,expected,stepUp)
     return json(await workspaceCall(rc,workspace,"approvals.decide",input,evidence))
+  } },
+  { method: "GET", path: "/app/v1/w/:ws/audit", handler: async rc => {
+    const workspace = await resolveAppWorkspace(rc)
+    const query = parseAuditQueryParams(rc.url.searchParams, false)
+    return json(await workspaceCall(rc, workspace, "tenant.audit", query))
+  } },
+  { method: "POST", path: "/app/v1/w/:ws/audit/verify", handler: async rc => {
+    const workspace = await resolveAppWorkspace(rc)
+    return json(await workspaceCall(rc, workspace, "tenant.audit_verify", {}))
+  } },
+  { method: "GET", path: "/app/v1/w/:ws/usage", handler: async rc => {
+    const workspace = await resolveAppWorkspace(rc)
+    const query = parseUsageQueryParams(rc.url.searchParams, false)
+    return json(await workspaceCall(rc, workspace, "tenant.usage", query))
   } },
 ]
 export async function resolveAppWorkspace(rc: RequestContext,allowUngated = false): Promise<WorkspaceRequest> {

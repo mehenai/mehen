@@ -19,7 +19,7 @@ export type ShellIdentity = { origin: string; account: string; workspace: Worksp
 // "asks" is the ask pages (/a, /i, /c, /e, /p): not in the rail, but the
 // palette links to them. "needs" is /w/<slug>/pending, the one-workspace
 // filter of Needs you.
-export type WorkspacePageKey = "home" | "needs" | "credentials" | "machines" | "rules" | "projects" | "people" | "teams" | "connect-agent" | "audit" | "settings" | "asks"
+export type WorkspacePageKey = "home" | "needs" | "credentials" | "machines" | "rules" | "projects" | "people" | "teams" | "connect-agent" | "audit" | "usage" | "settings" | "asks"
 
 // The account pages, outside any workspace. "needs-you" is the account
 // inbox, which every shell links to as Needs you. "operator" and

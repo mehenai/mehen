@@ -33,9 +33,16 @@ From 0.5.0 you can install it with Homebrew instead, `brew install mehenai/tap/m
 Use the name people will open, with no path. With `--origin`, the vault takes that name as its address and as the passkeys' site, answers only requests addressed to that name, and still listens on `127.0.0.1:7787` unless you say otherwise, so only the proxy on the same machine reaches it. `--port` changes the port, `--data` the data folder, which must be open to the vault's user alone (by default `~/.local/share/mehen/vault` on Linux and `~/Library/Application Support/Mehen/vault` on macOS), and `--bind` the address it listens on, for a proxy on another machine.
 
 - `--trusted-proxy <cidr|loopback>` tells the vault which reverse-proxy addresses may supply the client's IP for rate limiting (pass `loopback` when Tailscale serve or Caddy runs on the same host, or the proxy's CIDR if it is on another host). Without it, forwarded IP headers are ignored.
-- `--custody=strict` refuses to start if hardware or keyring root-key custody (macOS Secure Enclave or Linux login keyring) is unavailable, instead of falling back to a mode `0600` `keys.json` file.
+- `--custody auto|strict|keychain` controls how the local vault protects its root and seal keys:
+  - `auto` (default): uses macOS Secure Enclave when available, then macOS login Keychain on non-Enclave Macs (such as Intel Macs, VMs or CI), then the Linux desktop Secret Service login keyring, or `--kek-file` when provided, falling back to a mode `0600` `keys.json` file on headless Linux.
+  - `strict`: refuses to fall back to plaintext `keys.json` when none of Secure Enclave, macOS login Keychain, Linux login keyring or `--kek-file` is available.
+  - `keychain`: selects macOS login Keychain custody explicitly on non-Enclave Macs.
+- `--kek-file <path>` (or `MEHEN_SERVE_KEK_FILE`) wraps `keys.sealed.json` with AES-256-GCM using an external `0400`/`0600` 32-byte key file (for example Docker Secrets at `/run/secrets/mehen_kek` or systemd `LoadCredential`). This keeps plaintext `keys.json` out of the data folder beside SQLite and satisfies `--custody strict` on headless servers and containers:
+  ```sh
+  mehen serve --origin https://vault.example.com --trusted-proxy loopback --custody strict --kek-file /run/secrets/mehen_kek
+  ```
 
-`mehen serve` runs until you stop it with Ctrl-C. It prints the vault's address and data folder, and, while the vault has no account, where to find the one-time sign-up code. `--json` prints one line, `{ origin, data, bootstrap, custody, dumpable }`, once it is listening; `custody` reports how the root key is held (`secure-enclave`, `keyring` or `file`), and on Linux `dumpable` is `off` when the process has stopped other programs reading its memory.
+`mehen serve` runs until you stop it with Ctrl-C. It prints the vault's address and data folder, and, while the vault has no account, where to find the one-time sign-up code. `--json` prints one line, `{ origin, data, bootstrap, custody, dumpable }`, once it is listening; `custody` reports how the root key is held (`secure-enclave`, `keyring` or `file`, as well as `keychain` on non-Enclave macOS or `kek-file` when wrapped with `--kek-file`), and on Linux `dumpable` is `off` when the process has stopped other programs reading its memory.
 
 ## 2. Put TLS in front of it
 
@@ -88,13 +95,21 @@ The second command starts your user's services when the machine boots, before an
 
 ### Or run it in Docker
 
-Each release from 0.5.0 on publishes an image, `ghcr.io/mehenai/mehen`, for linux/amd64 and linux/arm64, tagged with its version and `latest`, with build provenance and an SBOM attached. It runs `mehen serve` as an unprivileged `mehen` user against a `0700` data volume, and does not update itself: pull a newer tag to update. The repository's `compose.yaml` runs it with a read-only root filesystem, no capabilities and the port bound to `127.0.0.1`.
+Each release from 0.5.0 on publishes an image, `ghcr.io/mehenai/mehen`, for linux/amd64 and linux/arm64, tagged with its version and `latest`, with build provenance and an SBOM attached. It runs `mehen serve` as an unprivileged `mehen` user (uid `10001`) against a `0700` data volume, and does not update itself: pull a newer tag to update.
+
+The repository's hardened `compose.yaml` includes:
+
+- **Dedicated bridge subnet and `MEHEN_SERVE_TRUSTED_PROXIES`:** creates an isolated `mehen-net` bridge (`172.28.0.0/24`) and sets `MEHEN_SERVE_TRUSTED_PROXIES` to `172.28.0.0/24` by default so Caddy's `X-Forwarded-For` preserves each client's real IP for per-IP rate limiting (override with `MEHEN_SERVE_TRUSTED_PROXIES=loopback,172.28.0.0/24` when placing an external reverse proxy on the host in front of Docker).
+- **Hardened `mehen` and `caddy` containers:** both run with `read_only: true`, `cap_drop: [ALL]` (Caddy adds only `NET_BIND_SERVICE`), `no-new-privileges:true`, bounded `tmpfs` `/tmp`, `pids_limit` and `mem_limit`; `mehen` binds its host port to `127.0.0.1` only and sets `init: true` and `stop_grace_period: 30s`.
+- **Optional Docker Secrets key wrapping (`--kek-file` + `--custody strict`):** instead of storing plaintext `keys.json` beside SQLite in `/data/vault`, generate a `0400` 32-byte key owned by uid `10001` (`openssl rand 32 > ./mehen_kek && chmod 0400 ./mehen_kek && chown 10001:10001 ./mehen_kek`), uncomment the `secrets:` block in `compose.yaml`, and set `MEHEN_SERVE_KEK_FILE=/run/secrets/mehen_kek` with `MEHEN_CUSTODY=strict`.
 
 With an existing reverse proxy on the host (Tailscale serve or your own Caddy):
 
 ```sh
 git clone https://github.com/mehenai/mehen && cd mehen
-MEHEN_SERVE_ORIGIN=https://vault.example.com docker compose up -d
+MEHEN_SERVE_ORIGIN=https://vault.example.com \
+MEHEN_SERVE_TRUSTED_PROXIES=loopback,172.28.0.0/24 \
+docker compose up -d
 ```
 
 Or with bundled automatic HTTPS from Caddy (ports 80 and 443 open to the host):
@@ -116,6 +131,10 @@ Then read the one-time sign-up code from the container's volume and continue at 
 ```sh
 docker compose exec mehen cat /data/vault/bootstrap
 ```
+
+### Key rotation and local backups
+
+On a self-hosted vault, rotate the versioned root key with `mehen local rotate-keys --data-dir <dir>` and take consistent encrypted SQLite backups with `mehen local backup create`, `verify` and `restore`, alongside portable workspace `.age` exports (`mehen backup export`). See [Local vault backups and key rotation](../guides/backup.md#local-vault-backups-and-key-rotation).
 
 ## 4. Make your account
 

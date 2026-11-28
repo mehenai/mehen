@@ -77,16 +77,16 @@ export function assertWorkloadLive(ctx: VaultContext, device: { revoked_at: numb
 
 // The ops a device whose scope says workloads "required" may still call with
 // its own key; and the ops a workload may never call.
-const REQUIRED_DEVICE_OPS = new Set(["devices.me", "items.list", "items.describe", "pending.list", "tenant.freeze", "devices.revokeSelf", "devices.self_revoke", "workloads.create", "workloads.list", "workloads.get", "workloads.renew", "workloads.revoke"])
+const REQUIRED_DEVICE_OPS = new Set(["devices.me", "items.list", "items.describe", "pending.list", "tenant.freeze", "tenant.device_audit", "tenant.device_audit_verify", "tenant.device_usage", "mandates.mine_revoke", "devices.revokeSelf", "devices.self_revoke", "workloads.create", "workloads.list", "workloads.get", "workloads.renew", "workloads.revoke"])
 // Freezing stops every member and machine in the workspace, so it stays with
 // the device's own key: one task never affects everyone else.
 const FREEZE_OPS = new Set(["tenant.freeze", "access.freeze"])
-const DEVICE_KEY_OPS = new Set(["workloads.create", "workloads.list", "workloads.get", "workloads.renew", "workloads.revoke", "devices.revokeSelf", "devices.self_revoke", ...FREEZE_OPS])
+const DEVICE_KEY_OPS = new Set(["workloads.create", "workloads.list", "workloads.get", "workloads.renew", "workloads.revoke", "devices.revokeSelf", "devices.self_revoke", "mandates.mine_revoke", ...FREEZE_OPS])
 // Called by the dispatcher after the proof verified, before any handler.
 export function assertDeviceKeyRule(ctx: VaultContext, op: string, auth: DeviceAuth): void {
   const claims = parseProof(auth.proof).claims
   if (claims.wkl !== undefined) {
-    if (DEVICE_KEY_OPS.has(op)) throw new VaultError("forbidden", op.startsWith("workloads.") ? "A workload cannot manage workloads. Its device's own key creates, renews and revokes them." : FREEZE_OPS.has(op) ? "A workload cannot freeze the workspace. Its device's own key can." : "A workload cannot revoke its device. Its device can revoke this workload.")
+    if (DEVICE_KEY_OPS.has(op)) throw new VaultError("forbidden", op.startsWith("workloads.") ? "A workload cannot manage workloads. Its device's own key creates, renews and revokes them." : FREEZE_OPS.has(op) ? "A workload cannot freeze the workspace. Its device's own key can." : op === "mandates.mine_revoke" ? "A workload cannot revoke its device's mandate. Its device's own key can." : "A workload cannot revoke its device. Its device can revoke this workload.")
     return
   }
   const device = one(ctx.sql.exec<{ scope: string }>("SELECT scope FROM devices WHERE id=?", claims.dev))

@@ -268,7 +268,10 @@ export class TenantVault extends DurableObject<Env> {
       },
       audit(event) {
         const shaped = managedAuditShape(sql, self.tenant(), event)
-        appendAudit(sql, Date.now(), shaped.event, shaped.genesis)
+        const seq = appendAudit(sql, Date.now(), shaped.event, shaped.genesis)
+        if (seq === 1) {
+          sql.exec("INSERT OR IGNORE INTO tenant_state (key, value) VALUES ('usage_daily_backfilled', '1')")
+        }
       },
       schedule(area, key, at) {
         sql.exec(

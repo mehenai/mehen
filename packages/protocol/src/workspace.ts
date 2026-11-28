@@ -58,8 +58,10 @@ export const DeviceModeSchema = z.enum(["relay", "sign", "mint", "placeholder", 
 // serviceRuns: true lets the device start service runs (mehen run --service),
 // which renew with no maximum life; absent means false. Only a human widens
 // a scope to it.
+// auditRead: true lets an owner/admin machine read workspace-wide audit and
+// usage through /v1/audit and /v1/usage; absent means false, never for workloads.
 export const DeviceWorkloadsSchema = z.enum(["allowed", "required"])
-export const WorkspaceDeviceScopeSchema = z.strictObject({ tags: z.array(DeviceTagSchema).max(32), projects: z.array(z.string().min(1).max(64)).max(32), maxEnvironment: z.enum(["unprotected", "protected"]), modes: z.array(DeviceModeSchema).min(1).max(6), privateCredentials: z.boolean(), workloads: DeviceWorkloadsSchema.optional(), serviceRuns: z.boolean().optional() })
+export const WorkspaceDeviceScopeSchema = z.strictObject({ tags: z.array(DeviceTagSchema).max(32), projects: z.array(z.string().min(1).max(64)).max(32), maxEnvironment: z.enum(["unprotected", "protected"]), modes: z.array(DeviceModeSchema).min(1).max(6), privateCredentials: z.boolean(), workloads: DeviceWorkloadsSchema.optional(), serviceRuns: z.boolean().optional(), auditRead: z.boolean().optional() })
 export type WorkspaceDeviceScope = z.infer<typeof WorkspaceDeviceScopeSchema>
 export const IdentityRuleSchema = z.strictObject({ provider: z.literal("google"), domains: z.array(z.string().max(253).regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z]{2,}$/)).min(1).max(5), roles: z.array(WorkspaceRoleSchema).min(1).max(4) }).nullable()
 export type IdentityRule = z.infer<typeof IdentityRuleSchema>

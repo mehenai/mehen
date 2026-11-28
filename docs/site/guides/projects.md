@@ -65,7 +65,12 @@ What happens:
 - A variable the human overrode for themselves resolves to that for their machines: `mehen env ls` says `override (your <slug>)` or `override (your plain value)`, and `mehen run` names each overridden variable in its banner. Values never appear.
 - The child gets placeholders (strings like `sk-proj-jvph...` that look like keys but are worthless outside this run), plain values, or, only where the item, the machine and the environment all allow it, real values with the child's output redacted. You do not choose which: the vault does.
 - A variable with no value stops the run before the command starts, naming the variable and the fix (exit 4). `mehen env check` prints the same, with one `run: mehen env set ... --item <slug>` line per variable.
-- Variables the manifest declares are never inherited from your shell (a warning says so), and `MEHEN_*` variables are removed from the child.
+- Variables the manifest declares are never inherited from your shell (a warning says so), and `MEHEN_*` variables plus proxy-hijack controls (`ALL_PROXY`) are removed from the child.
+- **Ambient secret scrubbing is on by default:** `mehen run` automatically strips ambient credential-named variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `DATABASE_URL`, `AWS_*`, `STRIPE_*`, `OPENAI_*`, `ANTHROPIC_*`, `GITHUB_TOKEN`, etc.) and secret-like values from the parent shell so unrelated secrets never leak into the child process. It prints only the scrubbed variable names to stderr (never values). If a child genuinely needs one specific ambient variable, pass `--pass-env <VAR>` (repeatable); to opt out completely for a legacy workflow, pass `--inherit-secrets`:
+  ```sh
+  mehen run --pass-env CUSTOM_BUILD_TOKEN -- bun test
+  mehen run --inherit-secrets -- ./legacy-script.sh
+  ```
 - When a request the program sends is held for approval, the program gets the vault's `approval_required` answer as it always has, and `mehen run` also prints the ask block on its own stderr (the link, the code to check, when it expires), once per approval. Once a person approves, have the program send the same request again: the vault lets that exact request through once. `mehen run` saves nothing to resend.
 - When the command exits, the run ends and its placeholders die; `mehen run` exits with the command's own exit code. A run lives at most 12 hours (2 hours for an approved protected run), unless it is a [service run](../concepts/projects.md#service-runs). Before that end the child gets SIGTERM, `--stop-grace` seconds early (10 by default), and `mehen run` exits 7; a refused renewal stops the child at once with the refusal's exit code. For a long-lived process, see [Keep a service running with mehen run](services.md).
 

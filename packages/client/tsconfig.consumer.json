@@ -34,6 +34,7 @@
     "../protocol/src/step-up-proof.ts",
     "../protocol/src/templates.ts",
     "../protocol/src/templates/*.ts",
+    "../protocol/src/usage.ts",
     "../protocol/src/workload.ts",
     "../protocol/src/workspace.ts"
   ],

@@ -16,8 +16,9 @@ import { POLICY_AREA_REFUSALS, POLICY_RULE_REFUSALS, type PolicyAreaRefusal, typ
 import { PROOF_HEADER, type ProofSigner, createProof, fetchSignedOnce, parseProof } from "@mehen/protocol/proof"
 import type { WorkspaceEnrolStatus } from "@mehen/protocol/workspace"
 import { z } from "zod"
+import { createClient, MehenRefusal, MehenTransport, type MehenClient } from "../../../packages/client/src/index.ts"
 import { readMandateCover } from "./mandate-cover.ts"
-import { type CallContext, RelayOutcomeUnknownError, RelayUnmarkedAnswerError, type VaultApi, VaultApiError, VaultNetworkError, type VaultRequestOptions, retrySafeMethod } from "./vault-api.ts"
+import { type CallContext, type ConditionalResult, RelayOutcomeUnknownError, RelayUnmarkedAnswerError, type VaultApi, VaultApiError, VaultNetworkError, type VaultRequestOptions, retrySafeMethod } from "./vault-api.ts"
 import { BUILD_KIND, VERSION } from "./version.ts"
 
 // What every /v1 request says it is: the vault's version seam
@@ -207,13 +208,58 @@ export async function readApiError(response: Response, context: CallContext | nu
   return new VaultApiError(response.status, error, context)
 }
 
+// Translates @mehen/client refusals and transport errors back into the CLI's
+// VaultApiError / VaultNetworkError hierarchy so every command maps exit codes uniformly.
+export function rethrowSdkError(error: unknown, context: CallContext | null = null): never {
+  if (error instanceof MehenRefusal) {
+    const body: ApiErrorWithExpiry = { error: error.code, message: error.message }
+    if (error.next) body.next = error.next
+    if (error.approval !== undefined) body.approval = error.approval
+    if (error.bindingCode !== undefined) body.bindingCode = error.bindingCode
+    if (error.retryAfter !== undefined) body.retryAfter = error.retryAfter
+    if (error.expiresAt !== undefined) body.expiresAt = error.expiresAt
+    if (error.deciders !== undefined) body.deciders = error.deciders
+    if (error.choices !== undefined) body.choices = error.choices
+    if (error.enrolment !== undefined) body.enrolment = error.enrolment
+    throw new VaultApiError(error.status, body, context)
+  }
+  if (error instanceof MehenTransport) {
+    if (error.reason === "unexpected" && error.status !== undefined) {
+      const code: ErrorCode = error.status === 404 ? "not_found" : error.status === 409 ? "conflict" : "internal"
+      throw new VaultApiError(error.status, { error: code, message: error.message }, context)
+    }
+    throw new VaultNetworkError(error.message)
+  }
+  throw error
+}
+
 export class HttpVaultApi implements VaultApi {
   private readonly options: HttpVaultApiOptions
   private readonly fetcher: Fetcher
+  readonly context: CallContext | null
 
   constructor(options: HttpVaultApiOptions) {
     this.options = options
     this.fetcher = options.fetch ?? fetchSignedOnce
+    this.context = options.context ?? null
+  }
+
+  sdkClient(options?: { signal?: AbortSignal }): MehenClient {
+    const callerSignal = options?.signal
+    return createClient({
+      vaultUrl: this.options.vaultUrl,
+      tenant: this.options.tenant,
+      signer: this.options.signer,
+      ...(this.options.session ? { session: this.options.session } : {}),
+      fetch: async (request) => {
+        if (callerSignal?.aborted) throw callerSignal.reason
+        const signal = callerSignal ? AbortSignal.any([request.signal, callerSignal]) : request.signal
+        const finalRequest = callerSignal ? new Request(request, { signal }) : request
+        const response = await this.fetcher(finalRequest)
+        noteAdvice(this.options.vaultUrl, response)
+        return response
+      },
+    })
   }
 
   // write: the relayed request is not retry safe, so a connection that
@@ -229,6 +275,7 @@ export class HttpVaultApi implements VaultApi {
     if (options?.onProof) options.onProof(parseProof(proof).claims.jti)
     const headers = new Headers({ [PROOF_HEADER]: proof, accept: "application/json", "user-agent": USER_AGENT })
     if (body !== null) headers.set("content-type", "application/json")
+    if (options?.ifNoneMatch) headers.set("if-none-match", options.ifNoneMatch)
     const request = new Request(url, { method, headers, body, redirect: "manual", ...(signal ? { signal } : {}) })
     try {
       const response = await this.fetcher(request)
@@ -252,6 +299,23 @@ export class HttpVaultApi implements VaultApi {
     if (payload.length === 0) return {} as T
     try {
       return JSON.parse(payload) as T
+    } catch {
+      throw new VaultApiError(response.status, { error: "internal", message: `The vault answered ${path} with something that is not JSON.` })
+    }
+  }
+
+  async requestConditional<T>(path: string, options?: VaultRequestOptions): Promise<ConditionalResult<T>> {
+    const response = await this.send("GET", path, null, options)
+    const etag = response.headers.get("etag")
+    if (response.status === 304 && !response.headers.has(ERROR_HEADER)) {
+      await response.body?.cancel().catch(() => {})
+      return { notModified: true, etag: etag ?? options?.ifNoneMatch ?? null }
+    }
+    if (!response.ok || response.headers.has(ERROR_HEADER)) throw await readApiError(response, this.options.context ?? null)
+    const payload = await response.text()
+    if (payload.length === 0) return { notModified: false, etag, data: {} as T }
+    try {
+      return { notModified: false, etag, data: JSON.parse(payload) as T }
     } catch {
       throw new VaultApiError(response.status, { error: "internal", message: `The vault answered ${path} with something that is not JSON.` })
     }

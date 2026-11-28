@@ -10,6 +10,8 @@ import type { ApiError } from "@mehen/protocol/api"
 import { ORIGIN_LIST_MAX } from "@mehen/protocol/fill"
 import type { CredentialHome, EnvironmentState, ShareSubject } from "@mehen/protocol/workspace"
 import { VaultFailure, workspaceApi } from "../api.ts"
+import { type AuditFilterValues, type AuditRowInput, type AuditVerifyResponse, buildAuditSearchParams, formatVerifySummary, verifyAuditRowsInBrowser } from "../audit-verify.ts"
+import { WORKSPACE_HEADER } from "../shell-logic.ts"
 import { type Boot, all, clearNotice, el, find, must, showInfo, showProblems, withBusy } from "../dom.ts"
 import { parseFences } from "../logic.ts"
 import type { ShellState } from "../shell-logic.ts"
@@ -568,10 +570,9 @@ function downloadFile(filename: string, content: string, type: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
-export function initWorkspaceAudit(boot: Boot): void {
+export function initWorkspaceAudit(boot: Boot, shell: ShellState | null = null): void {
   const list = find('[data-region="list"]')
-  if (!list) return
-  const rows = all<HTMLElement>("[data-row]", list)
+  const rows = list ? all<HTMLElement>("[data-row]", list) : []
   const search = find<HTMLInputElement>('[data-input="search"]')
   const outcome = find<HTMLSelectElement>('[data-filter="outcome"]')
   const actor = find<HTMLSelectElement>('[data-filter="actor"]')
@@ -580,6 +581,8 @@ export function initWorkspaceAudit(boot: Boot): void {
   const clear = find<HTMLButtonElement>('[data-action="audit-clear"]')
   const count = find('[data-region="audit-count"]')
   const none = find('[data-region="no-match"]')
+  const prevLink = find<HTMLAnchorElement>('[data-region="audit-prev"]')
+  const nextLink = find<HTMLAnchorElement>('[data-region="audit-next"]')
   const ws = typeof boot.workspace === "string" && boot.workspace !== "" ? boot.workspace : "workspace"
 
   const params = new URLSearchParams(location.search)
@@ -590,28 +593,53 @@ export function initWorkspaceAudit(boot: Boot): void {
   }
   selectOrAppend(actor, params.get("actor"))
   selectOrAppend(action, params.get("action"))
-  selectOrAppend(target, params.get("target"))
+  selectOrAppend(target, params.get("item") ?? params.get("target"))
+
+  const currentFilters = (): AuditFilterValues => ({
+    item: target?.value || null,
+    actor: actor?.value || null,
+    action: action?.value || null,
+    outcome: outcome?.value || null,
+    q: (search?.value ?? "").trim().slice(0, 120) || null,
+  })
 
   const visibleRows = () => rows.filter((r) => !r.hidden)
 
+  const syncLinks = (filters: AuditFilterValues) => {
+    if (prevLink) {
+      const prevCursor = prevLink.dataset.cursor || null
+      const qs = buildAuditSearchParams(filters, prevCursor ? { cursor: prevCursor } : {}).toString()
+      prevLink.href = qs ? `${location.pathname}?${qs}` : location.pathname
+    }
+    if (nextLink) {
+      const nextCursor = nextLink.dataset.cursor || null
+      const prev = nextLink.dataset.prev || null
+      const qs = buildAuditSearchParams(filters, { cursor: nextCursor, prev }).toString()
+      nextLink.href = qs ? `${location.pathname}?${qs}` : location.pathname
+    }
+    for (const btn of all<HTMLButtonElement>('[data-export-format]')) {
+      const fmt = btn.dataset.exportFormat ?? "json"
+      const qs = buildAuditSearchParams(filters, { format: fmt }).toString()
+      btn.dataset.exportHref = `/api/w/${encodeURIComponent(ws)}/audit/export?${qs}`
+    }
+  }
+
   const syncUrl = () => {
-    const next = new URLSearchParams(location.search)
-    const set = (key: string, val: string) => (val === "" ? next.delete(key) : next.set(key, val))
-    set("q", (search?.value ?? "").trim())
-    set("outcome", outcome?.value ?? "")
-    set("actor", actor?.value ?? "")
-    set("action", action?.value ?? "")
-    set("target", target?.value ?? "")
+    const filters = currentFilters()
+    const current = new URLSearchParams(location.search)
+    const next = buildAuditSearchParams(filters, { cursor: current.get("cursor"), prev: current.get("prev") })
     const qs = next.toString()
     history.replaceState(null, "", qs ? `${location.pathname}?${qs}` : location.pathname)
+    syncLinks(filters)
   }
 
   const apply = (writeUrl = true) => {
-    const q = (search?.value ?? "").trim().toLowerCase()
-    const outVal = outcome?.value ?? ""
-    const actVal = actor?.value ?? ""
-    const actName = action?.value ?? ""
-    const tgtVal = target?.value ?? ""
+    const filters = currentFilters()
+    const q = (filters.q ?? "").toLowerCase()
+    const outVal = filters.outcome ?? ""
+    const actVal = filters.actor ?? ""
+    const actName = filters.action ?? ""
+    const tgtVal = filters.item ?? ""
     const active = q !== "" || outVal !== "" || actVal !== "" || actName !== "" || tgtVal !== ""
     let shown = 0
     for (const row of rows) {
@@ -631,6 +659,7 @@ export function initWorkspaceAudit(boot: Boot): void {
       count.textContent = active ? `Showing ${shown} of ${rows.length} events on this page.` : ""
     }
     if (writeUrl) syncUrl()
+    else syncLinks(filters)
   }
 
   search?.addEventListener("input", () => apply())
@@ -645,25 +674,101 @@ export function initWorkspaceAudit(boot: Boot): void {
   const rowRecords = () =>
     visibleRows().map((r) => ({
       seq: Number(r.dataset.event ?? 0),
-      at: r.dataset.at ?? "",
+      at: Number(r.dataset.at ?? 0),
       actor: r.dataset.actor ?? "",
       actorLabel: r.dataset.actorLabel ?? "",
       action: r.dataset.actionName ?? "",
       outcome: r.dataset.outcome ?? "",
       target: r.dataset.target || null,
+      rawTarget: r.dataset.targetNull === "1" ? null : (r.dataset.rawTarget ?? (r.dataset.target || null)),
       detail: r.dataset.detail ?? "",
       prev: r.dataset.prev ?? "",
       hash: r.dataset.hash ?? "",
     }))
 
-  find<HTMLButtonElement>('[data-action="audit-export-json"]')?.addEventListener("click", () => {
-    downloadFile(`mehen-activity-${ws}.json`, `${JSON.stringify(rowRecords(), null, 2)}\n`, "application/json;charset=utf-8")
+  const allRowInputs = (): AuditRowInput[] =>
+    rows.map((r) => ({
+      seq: Number(r.dataset.event ?? 0),
+      at: Number(r.dataset.at ?? 0),
+      actor: r.dataset.actor ?? "",
+      action: r.dataset.actionName ?? "",
+      target: r.dataset.targetNull === "1" ? null : (r.dataset.rawTarget ?? (r.dataset.target || null)),
+      detail: r.dataset.detail ?? "",
+      prev: r.dataset.prev ?? "",
+      hash: r.dataset.hash ?? "",
+    }))
+
+  const renderVerify = (result: AuditVerifyResponse, note?: string) => {
+    const status = find('[data-region="audit-verify-status"]')
+    if (!status) return
+    const summary = formatVerifySummary(result)
+    const badge = el("span", `pill ${summary.tone} dot`, summary.badge)
+    const detail = el("span", "small muted", note ? `${summary.detail} · ${note}` : summary.detail)
+    status.replaceChildren(badge, detail)
+  }
+
+  const verifyFullBtn = find<HTMLButtonElement>('[data-action="audit-verify-full"]')
+  verifyFullBtn?.addEventListener("click", () => {
+    void withBusy(verifyFullBtn, "Verifying...", async () => {
+      if (shell !== null) {
+        const res = await workspaceApi<AuditVerifyResponse>(shell, "/audit/verify", {})
+        renderVerify(res)
+        return
+      }
+      const local = await verifyAuditRowsInBrowser(allRowInputs(), true)
+      renderVerify(local, "verified in browser")
+    })
   })
-  find<HTMLButtonElement>('[data-action="audit-export-csv"]')?.addEventListener("click", () => {
+
+  const verifyBrowserBtn = find<HTMLButtonElement>('[data-action="audit-verify-browser"]')
+  verifyBrowserBtn?.addEventListener("click", () => {
+    void withBusy(verifyBrowserBtn, "Checking...", async () => {
+      const local = await verifyAuditRowsInBrowser(allRowInputs(), true)
+      renderVerify(local, "WebCrypto SHA-256")
+    })
+  })
+
+  const localExport = (format: "ndjson" | "json" | "csv") => {
+    const recs = rowRecords().map(({ rawTarget: _raw, ...rec }) => rec)
+    if (format === "ndjson") {
+      downloadFile(`mehen-activity-${ws}.ndjson`, `${recs.map((rec) => JSON.stringify(rec)).join("\n")}\n`, "application/x-ndjson;charset=utf-8")
+      return
+    }
+    if (format === "json") {
+      downloadFile(`mehen-activity-${ws}.json`, `${JSON.stringify(recs, null, 2)}\n`, "application/json;charset=utf-8")
+      return
+    }
     const header = ["seq", "at", "actor", "actorLabel", "action", "outcome", "target", "detail", "prev", "hash"]
-    const lines = [header.join(","), ...rowRecords().map((rec) => header.map((k) => csvEscape(String(rec[k as keyof typeof rec] ?? ""))).join(","))]
+    const lines = [header.join(","), ...recs.map((rec) => header.map((k) => csvEscape(String(rec[k as keyof typeof rec] ?? ""))).join(","))]
     downloadFile(`mehen-activity-${ws}.csv`, `${lines.join("\n")}\n`, "text/csv;charset=utf-8")
-  })
+  }
+
+  const wireExport = (format: "ndjson" | "json" | "csv") => {
+    const btn = find<HTMLButtonElement>(`[data-action="audit-export-${format}"]`)
+    if (!btn) return
+    btn.addEventListener("click", () => {
+      void withBusy(btn, "Exporting...", async () => {
+        const href = btn.dataset.exportHref
+        if (href && shell !== null) {
+          const response = await fetch(href, {
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { [WORKSPACE_HEADER]: shell.identity.workspace.id },
+          })
+          if (!response.ok) throw new VaultFailure(response.status, { error: "internal", message: `Could not export activity (${response.status}).` })
+          const text = await response.text()
+          const mime = response.headers.get("content-type") ?? (format === "csv" ? "text/csv;charset=utf-8" : format === "ndjson" ? "application/x-ndjson;charset=utf-8" : "application/json;charset=utf-8")
+          downloadFile(`mehen-activity-${ws}.${format}`, text, mime)
+          return
+        }
+        localExport(format)
+      })
+    })
+  }
+
+  wireExport("ndjson")
+  wireExport("json")
+  wireExport("csv")
 
   apply(false)
 }

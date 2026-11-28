@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { LOCAL_AUTH_HEADER, readLocalControlToken } from "../src/control-auth.ts"
 import { resolveConfig } from "../src/config.ts"
-import { ENCLAVE_KEY_FILE, KEYRING_MARKER, KEYS_FILE, SEALED_FILE, type CustodyHost, loadSecrets, storedData } from "../src/custody.ts"
+import { ENCLAVE_KEY_FILE, KEYCHAIN_MARKER, KEYRING_MARKER, KEYS_FILE, SEALED_FILE, type CustodyHost, loadSecrets, saveSecrets, storedData } from "../src/custody.ts"
 import { DISK, type Disk } from "../src/durable.ts"
 import { startLocalVault, type LocalVault } from "../src/host.ts"
 import { fakeEnclaveHelper, fakeSecretTool, keyringItems, keyringSecrets } from "./fakes.ts"
@@ -385,6 +385,57 @@ describe("a vault that is not new never gets new keys", () => {
       expect(existsSync(join(dataDir, SEALED_FILE))).toBe(false)
       expect(existsSync(join(dataDir, KEYRING_MARKER))).toBe(false)
     }
+  })
+
+  test("keys.keychain on macOS stores keys via mehen-se Keychain when Secure Enclave is unavailable", async () => {
+    const root = scratch()
+    const kcDir = join(root, "keychain-store")
+    const log = join(root, "kc-helper.log")
+    mkdirSync(kcDir, { mode: 0o700 })
+    const host = await macHost(root, { FAKE_ENCLAVE: "off", FAKE_KEYCHAIN_DIR: kcDir, FAKE_ENCLAVE_LOG: log })
+    const dataDir = vaultDir(root, "kc-vault")
+
+    // New vault falls back from unavailable Secure Enclave to Keychain tier and satisfies strict custody.
+    const created = await loadSecrets(dataDir, { ...host, strict: true })
+    expect(created.custody).toBe("keychain")
+    expect(existsSync(join(dataDir, KEYS_FILE))).toBe(false)
+    expect(existsSync(join(dataDir, SEALED_FILE))).toBe(false)
+    expect(existsSync(join(dataDir, KEYCHAIN_MARKER))).toBe(true)
+    expect(mode(join(dataDir, KEYCHAIN_MARKER))).toBe(0o600)
+
+    // Subsequent start opens the same keys from Keychain without exposing secrets in helper logs/args.
+    const reopened = await loadSecrets(dataDir, { ...host, strict: true })
+    expect(reopened).toEqual(created)
+    const logged = readFileSync(log, "utf8")
+    expect(logged).toContain("keychain-store")
+    expect(logged).toContain("keychain-load")
+    expect(logged).not.toContain(JSON.parse(created.secrets.ROOT_KEYS)["1"])
+
+    // saveSecrets updates the Keychain item in place and preserves custody.
+    const rotated = { ...created.secrets, ROOT_KEYS: JSON.stringify({ "1": JSON.parse(created.secrets.ROOT_KEYS)["1"], "2": "cm90YXRlZC1rZXktbm90LXJlYWw" }) }
+    await saveSecrets(dataDir, host, "keychain", rotated)
+    expect((await loadSecrets(dataDir, host)).secrets).toEqual(rotated)
+
+    // Existing keys.json migrates cleanly to Keychain.
+    const migratedDir = vaultDir(root, "kc-migrate")
+    writeFileSync(join(migratedDir, KEYS_FILE), JSON.stringify(OLD), { mode: 0o600 })
+    expect(await loadSecrets(migratedDir, host)).toEqual({ secrets: OLD, custody: "keychain" })
+    expect(existsSync(join(migratedDir, KEYS_FILE))).toBe(false)
+    expect(existsSync(join(migratedDir, KEYCHAIN_MARKER))).toBe(true)
+
+    // Fail closed if the Keychain item is missing while keys.keychain marker exists.
+    rmSync(kcDir, { recursive: true, force: true })
+    mkdirSync(kcDir, { mode: 0o700 })
+    await expect(loadSecrets(dataDir, host)).rejects.toThrow(/Keychain.*never makes new keys/)
+    expect(existsSync(join(dataDir, KEYS_FILE))).toBe(false)
+
+    // Explicit preferKeychain: true and MEHEN_CUSTODY=keychain select Keychain even when Secure Enclave is available.
+    const preferHost = await macHost(root, { FAKE_KEYCHAIN_DIR: kcDir })
+    const dirPrefer = vaultDir(root, "kc-prefer")
+    expect((await loadSecrets(dirPrefer, { ...preferHost, preferKeychain: true })).custody).toBe("keychain")
+    const envHost = await macHost(root, { FAKE_KEYCHAIN_DIR: kcDir, MEHEN_CUSTODY: "keychain" })
+    const dirEnv = vaultDir(root, "kc-env")
+    expect((await loadSecrets(dirEnv, envHost)).custody).toBe("keychain")
   })
 
   test("the host refuses to start a vault with stored objects and no keys", async () => {

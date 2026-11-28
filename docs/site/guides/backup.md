@@ -36,7 +36,46 @@ To back up a local vault so it survives losing your machine, or to move your cre
    You can also trigger an export from **Settings -> Backups**. The vault encrypts the export itself, so only ciphertext lands on disk; copy the `.age` file (and sidecar) to off-machine storage or a synced backup folder.
 4. **Verify it:** check the archive integrity offline with `mehen backup check <file>.age`, and test decrypting it on the machine holding your private key with `mehen backup open <file>.age --identity -` (or `age -d -i key.txt <file>.age`).
 
-**What an export holds, and moving to a new laptop.** An export contains your workspace's credentials, the credentials of projects you manage and your own private credentials. It intentionally omits OAuth connection tokens (Gmail, GitHub, Microsoft) and another member's private credentials. To move to a new machine, set up a fresh local vault with `mehen up`, decrypt your export with your age identity to restore your keys into the new vault, and reconnect OAuth accounts with `mehen connect`. Remember that anyone holding the backup identity can open every past export for good: rotating a credential in Mehen does not recall an older export; only rotating it at the provider does.
+**What an export holds, and moving to a new laptop.** An export contains your workspace's credentials, the credentials of projects you manage and your own private credentials. It intentionally omits OAuth connection tokens (Gmail, GitHub, Microsoft) and another member's private credentials. To move to a new machine, set up a fresh local vault with `mehen up`, decrypt your export with your age identity to restore your keys into the new vault, and reconnect OAuth accounts with `mehen connect`. You can also verify an encrypted workspace export in memory without writing plaintext `.env` files by running `mehen backup restore <export.age> --identity - --verify-only`. Remember that anyone holding the backup identity can open every past export for good: rotating a credential in Mehen does not recall an older export; only rotating it at the provider does.
+
+## Local vault backups and key rotation
+
+Alongside portable workspace `.age` exports, `mehen local` provides direct maintenance commands for a local or self-hosted vault's data directory:
+
+### Consistent encrypted local backups (`mehen local backup`)
+
+Take a consistent SQLite snapshot (`VACUUM INTO`) sealed with authenticated encryption, mode `0600` atomic files, `O_NOFOLLOW` symlink checks and built-in integrity verification:
+
+```sh
+# Create an encrypted local vault backup
+mehen local backup create --out ~/Backups/mehen/local-vault.bak
+
+# Verify archive decryption and SQLite integrity without modifying live data
+mehen local backup verify ~/Backups/mehen/local-vault.bak
+
+# Restore into a data directory (dry-run verify first, or --force to replace)
+mehen local backup restore ~/Backups/mehen/local-vault.bak --verify-only
+mehen local backup restore ~/Backups/mehen/local-vault.bak --data-dir ~/.local/share/mehen/vault --force
+```
+
+Pass `--data-dir <dir>` on `create` or `restore` when your vault lives outside the default data folder.
+
+### Rotating the local vault root key (`mehen local rotate-keys`)
+
+Rotate the local vault's versioned root key and re-encrypt every stored ciphertext cleanly:
+
+```sh
+# Rotate to a fresh root key version (keeps retired versions for existing local dumps by default)
+mehen local rotate-keys
+
+# Verify every stored ciphertext decrypts cleanly under the newest root key (read-only)
+mehen local rotate-keys --verify-only --json
+
+# Rotate and prune retired key versions once old same-machine dumps are no longer needed
+mehen local rotate-keys --data-dir ~/.local/share/mehen/vault --prune-retired
+```
+
+`--prune-retired` is off by default so older same-machine dumps remain readable until you choose to prune them. Take a fresh `mehen local backup create` (and portable `mehen backup export`) after rotating keys.
 
 ## 1. Make the key on another machine
 

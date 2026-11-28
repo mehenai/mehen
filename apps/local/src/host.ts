@@ -2,9 +2,8 @@
 // are SQLite files under the data directory, and its bindings are local
 // stand-ins. The engine itself is the hosted vault's, unchanged.
 
-import { dlopen, FFIType } from "bun:ffi"
 import { createHash } from "node:crypto"
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, rmSync, writeSync } from "node:fs"
+import { rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { MIGRATIONS } from "mehen-local:migrations"
 import { ASSETS } from "mehen-local:assets"
@@ -24,6 +23,7 @@ import { loadSecrets, readPrivateFile, storedData, writePrivate } from "./custod
 import { LocalD1 } from "./d1.ts"
 import { LocalNamespace } from "./durable-objects.ts"
 import { hardenProcess } from "./harden.ts"
+import { type FlockFn, LOCK_FILE, acquireDataLock } from "./lock.ts"
 import { LocalBucket } from "./r2.ts"
 import { localRateLimits } from "./rate-limit.ts"
 import { createSsrfSafeFetch } from "./ssrf.ts"
@@ -35,36 +35,12 @@ export const IDLE_TIMEOUT_SECONDS = 60
 // bodies before buffering up to its 128 MiB default.
 export const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 
-export type { LocalOptions, LocalState, LocalVault, StartLocalVaultOptions }
-export { BOOTSTRAP_FILE, LOCAL_AUTH_HEADER, LOCAL_TOKEN_FILE }
+export type { FlockFn, LocalOptions, LocalState, LocalVault, StartLocalVaultOptions }
+export { BOOTSTRAP_FILE, LOCAL_AUTH_HEADER, LOCAL_TOKEN_FILE, LOCK_FILE, acquireDataLock }
 
 export const INSTANCE_FILE = "instance"
-export const LOCK_FILE = "serve.lock"
 const BOOTSTRAP_SHAPE = /^[A-Za-z0-9_-]{32}$/
 const SWEEP_MS = 15 * 60_000
-
-const LOCK_EX = 2
-const LOCK_NB = 4
-const FLOCK_LIBS = process.platform === "darwin"
-  ? ["/usr/lib/libSystem.B.dylib"]
-  : ["libc.so.6", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1"]
-
-let cachedFlock: ((fd: number, operation: number) => number) | null | undefined
-
-function flockFn(): ((fd: number, operation: number) => number) | null {
-  if (cachedFlock !== undefined) return cachedFlock
-  cachedFlock = null
-  for (const name of FLOCK_LIBS) {
-    try {
-      const lib = dlopen(name, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } })
-      cachedFlock = (fd, operation) => lib.symbols.flock(fd, operation)
-      return cachedFlock
-    } catch {
-      continue
-    }
-  }
-  return null
-}
 
 function b64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64url")
@@ -128,109 +104,6 @@ function assets() {
 function refuseDataDir(path: string, why: string): CliError {
   return new CliError("key_insecure", `Refusing to keep the vault in ${path}: it ${why}, so someone else could read or replace it.`, {
     say: "Give the vault a data directory only this user can write (--data), not one below a world-writable folder such as /tmp, then start it again.",
-  })
-}
-
-function readLockedPid(fd: number): number | null {
-  const buf = Buffer.alloc(64)
-  const n = readSync(fd, buf, 0, buf.length, 0)
-  const pid = Number(buf.subarray(0, n).toString("utf8").trim())
-  return Number.isInteger(pid) && pid > 0 ? pid : null
-}
-
-// One server per data directory: two would each hold a root key in memory and
-// write the same files. Uses kernel flock(2) on an O_NOFOLLOW 0600 file with
-// inode verification so concurrent startups can never race to unlink a live
-// lockfile, and crashed processes release their lock automatically.
-const HELD = new Set<string>()
-
-export type FlockFn = (fd: number, operation: number) => number
-
-export function acquireDataLock(dataDir: string, flockOverride?: FlockFn | null): () => void {
-  const canonicalDir = resolve(dataDir)
-  const path = join(canonicalDir, LOCK_FILE)
-  if (HELD.has(canonicalDir)) {
-    throw new CliError("conflict", `This process is already serving the vault in ${dataDir}.`, {
-      say: "Use the vault that is running, or stop it first.",
-    })
-  }
-  const flock = flockOverride !== undefined ? flockOverride : flockFn()
-  if (flock === null) {
-    throw new CliError("failed", `Refusing to lock ${dataDir}: OS advisory file locking (flock) could not be loaded.`, {
-      say: "Run on a supported Linux or macOS environment with libc/libSystem flock available.",
-    })
-  }
-  const openFlags = constants.O_RDWR | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0)
-  for (let attempt = 0; attempt < 5; attempt++) {
-    let fd: number
-    try {
-      fd = openSync(path, openFlags, 0o600)
-    } catch (error) {
-      if ((error as { code?: string }).code === "ELOOP") {
-        throw new CliError("key_insecure", `Refusing to use ${path}: it is a symbolic link.`, {
-          say: `Remove ${path} and start the vault again.`,
-        })
-      }
-      throw error
-    }
-    try {
-      const fdStat = fstatSync(fd)
-      if (!fdStat.isFile()) {
-        closeSync(fd)
-        throw new CliError("key_insecure", `Refusing to use ${path}: it is not a regular file.`, {
-          say: `Remove ${path} and start the vault again.`,
-        })
-      }
-      if (flock(fd, LOCK_EX | LOCK_NB) !== 0) {
-        const pid = readLockedPid(fd)
-        closeSync(fd)
-        const who = pid !== null ? ` (pid ${pid})` : ""
-        throw new CliError("conflict", `Another mehen serve${who} is already using the vault in ${dataDir}.`, {
-          say: pid !== null
-            ? `Use that vault, or stop it first (\`mehen up --remove\`, or end pid ${pid}).`
-            : "Use that vault, or stop it first (`mehen up --remove`).",
-        })
-      }
-      // Verify the path still resolves to the exact inode we locked (guards
-      // against a prior clean shutdown unlinking the file right before flock).
-      const pathStat = lstatSync(path, { throwIfNoEntry: false })
-      if (!pathStat || pathStat.ino !== fdStat.ino || pathStat.dev !== fdStat.dev) {
-        closeSync(fd)
-        continue
-      }
-      fchmodSync(fd, 0o600)
-      ftruncateSync(fd, 0)
-      writeSync(fd, `${process.pid}\n`, 0)
-      fsyncSync(fd)
-      HELD.add(canonicalDir)
-      let released = false
-      return () => {
-        if (released) return
-        released = true
-        HELD.delete(canonicalDir)
-        try {
-          // Unlink only while still holding the exclusive flock on this inode.
-          const current = lstatSync(path, { throwIfNoEntry: false })
-          if (current && current.ino === fdStat.ino && current.dev === fdStat.dev) rmSync(path, { force: true })
-        } finally {
-          try {
-            closeSync(fd)
-          } catch {
-            // Already closed.
-          }
-        }
-      }
-    } catch (error) {
-      try {
-        closeSync(fd)
-      } catch {
-        // Already closed.
-      }
-      throw error
-    }
-  }
-  throw new CliError("conflict", `Could not take the lock on the vault in ${dataDir}.`, {
-    say: `Ensure no other mehen serve is running on ${dataDir}, then start again.`,
   })
 }
 

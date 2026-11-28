@@ -16,8 +16,12 @@ import { NOT_FOUND_ERROR, type PageInput, SESSION_ENDED_HEADING, type Viewer, er
 import { type Loaded, accountReadServed, apiGet, workspaceApiGet, workspaceReadServed } from "../ui/load.ts"
 import { isLocalOrigin, recoverPage, recoverPasskeyPage, signinPage } from "../ui/pages/account.ts"
 import { recoverPendingPage } from "../ui/pages/account-setup.ts"
-import { type HomeCustody, type HomeData, pickerPage, workspaceHomePage, workspaceNotFoundPage } from "../ui/pages/workspaces.ts"
+import { type HomeActivity, type HomeCustody, type HomeData, pickerPage, workspaceHomePage, workspaceNotFoundPage } from "../ui/pages/workspaces.ts"
 import { needsYouPage } from "../ui/pages/needs-you.ts"
+import { WIDGET_PATH, type WidgetMandate, type WidgetRecentEvent, widgetPage } from "../ui/pages/widget.ts"
+import type { UsageSummary } from "@mehen/protocol/usage"
+import { auditOutcome, type WorkspaceAuditPage } from "../ui/pages/workspace-audit.ts"
+import { auditLine } from "../ui/wording.ts"
 import { workspacePendingPage } from "../ui/pages/workspace-pending.ts"
 import { workspaceReviewPage } from "../ui/pages/workspace-review.ts"
 import { approvalGroupEtag } from "./approvals-workspace.ts"
@@ -113,7 +117,7 @@ async function homePage(rc: RequestContext, page: WorkspacePageContext): Promise
   const insider = viewer.role !== "guest"
   const elevated = viewer.role === "owner" || viewer.role === "admin"
   const mandates = mandatesOn(rc.env, page.workspace.workspace.id) && workspaceReadServed("/mandates")
-  const [inbox, devices, items, projects, members, invites, settings, nudges, mandateList, backups] = await Promise.all([
+  const [inbox, devices, items, projects, members, invites, settings, nudges, mandateList, backups, usage7d] = await Promise.all([
     read<WorkspaceInboxResponse>("/inbox"),
     read<{ devices: WorkspaceDeviceView[] }>("/devices"),
     read<{ items: WorkspaceItemSummary[] }>("/items"),
@@ -125,6 +129,7 @@ async function homePage(rc: RequestContext, page: WorkspacePageContext): Promise
     insider && workspaceReadServed("/nudges") ? read<{ nudges: PostureNudge[] }>("/nudges") : skip,
     mandates ? read<MandateList>("/mandates") : skip,
     insider && workspaceReadServed("/backup/recipients") ? read<BackupStatus>("/backup/recipients") : skip,
+    workspaceReadServed("/usage") ? read<UsageSummary>("/usage?days=7") : skip,
   ])
   for (const loaded of [inbox, devices, items, projects]) if (!loaded.ok && loaded.error.error === "unauthenticated") return signinRedirect(rc)
   const rawCustody = rc.env.LOCAL_CUSTODY
@@ -134,6 +139,16 @@ async function homePage(rc: RequestContext, page: WorkspacePageContext): Promise
       : isLocalOrigin(rc.env.VAULT_ORIGIN)
         ? undefined
         : "cloud"
+  const usageVal = usage7d !== null ? settled(usage7d) : null
+  const activity: HomeActivity | null =
+    usageVal !== null
+      ? {
+          days: usageVal.days.slice(-7).map((d) => ({ allowed: d.allowed, approved: d.held, refused: d.denied + d.error })),
+          total: usageVal.totals.total,
+          denied: usageVal.totals.denied + usageVal.totals.error,
+          held: usageVal.totals.held,
+        }
+      : null
   const data: HomeData = {
     viewer,
     inbox: settled(inbox),
@@ -150,6 +165,7 @@ async function homePage(rc: RequestContext, page: WorkspacePageContext): Promise
     emailInvites: emailInvitesCompletable(rc.env),
     custody,
     backups: backups !== null ? settled(backups) : null,
+    activity,
   }
   return pageResponse(workspaceHomePage(page.shell, data))
 }
@@ -239,7 +255,7 @@ function workspacePage(page: WorkspacePage | null): Handler {
 // pattern could match (a trailing slash, five segments, a bad escape) still
 // gets the one not-found page. The Worker checks the fresh-start guard first.
 function inShellNamespace(path: string): boolean {
-  return path === "/w" || path.startsWith("/w/") || path === "/workspaces" || path === "/account" || path === "/workspaces/new" || path === "/account/recovery" || path === NEEDS_YOU_PATH || inConsoleNamespace(path)
+  return path === "/w" || path.startsWith("/w/") || path === "/workspaces" || path === "/account" || path === "/workspaces/new" || path === "/account/recovery" || path === NEEDS_YOU_PATH || path === WIDGET_PATH || inConsoleNamespace(path)
 }
 
 const NOT_ALLOWED = { error: "bad_request" as const, message: "Method not allowed." }
@@ -256,6 +272,7 @@ async function shellPage(rc: RequestContext): Promise<Response> {
   if (rc.request.method !== "GET" && rc.request.method !== "HEAD") return errorResponse(NOT_ALLOWED, 405)
   if (path === "/workspaces") return pickerRoute(rc)
   if (path === NEEDS_YOU_PATH) return needsYouRoute(rc)
+  if (path === WIDGET_PATH) return handleWidgetRoute(rc)
   if (path === "/account") return accountPageRoute("account", await accountPageWithCards(rc))(rc)
   if (path === "/account/recovery") return servedAccountPages().includes("account") ? accountRecovery(rc, (a) => accountShellWithConsoles(rc, a)) : notFoundOn(rc)
   if (path === "/workspaces/new") return servedAccountPages().includes("workspaces") ? workspaceCreate(rc, (a) => accountShellWithConsoles(rc, a)) : notFoundOn(rc)
@@ -343,6 +360,98 @@ async function needsYouRoute(rc: RequestContext): Promise<Response> {
   if (!loaded.ok && loaded.error.error === "unauthenticated") return signinNeeded(rc)
   const shell = await accountShellWithConsoles(rc, account)
   return pageResponse(needsYouPage(shell, loaded.ok ? { ok: true, inbox: loaded.value, etag: await inboxEtag(loaded.value) } : { ok: false }, Date.now()))
+}
+
+// /widget: chromeless 400px live browser HUD. Exported so apps/vault/src/index.ts
+// can also mount it directly if needed; mounted in shellPage as well.
+export async function handleWidgetRoute(rc: RequestContext): Promise<Response> {
+  const account = await currentAccountSession(rc.request, rc.env)
+  if (!account) return signinRedirect(rc)
+  const [inboxLoaded, session] = await Promise.all([loadInbox(rc), loadAccount(rc)])
+  if (inboxLoaded !== null && !inboxLoaded.ok && inboxLoaded.error.error === "unauthenticated") return signinNeeded(rc)
+  const rawCustody = rc.env.LOCAL_CUSTODY
+  const custody: HomeCustody | undefined =
+    rawCustody === "secure-enclave" || rawCustody === "keyring" || rawCustody === "keychain" || rawCustody === "kek-file" || rawCustody === "file"
+      ? rawCustody
+      : isLocalOrigin(rc.env.VAULT_ORIGIN)
+        ? undefined
+        : "cloud"
+  const allActiveMemberships = (session?.memberships ?? []).filter((m) => m.status === "active")
+  const activeMemberships = allActiveMemberships.slice(0, 6)
+  const omittedWorkspaces = Math.max(0, allActiveMemberships.length - activeMemberships.length)
+  const mandates: WidgetMandate[] = []
+  const recent: WidgetRecentEvent[] = []
+  const frozenWorkspaces: { slug: string; name: string }[] = []
+
+  await Promise.all(
+    activeMemberships.map(async (m) => {
+      const wsReq: WorkspaceRequest = { account, workspace: m.workspace, membership: m.member }
+      const [mList, auditRes, settingsRes] = await Promise.all([
+        mandatesOn(rc.env, m.workspace.id) && workspaceReadServed("/mandates") ? workspaceApiGet<MandateList>(rc, wsReq, "/mandates") : Promise.resolve(null),
+        workspaceReadServed("/audit") ? workspaceApiGet<WorkspaceAuditPage>(rc, wsReq, "/audit?limit=5") : Promise.resolve(null),
+        workspaceReadServed("/settings") ? workspaceApiGet<WorkspaceSettingsView>(rc, wsReq, "/settings") : Promise.resolve(null),
+      ])
+      if (settingsRes?.ok && settingsRes.value.frozen) frozenWorkspaces.push({ slug: m.workspace.slug, name: m.workspace.name })
+      if (mList?.ok) {
+        const elevated = m.role === "owner" || m.role === "admin"
+        for (const item of mList.value.mandates) {
+          if (item.state !== "active" && item.state !== "paused" && item.state !== "tripped") continue
+          const self = item.signer.self === true
+          const canControl = m.role !== "guest" && (self || elevated)
+          const canPause = canControl && (item.state === "active" || (item.state === "paused" && !self && elevated))
+          const canStop = canControl
+          mandates.push({
+            id: item.id,
+            rev: item.rev,
+            workspaceId: m.workspace.id,
+            workspaceSlug: m.workspace.slug,
+            workspaceName: m.workspace.name,
+            machine: item.device.name,
+            state: item.state,
+            ...(item.preset ? { preset: item.preset } : {}),
+            ...(item.maxPerMinute !== undefined ? { maxPerMinute: item.maxPerMinute } : {}),
+            expiresAt: item.expiresAt,
+            today: { ...item.today },
+            caps: { ...item.caps },
+            canPause,
+            canStop,
+          })
+        }
+      }
+      if (auditRes?.ok) {
+        const ctx = { self: m.member, members: new Map<string, string>(), devices: new Map<string, string>() }
+        for (const ev of auditRes.value.events.slice(0, 5)) {
+          const line = auditLine({ actor: ev.actor, action: ev.action, target: ev.target, detail: ev.detail }, ctx)
+          const text = `${line.actor}${line.pieces.map((p) => p.text).join("")}`
+          recent.push({
+            seq: ev.seq,
+            at: ev.at,
+            workspaceSlug: m.workspace.slug,
+            workspaceName: m.workspace.name,
+            outcome: auditOutcome(ev.action, ev.detail),
+            sentence: text,
+          })
+        }
+      }
+    }),
+  )
+  recent.sort((a, b) => b.at - a.at)
+  const shell = await accountShellWithConsoles(rc, account)
+  const inbox = inboxLoaded?.ok ? inboxLoaded.value : null
+  const etag = inbox !== null ? await inboxEtag(inbox) : null
+  return pageResponse(widgetPage({
+    account: shell,
+    inbox,
+    etag,
+    custody,
+    mandates,
+    recent: recent.slice(0, 5),
+    frozenWorkspaces,
+    primaryWorkspaceSlug: activeMemberships[0]?.workspace.slug ?? null,
+    totalWorkspaces: allActiveMemberships.length,
+    omittedWorkspaces,
+    now: Date.now(),
+  }))
 }
 
 // The docs are the account's, not a workspace's: with workspaces on they

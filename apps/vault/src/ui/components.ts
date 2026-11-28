@@ -251,6 +251,158 @@ export function chartLegend(): Html {
   return html`<ul class="legend"><li><i class="sw allowed"></i>Allowed</li><li><i class="sw approved"></i>Needed you</li><li><i class="sw refused"></i>Refused</li></ul>`
 }
 
+// ---------------------------------------------------------------- usage charts
+
+// One UTC day of calls in the usage analytics breakdown. Every chart helper
+// below uses pure SVG attributes and CSS classes (zero inline style=""), so
+// strict PAGE_CSP stays at 'self'.
+export type UsageDayPoint = { day: string; allowed: number; denied: number; held: number; error: number }
+
+const USAGE_OUTCOMES = ["allowed", "held", "denied", "error"] as const
+
+export function usageDayTotal(day: UsageDayPoint): number {
+  return day.allowed + day.held + day.denied + day.error
+}
+
+export function usageShortDate(isoDay: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDay)
+  if (!m) return isoDay
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  const month = months[Number(m[2]) - 1] ?? m[2]
+  return `${Number(m[3])} ${month}`
+}
+
+// Pure-SVG mini trend bars for per-credential 7d or 30d call counts.
+export function usageSparkline(values: readonly number[], ariaLabel?: string): Html {
+  const series = values.length > 0 ? values : [0]
+  const w = 72
+  const h = 20
+  const gap = series.length > 14 ? 1 : 2.5
+  const bw = Math.max(1, (w - gap * (series.length - 1)) / series.length)
+  const max = Math.max(1, ...series)
+  const rects: Html[] = series.map((n, i) => {
+    const x = +(i * (bw + gap)).toFixed(2)
+    if (n <= 0) {
+      return html`<rect class="sp-empty" x="${x}" y="${h - 1.5}" width="${bw.toFixed(2)}" height="1.5" rx="0.5"/>`
+    }
+    const bh = Math.max(2, (n / max) * (h - 2))
+    const y = +(h - bh).toFixed(2)
+    return html`<rect class="sp-allowed" x="${x}" y="${y}" width="${bw.toFixed(2)}" height="${bh.toFixed(2)}" rx="0.5"/>`
+  })
+  const total = series.reduce((sum, n) => sum + n, 0)
+  const label = ariaLabel ?? `Calls across ${series.length} days: ${total.toLocaleString("en-GB")}`
+  return html`<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${label}">${rects}</svg>`
+}
+
+// Stacked daily activity chart: 7 days draw spacious columns with counts and
+// labels; 30 and 90 days draw a full-width pure-SVG bar series with start,
+// midpoint and end axis ticks below so narrow phones never clip or squeeze.
+export function usageStackChart(days: readonly UsageDayPoint[], ariaLabel?: string): Html {
+  const total = days.reduce((sum, d) => sum + usageDayTotal(d), 0)
+  const label = ariaLabel ?? `Daily calls across ${days.length} days: ${total.toLocaleString("en-GB")}`
+  if (days.length <= 10) {
+    const h = 76
+    const max = Math.max(1, ...days.map(usageDayTotal))
+    const cols = days.map((d) => {
+      const colTotal = usageDayTotal(d)
+      const rects: Html[] = []
+      let y = h
+      if (colTotal === 0) rects.push(html`<rect class="sp-empty" x="0" y="${h - 2}" width="10" height="2"/>`)
+      for (const key of USAGE_OUTCOMES) {
+        const n = d[key]
+        if (n <= 0) continue
+        const bh = Math.max(2, (n / max) * h)
+        y -= bh
+        rects.push(html`<rect class="sp-${key}" x="0" y="${Math.max(0, y).toFixed(2)}" width="10" height="${bh.toFixed(2)}"/>`)
+      }
+      return html`<div class="col"><span class="val">${colTotal > 0 ? colTotal.toLocaleString("en-GB") : ""}</span><svg viewBox="0 0 10 ${h}" preserveAspectRatio="none" aria-hidden="true">${rects}</svg><span class="lbl">${usageShortDate(d.day)}</span></div>`
+    })
+    return html`<div class="chart usage-chart-week" role="img" aria-label="${label}">${cols}</div>`
+  }
+  const h = 92
+  const slot = 10
+  const gap = days.length > 45 ? 1.5 : 2.5
+  const bw = slot - gap
+  const w = Math.max(10, days.length * slot - gap)
+  const max = Math.max(1, ...days.map(usageDayTotal))
+  const rects: Html[] = []
+  days.forEach((d, i) => {
+    const x = +(i * slot).toFixed(2)
+    const colTotal = usageDayTotal(d)
+    if (colTotal === 0) {
+      rects.push(html`<rect class="sp-empty" x="${x}" y="${h - 2}" width="${bw.toFixed(2)}" height="2"/>`)
+      return
+    }
+    let y = h
+    for (const key of USAGE_OUTCOMES) {
+      const n = d[key]
+      if (n <= 0) continue
+      const bh = Math.max(2, (n / max) * (h - 2))
+      y -= bh
+      rects.push(html`<rect class="sp-${key}" x="${x}" y="${Math.max(0, y).toFixed(2)}" width="${bw.toFixed(2)}" height="${bh.toFixed(2)}"/>`)
+    }
+  })
+  const first = days[0]?.day ?? ""
+  const mid = days[Math.floor(days.length / 2)]?.day ?? ""
+  const last = days[days.length - 1]?.day ?? ""
+  return html`<div class="usage-series" role="img" aria-label="${label}">
+    <svg class="usage-svg-chart" viewBox="0 0 ${w.toFixed(2)} ${h}" preserveAspectRatio="none" aria-hidden="true">${rects}</svg>
+    <div class="usage-chart-axis" aria-hidden="true"><span>${usageShortDate(first)}</span><span>${usageShortDate(mid)}</span><span>${usageShortDate(last)}</span></div>
+  </div>`
+}
+
+export function usageChartLegend(): Html {
+  return html`<ul class="legend"><li><i class="sw allowed"></i>Allowed</li><li><i class="sw held"></i>Held</li><li><i class="sw denied"></i>Denied</li><li><i class="sw error"></i>Error</li></ul>`
+}
+
+// Pure-SVG horizontal stacked outcome breakdown bar with tabular shares.
+export function outcomeBar(totals: { allowed: number; held: number; denied: number; error: number }): Html {
+  const sum = totals.allowed + totals.held + totals.denied + totals.error
+  const parts: { key: (typeof USAGE_OUTCOMES)[number]; label: string; count: number }[] = [
+    { key: "allowed", label: "Allowed", count: totals.allowed },
+    { key: "held", label: "Held", count: totals.held },
+    { key: "denied", label: "Denied", count: totals.denied },
+    { key: "error", label: "Error", count: totals.error },
+  ]
+  const barW = 200
+  const barH = 10
+  const rects: Html[] = []
+  if (sum === 0) {
+    rects.push(html`<rect class="sp-empty" x="0" y="0" width="${barW}" height="${barH}" rx="4"/>`)
+  } else {
+    let x = 0
+    for (const part of parts) {
+      if (part.count <= 0) continue
+      const segW = Math.max(2, (part.count / sum) * barW)
+      const clampedW = Math.min(segW, barW - x)
+      if (clampedW > 0) rects.push(html`<rect class="sp-${part.key}" x="${x.toFixed(2)}" y="0" width="${clampedW.toFixed(2)}" height="${barH}"/>`)
+      x += clampedW
+    }
+  }
+  const pct = (n: number) => (sum === 0 ? "0%" : `${Math.round((n / sum) * 100)}%`)
+  return html`<div class="outcome-bar-block" data-region="outcome-bar">
+    <svg class="outcome-bar-svg" viewBox="0 0 ${barW} ${barH}" preserveAspectRatio="none" role="img" aria-label="Outcome share: ${parts.map((p) => `${p.label} ${pct(p.count)}`).join(", ")}">${rects}</svg>
+    <ul class="outcome-stats">${parts.map((p) => html`<li><span class="outcome-key"><i class="sw ${p.key}" aria-hidden="true"></i>${p.label}</span><b class="mono">${p.count.toLocaleString("en-GB")}</b><span class="small muted mono">${pct(p.count)}</span></li>`)}</ul>
+  </div>`
+}
+
+// Pure-SVG capacity meter (used vs cap) for YOLO and mandate burn-down.
+export function capMeter(label: string, used: number, cap: number, detail?: string): Html {
+  const safeCap = Math.max(0, cap)
+  const safeUsed = Math.max(0, used)
+  const ratio = safeCap > 0 ? Math.min(1, safeUsed / safeCap) : 0
+  const fillW = +(ratio * 100).toFixed(2)
+  const tone = ratio >= 0.95 ? "danger" : ratio >= 0.75 ? "warn" : "ok"
+  const pct = Math.round(ratio * 100)
+  return html`<div class="cap-meter" data-region="cap-meter">
+    <div class="cap-meter-head"><span class="cap-meter-label">${label}</span><span class="cap-meter-nums mono">${safeUsed.toLocaleString("en-GB")} / ${safeCap.toLocaleString("en-GB")}${detail !== undefined ? html` <span class="muted">(${detail})</span>` : ""}</span></div>
+    <svg class="cap-meter-svg" viewBox="0 0 100 6" preserveAspectRatio="none" role="progressbar" aria-label="${label}: ${safeUsed} of ${safeCap} (${pct}%)" aria-valuenow="${safeUsed}" aria-valuemin="0" aria-valuemax="${safeCap}">
+      <rect class="cap-track" x="0" y="0" width="100" height="6" rx="3"/>
+      ${fillW > 0 ? html`<rect class="cap-fill ${tone}" x="0" y="0" width="${fillW}" height="6" rx="3"/>` : ""}
+    </svg>
+  </div>`
+}
+
 // ---------------------------------------------------------------- rows and cards
 
 // `href` is a path on this vault; anything else (a scheme, `//`, `/\`, a

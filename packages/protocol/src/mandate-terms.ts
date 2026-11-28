@@ -7,6 +7,7 @@
 
 import { z } from "zod"
 import { PolicyDeviceIdSchema, PolicyItemIdSchema, PolicySlugSchema } from "./policy-mode.ts"
+import { YoloDurationSchema, YoloMaxPerMinuteSchema, YoloPresetSchema, YoloSessionIdSchema, yoloPresetClassesValid, type YoloDuration, type YoloPreset } from "./usage.ts"
 
 export const MANDATE_CLASSES = ["change", "delete", "read", "send"] as const
 export const MandateClassSchema = z.enum(MANDATE_CLASSES)
@@ -126,6 +127,10 @@ const termsFields = {
   ttlDays: TtlDaysSchema,
   schedule: MandateScheduleSchema.nullable(),
   note: NoteSchema,
+  duration: YoloDurationSchema.optional(),
+  preset: YoloPresetSchema.optional(),
+  sessionId: YoloSessionIdSchema.optional(),
+  maxPerMinute: YoloMaxPerMinuteSchema.optional(),
 }
 // items: credential ids, sorted and each once, or "all": every credential
 // the machine reaches at the time of use while the signer manages its home.
@@ -133,7 +138,9 @@ export const MandateTermsSchema = z.strictObject({
   device: PolicyDeviceIdSchema,
   items: z.union([z.literal("all"), z.array(PolicyItemIdSchema).min(1).max(MANDATE_MAX_ITEMS).refine(sortedUnique, "Credentials are sorted and unique")]),
   ...termsFields,
-}).refine((t) => mandateCapsFit(t.classes, t.caps), "Each ticked class has a cap within its bounds, and each other class 0")
+})
+  .refine((t) => mandateCapsFit(t.classes, t.caps), "Each ticked class has a cap within its bounds, and each other class 0")
+  .refine((t) => yoloPresetClassesValid(t.preset, t.classes), "Selected classes exceed the YOLO preset bounds")
 export type MandateTerms = z.infer<typeof MandateTermsSchema>
 
 // What a machine proposes (POST /v1/mandates/proposals): the terms without
@@ -141,7 +148,9 @@ export type MandateTerms = z.infer<typeof MandateTermsSchema>
 export const MandateProposedTermsSchema = z.strictObject({
   items: z.union([z.literal("all"), z.array(PolicySlugSchema).min(1).max(MANDATE_MAX_ITEMS).refine(sortedUnique, "Credentials are sorted and unique")]),
   ...termsFields,
-}).refine((t) => mandateCapsFit(t.classes, t.caps), "Each ticked class has a cap within its bounds, and each other class 0")
+})
+  .refine((t) => mandateCapsFit(t.classes, t.caps), "Each ticked class has a cap within its bounds, and each other class 0")
+  .refine((t) => yoloPresetClassesValid(t.preset, t.classes), "Selected classes exceed the YOLO preset bounds")
 export type MandateProposedTerms = z.infer<typeof MandateProposedTermsSchema>
 export const MandateProposeSchema = z.strictObject({ terms: MandateProposedTermsSchema, reason: z.string().min(1).max(MANDATE_NOTE_MAX) })
 export type MandatePropose = z.infer<typeof MandateProposeSchema>
@@ -183,22 +192,26 @@ export type MandateCounts = Record<MandateClass, number>
 export type MandateView = {
   id: string
   device: { id: string; name: string }
-  signer: { name: string; self?: boolean }
+  signer: { name: string; self?: boolean | undefined }
   state: MandateState
   rev: number
-  signerCurrent?: boolean
+  signerCurrent?: boolean | undefined
   items: "all" | string[]
   hiddenItems: number
   classes: MandateClass[]
   caps: MandateCaps
   today: MandateCounts
   ttlDays: MandateTtlDays
+  duration?: YoloDuration | undefined
+  preset?: YoloPreset | undefined
+  sessionId?: string | undefined
+  maxPerMinute?: number | undefined
   schedule: MandateSchedule | null
   note: string
   createdAt: string
   expiresAt: string
   endedReason: "stopped" | "expired" | "replaced" | "revoked" | null
-  proposal?: string | null
+  proposal?: string | null | undefined
 }
 // One request a mandate let through. credential: null for one the reader
 // may not see now, a deleted one included: then only when, the classes and
@@ -214,7 +227,7 @@ export type MandateReceiptView = {
 export type MandateReceiptsPage = { receipts: MandateReceiptView[]; next: string | null }
 // An open proposal in a list: the machine's own, for the machine; for a
 // person, those of machines they may sign for. items: slugs the reader may see.
-export type MandateOpenProposal = { id: string; url: string; expiresAt: string; createdAt: string; device: { id: string; name: string }; classes: MandateClass[]; items: "all" | string[]; hiddenItems: number; reason: string }
+export type MandateOpenProposal = { id: string; url: string; expiresAt: string; createdAt: string; device: { id: string; name: string }; classes: MandateClass[]; items: "all" | string[]; hiddenItems: number; reason: string; duration?: YoloDuration | undefined; preset?: YoloPreset | undefined; sessionId?: string | undefined; maxPerMinute?: number | undefined }
 export type MandateList = { mandates: MandateView[]; proposals: MandateOpenProposal[] }
 // On approval_required to the machine itself: a mandate could let requests
 // like this one through, and why this one asked. url: the machine's mandate
@@ -262,6 +275,10 @@ export type MandateProposalView = {
   classes: MandateClass[]
   caps: MandateCaps
   ttlDays: MandateTtlDays
+  duration?: YoloDuration | undefined
+  preset?: YoloPreset | undefined
+  sessionId?: string | undefined
+  maxPerMinute?: number | undefined
   schedule: MandateSchedule | null
   note: string
   reason: string

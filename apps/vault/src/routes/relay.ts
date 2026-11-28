@@ -22,6 +22,15 @@ export function assertRelayBodySupported(method: string, body: Uint8Array<ArrayB
 // room for the JSON around it.
 export const MAX_RELAY_REQUEST_BYTES = 14 * 1024 * 1024
 
+export function latencyBucketOf(elapsedMs: number): "<100ms" | "100ms-500ms" | "500ms-2s" | "2s-10s" | "10s-30s" | ">30s" {
+  if (elapsedMs < 100) return "<100ms"
+  if (elapsedMs < 500) return "100ms-500ms"
+  if (elapsedMs < 2_000) return "500ms-2s"
+  if (elapsedMs < 10_000) return "2s-10s"
+  if (elapsedMs < 30_000) return "10s-30s"
+  return ">30s"
+}
+
 export const relayRoutes: Route<Handler>[] = [
   {
     method: "POST",
@@ -45,6 +54,7 @@ export const relayRoutes: Route<Handler>[] = [
       const rawTimeout = rc.request.headers.get("mehen-timeout-ms")
       const parsedTimeout = rawTimeout !== null && /^\d{1,7}$/.test(rawTimeout.trim()) ? Number(rawTimeout.trim()) : undefined
       const timeoutMs = parsedTimeout !== undefined && parsedTimeout > 0 ? Math.min(parsedTimeout, MAX_RELAY_UPSTREAM_TIMEOUT_MS) : undefined
+      const startedAt = Date.now()
       try {
         return await forwardRelay(material, body, {
           signal: rc.request.signal,
@@ -52,6 +62,22 @@ export const relayRoutes: Route<Handler>[] = [
           onEcho: (items) => {
             rc.ctx.waitUntil(
               invokeVault(rc.env, device.tenant, { op: "relay.echo", input: { items, host, ...(material.workspaceAudit?{workspaceAudit:material.workspaceAudit}:{}) }, auth: { kind: "system", reason: "relay echo" } }).catch(() => undefined),
+            )
+          },
+          onUpstreamError: ({ status, errorCode }) => {
+            const bucket = latencyBucketOf(Math.max(0, Date.now() - startedAt))
+            rc.ctx.waitUntil(
+              invokeVault(rc.env, device.tenant, {
+                op: "relay.upstream_error",
+                input: {
+                  items: material.items,
+                  status,
+                  errorCode,
+                  latencyBucket: bucket,
+                  ...(material.workspaceAudit ? { workspaceAudit: material.workspaceAudit } : {}),
+                },
+                auth: { kind: "system", reason: "relay upstream error" },
+              }).catch(() => undefined),
             )
           },
         })

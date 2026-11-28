@@ -163,23 +163,24 @@ export function initPalette(shell: ShellState | null = null): PaletteHandle | nu
       return
     }
     if (entries === null) {
-      if (loadFailed) {
-        const local = location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "::1" || location.hostname === "[::1]"
-        const note = el("p", "palette-note", local ? "Could not reach your local vault. Check mehen up --status or mehen serve. " : "Could not load search results. ")
-        const retry = el("button", "link", "Try again") as HTMLButtonElement
-        retry.type = "button"
-        retry.addEventListener("click", () => {
-          loadFailed = false
-          render()
-          load()
-        })
-        note.append(retry)
-        list.append(note)
-      } else {
-        list.append(el("p", "palette-note", "Loading..."))
-      }
+      list.append(el("p", "palette-note", "Loading..."))
       select(-1)
       return
+    }
+    if (loadFailed) {
+      const local = location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "::1" || location.hostname === "[::1]"
+      const note = el("p", "palette-note", local ? "Could not reach your local vault. Check mehen up --status or mehen serve. " : "Could not load search results. ")
+      note.setAttribute("role", "presentation")
+      const retry = el("button", "link", "Try again") as HTMLButtonElement
+      retry.type = "button"
+      retry.addEventListener("click", () => {
+        entries = null
+        loadFailed = false
+        render()
+        load()
+      })
+      note.append(retry)
+      list.append(note)
     }
     const matches = filterEntries(entries, input.value)
     let group: string | null = null
@@ -210,12 +211,7 @@ export function initPalette(shell: ShellState | null = null): PaletteHandle | nu
         render()
         return
       }
-      if (allFailed) {
-        loadFailed = true
-        render()
-        return
-      }
-      loadFailed = false
+      loadFailed = allFailed
       entries = buildEntries(sources, Date.now(), scope)
       render()
     })

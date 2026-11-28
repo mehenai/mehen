@@ -7,9 +7,21 @@
 // browser side is client/pages/mandates.ts and client/mandate-sign.ts.
 
 import { MANDATE_CAP_MAX, MANDATE_PROPOSAL_CAP_DEFAULTS, MANDATE_CLASSES, MANDATE_PROPOSAL_DEFAULT_TTL_DAYS, MANDATE_ENDING_NOTICE_MS, MANDATE_LIVE_STATES, MANDATE_NOTE_MAX, MANDATE_TTL_DAYS, type MandateCandidates, type MandateClass, type MandateList, type MandateOpenProposal, type MandateProposalView, type MandateReceiptView, type MandateReceiptsPage, type MandateSchedule, type MandateTtlDays, type MandateView } from "@mehen/protocol/mandate-terms"
+import {
+  YOLO_DURATION_MINUTES,
+  YOLO_DURATION_MS,
+  YOLO_DURATIONS as PROTOCOL_YOLO_DURATIONS,
+  YOLO_MAX_PER_MINUTE_MAX,
+  YOLO_PRESET_DEFAULTS,
+  YOLO_PRESETS as PROTOCOL_YOLO_PRESETS,
+  YoloSessionIdSchema,
+  type YoloDuration,
+  type YoloPreset,
+  isYoloDuration,
+} from "@mehen/protocol/usage"
 import type { WorkspaceDeviceView } from "@mehen/protocol/workspace"
 import { spellCardText } from "../../relay/spelling.ts"
-import { cardText, emptyState, kv, notice, pageHead, pill, row, timeTag } from "../components.ts"
+import { capMeter, cardText, emptyState, kv, notice, pageHead, pill, row, timeTag } from "../components.ts"
 import { type Html, html } from "../html.ts"
 import { icon, kindTile } from "../icons.ts"
 import type { PageInput } from "../layout.ts"
@@ -28,6 +40,113 @@ const DAY_MS = 86_400_000
 const DAY_NUMBERS = [1, 2, 3, 4, 5, 6, 0] as const
 const DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
 const CLASS_ORDER: readonly MandateClass[] = ["read", "change", "send", "delete"]
+
+export type YoloPresetId = YoloPreset
+export type YoloSessionDuration = YoloDuration
+
+export type YoloPresetSpec = {
+  id: YoloPresetId
+  label: string
+  tone: "ok" | "accent" | "warn"
+  summary: string
+  classes: MandateClass[]
+  caps: Record<MandateClass, number>
+  duration: YoloSessionDuration
+  maxPerMinute: number
+}
+
+export const YOLO_DURATIONS: readonly { id: YoloSessionDuration; label: string; minutes: number }[] =
+  PROTOCOL_YOLO_DURATIONS.map((id) => ({ id, label: id, minutes: YOLO_DURATION_MINUTES[id] }))
+
+export const YOLO_PRESETS: Readonly<Record<YoloPresetId, YoloPresetSpec>> = {
+  "read-only": {
+    id: "read-only",
+    label: "Read-only",
+    tone: "ok",
+    summary: `Reads only, ${YOLO_PRESET_DEFAULTS["read-only"].defaultDuration} session, ${YOLO_PRESET_DEFAULTS["read-only"].maxPerMinute} req/min burst`,
+    classes: ["read"],
+    caps: { ...YOLO_PRESET_DEFAULTS["read-only"].caps },
+    duration: YOLO_PRESET_DEFAULTS["read-only"].defaultDuration,
+    maxPerMinute: YOLO_PRESET_DEFAULTS["read-only"].maxPerMinute,
+  },
+  dev: {
+    id: "dev",
+    label: "Dev",
+    tone: "accent",
+    summary: `Read + change, ${YOLO_PRESET_DEFAULTS.dev.defaultDuration} session, ${YOLO_PRESET_DEFAULTS.dev.maxPerMinute} req/min burst`,
+    classes: ["read", "change"],
+    caps: { ...YOLO_PRESET_DEFAULTS.dev.caps },
+    duration: YOLO_PRESET_DEFAULTS.dev.defaultDuration,
+    maxPerMinute: YOLO_PRESET_DEFAULTS.dev.maxPerMinute,
+  },
+  ship: {
+    id: "ship",
+    label: "Ship",
+    tone: "warn",
+    summary: `Read + change + send, ${YOLO_PRESET_DEFAULTS.ship.defaultDuration} session, ${YOLO_PRESET_DEFAULTS.ship.maxPerMinute} req/min burst`,
+    classes: ["read", "change", "send"],
+    caps: { ...YOLO_PRESET_DEFAULTS.ship.caps },
+    duration: YOLO_PRESET_DEFAULTS.ship.defaultDuration,
+    maxPerMinute: YOLO_PRESET_DEFAULTS.ship.maxPerMinute,
+  },
+}
+
+export { YOLO_DURATION_MS }
+
+export const DEFAULT_BURST_PER_MINUTE = YOLO_MAX_PER_MINUTE_MAX
+
+export type ParsedYoloMeta = {
+  duration: YoloSessionDuration | null
+  preset: YoloPresetId | null
+  sessionId: string | null
+  maxPerMinute: number | null
+}
+
+export function yoloProposalMetaOf(source: MandateProposalView | MandateView): ParsedYoloMeta {
+  const duration = source.duration !== undefined && isYoloDuration(source.duration) ? source.duration : null
+  const preset = parseYoloPreset(source.preset ?? null)
+  const sessionId = source.sessionId !== undefined && YoloSessionIdSchema.safeParse(source.sessionId).success ? source.sessionId : null
+  const maxPerMinute =
+    source.maxPerMinute !== undefined && Number.isInteger(source.maxPerMinute) && source.maxPerMinute >= 1 && source.maxPerMinute <= DEFAULT_BURST_PER_MINUTE
+      ? source.maxPerMinute
+      : null
+  return { duration, preset, sessionId, maxPerMinute }
+}
+
+export function yoloMetaOf(m: MandateView): ParsedYoloMeta {
+  return yoloProposalMetaOf(m)
+}
+
+export function yoloBoundSummaryLine(bound: { duration?: YoloSessionDuration | null; preset?: YoloPresetId | null; maxPerMinute?: number | null }): string | null {
+  if (!bound.duration && !bound.preset && (bound.maxPerMinute === undefined || bound.maxPerMinute === null)) return null
+  const parts: string[] = []
+  if (bound.duration) parts.push(`${bound.duration} bounded session`)
+  if (bound.preset) parts.push(`${YOLO_PRESETS[bound.preset].label} preset`)
+  if (bound.maxPerMinute !== undefined && bound.maxPerMinute !== null) parts.push(`max ${bound.maxPerMinute} req/min`)
+  return `YOLO session bounds: ${parts.join(" · ")}.`
+}
+
+export function yoloPresetPill(preset: string | null | undefined): Html {
+  if (!preset) return html``
+  const key = preset.toLowerCase()
+  const spec = key === "read-only" || key === "dev" || key === "ship" ? YOLO_PRESETS[key] : null
+  return pill(spec ? spec.label : preset, spec ? spec.tone : "accent", false)
+}
+
+export function yoloDurationWords(meta: ParsedYoloMeta, ttlDays: number): string {
+  if (meta.duration) return `${meta.duration} bounded session`
+  return mandateTtlWords(ttlDays)
+}
+
+export function parseYoloPreset(raw: string | null): YoloPresetId | null {
+  if (raw !== null && (PROTOCOL_YOLO_PRESETS as readonly string[]).includes(raw)) return raw as YoloPresetId
+  return null
+}
+
+export function parseYoloDuration(raw: string | null): YoloSessionDuration | null {
+  if (raw !== null && isYoloDuration(raw)) return raw
+  return null
+}
 
 const elevated = (viewer: Viewer): boolean => viewer.role === "owner" || viewer.role === "admin"
 export const mandateLive = (m: Pick<MandateView, "state">): boolean => MANDATE_LIVE_STATES.includes(m.state)
@@ -82,6 +201,12 @@ function todayList(m: MandateView): Html {
   return html`<ul class="plain small" data-region="mandate-today">${ticked(m.classes).map((c) => html`<li data-class="${c}">${mandateTodayWords(m.today[c], m.caps[c], c)}</li>`)}</ul>`
 }
 
+function todayMeters(m: MandateView): Html {
+  const classes = ticked(m.classes).filter((c) => m.caps[c] > 0)
+  if (classes.length === 0) return html``
+  return html`<div class="yolo-cap-meters">${classes.map((c) => capMeter(MANDATE_CLASS_CHOICES[c].name, m.today[c], m.caps[c]))}</div>`
+}
+
 function scheduleWords(schedule: MandateSchedule | null): string {
   return schedule === null ? MANDATE_ALWAYS_WORDS : mandateScheduleWords(schedule)
 }
@@ -101,12 +226,15 @@ const resumeHint = (): Html => html`<p class="small muted" data-region="mandate-
 // The data the browser needs to press a button: the mandate and the
 // revision shown, which a press names so a change since refuses.
 function controlButtons(shell: WorkspaceShell, m: MandateView, controls: MandateControls): Html {
+  const meta = yoloMetaOf(m)
+  const isSession = Boolean(meta.preset || meta.sessionId || meta.duration)
   const buttons = [
     controls.pause ? html`<button type="button" class="btn secondary sm" data-action="mandate-pause">${MANDATE_PAUSE_BUTTON}</button>` : "",
     controls.resume ? resumeButton() : "",
     controls.renew ? html`<a class="btn secondary sm" href="${signHref(shell, `renew=${encodeURIComponent(m.id)}`)}" data-action="mandate-renew">${mandateLive(m) ? MANDATE_RENEW_LINK : MANDATE_SIGN_AGAIN_LINK}</a>` : "",
+    controls.stop ? html`<button type="button" class="btn danger-quiet sm" data-action="mandate-stop">${isSession ? "Stop session" : "Stop"}</button>` : "",
   ]
-  if (!controls.pause && !controls.resume && !controls.renew) return html``
+  if (!controls.pause && !controls.resume && !controls.renew && !controls.stop) return html``
   return html`<div class="actions">${buttons}</div>${controls.resume ? resumeHint() : ""}`
 }
 
@@ -126,10 +254,14 @@ function stateNotices(m: MandateView, now: number): Html {
 
 function termsList(shell: WorkspaceShell, m: MandateView): Html {
   const ended = !mandateLive(m)
+  const meta = yoloMetaOf(m)
+  const burst = meta.maxPerMinute ?? DEFAULT_BURST_PER_MINUTE
   return kv([
     [MANDATE_TERM_LABELS.machine, html`<a href="${workspaceHref(shell.identity.workspace.slug, `/devices/${encodeURIComponent(m.device.id)}`)}">${cardText(m.device.name)}</a>`],
     [MANDATE_TERM_LABELS.signer, cardText(m.signer.name)],
-    [MANDATE_TERM_LABELS.state, statePill(m)],
+    [MANDATE_TERM_LABELS.state, html`<span class="yolo-session-meta">${statePill(m)}${yoloPresetPill(meta.preset)}</span>`],
+    ["Duration", yoloDurationWords(meta, m.ttlDays)],
+    ["Burst limit", html`<span class="mono">${burst.toLocaleString("en-GB")} req/min</span>`],
     [MANDATE_TERM_LABELS.classes, mandateClassWords(m.classes)],
     [MANDATE_TERM_LABELS.credentials, html`<span data-region="mandate-items">${itemsWords(m)}</span>`],
     [MANDATE_TERM_LABELS.schedule, scheduleWords(m.schedule)],
@@ -184,7 +316,7 @@ export function mandatePage(shell: WorkspaceShell, data: MandatePageData): PageI
     body: html`${pageHead({ tile: kindTile("machine", undefined, "lg", m.device.name), eyebrow: MANDATE_CARD_TITLE, title: cardText(m.device.name), lead })}
       ${stateNotices(m, data.now)}
       <section class="card" data-region="mandate"${controlData(m)} data-state="${m.state}"><h2>The terms</h2>${termsList(shell, m)}${controlButtons(shell, m, controls)}${signSameLinks(shell, m, data.viewer, data.others ?? [])}</section>
-      <section class="card" data-region="mandate-counts"><h2>${MANDATE_TERM_LABELS.today}</h2>${todayList(m)}<p class="small muted">${MANDATE_CAPS_WORDS}</p></section>
+      <section class="card" data-region="mandate-counts"><h2>${MANDATE_TERM_LABELS.today}</h2>${todayMeters(m)}${todayList(m)}<p class="small muted">${MANDATE_CAPS_WORDS}</p></section>
       ${receiptsCard(shell, m, data.receipts)}
       ${stopZone(m, controls)}`,
   }
@@ -194,12 +326,13 @@ export function mandatePage(shell: WorkspaceShell, data: MandatePageData): PageI
 
 function listRow(shell: WorkspaceShell, m: MandateView, now: number): Html {
   const ends = mandateEndsIn(m, now)
+  const meta = yoloMetaOf(m)
   return row({
     tile: kindTile("machine", undefined, undefined, m.device.name),
     href: mandateHref(shell, m.id),
     title: cardText(m.device.name),
     sub: html`${mandateClassWords(m.classes)} · ${cardText(m.signer.name)} · ${mandateLive(m) ? html`until ${mandateDayWords(m.expiresAt)}` : mandateDayWords(m.expiresAt)}`,
-    side: html`${statePill(m)}${ends !== null ? html` ${pill(ends, "warn", false)}` : ""}`,
+    side: html`${yoloPresetPill(meta.preset)}${meta.preset ? " " : ""}${statePill(m)}${ends !== null ? html` ${pill(ends, "warn", false)}` : ""}`,
   })
 }
 
@@ -307,7 +440,18 @@ export function mandateStrip(shell: WorkspaceShell, machines: number | null, res
 // What the form opens on: an open, bound proposal's terms, or the
 // defaults: read alone ticked, every cap at a machine's proposal default,
 // 30 days. A renewed, copied or closed one's terms are a source instead.
-export type MandateSignStart = { classes: MandateClass[]; caps: Record<MandateClass, number>; items: "all" | string[]; ttlDays: MandateTtlDays; schedule: MandateSchedule | null; note: string }
+export type MandateSignStart = {
+  classes: MandateClass[]
+  caps: Record<MandateClass, number>
+  items: "all" | string[]
+  ttlDays: MandateTtlDays
+  schedule: MandateSchedule | null
+  note: string
+  duration?: YoloSessionDuration | null
+  preset?: YoloPresetId | null
+  sessionId?: string | null
+  maxPerMinute?: number | null
+}
 
 // Without a proposal: the narrowest terms, read alone ticked, no
 // credential, 30 days, and a note naming the machine. Every other kind,
@@ -330,6 +474,8 @@ export type MandateSignData = {
   // use with one press; the form opens on start, never on these.
   source?: { kind: "renew" | "from" | "proposal"; mandate?: MandateView; start: MandateSignStart } | null
   replaces: MandateView | null
+  // Optional YOLO session preset / bounded duration pre-selected via proposal or query (?preset=&for=).
+  yolo?: { preset?: YoloPresetId | null; duration?: YoloSessionDuration | null; sessionId?: string | null; maxPerMinute?: number | null } | null
   now: number
 }
 
@@ -344,8 +490,11 @@ export function mandateSummaryOf(machine: string, start: MandateSignStart, candi
   const slugs = start.items === "all" ? "all" as const : (candidates?.items ?? []).filter((c) => ids.has(c.id) && c.never === null).map((c) => c.slug)
   if (slugs !== "all" && slugs.length === 0) return null
   if (start.note.trim() === "") return null
-  const input: MandateSummaryInput = { machine, classes: start.classes, caps: start.caps, items: slugs, endsAt: now + start.ttlDays * DAY_MS, schedule: start.schedule }
-  return mandateSummaryWords(input)
+  const endsAt = start.duration ? now + YOLO_DURATION_MS[start.duration] : now + start.ttlDays * DAY_MS
+  const input: MandateSummaryInput = { machine, classes: start.classes, caps: start.caps, items: slugs, endsAt, schedule: start.schedule }
+  const lines = mandateSummaryWords(input)
+  const yoloLine = yoloBoundSummaryLine(start)
+  return yoloLine !== null ? [...lines, yoloLine] : lines
 }
 
 function classTick(c: MandateClass, start: MandateSignStart): Html {
@@ -406,8 +555,17 @@ function signRefusal(shell: WorkspaceShell, data: MandateSignData): Html | null 
   return null
 }
 
-function formBody(data: MandateSignData, start: MandateSignStart): Html {
-  return html`<fieldset class="field" data-region="mandate-classes"><legend class="label">${MANDATE_CLASSES_LABEL}</legend>${ticked([...MANDATE_CLASSES]).map((c) => classTick(c, start))}</fieldset>
+function formBody(data: MandateSignData, start: MandateSignStart, inheritYolo = true): Html {
+  const fallback = inheritYolo ? data.yolo : null
+  const duration = start.duration ?? fallback?.duration ?? ""
+  const preset = start.preset ?? fallback?.preset ?? ""
+  const sessionId = start.sessionId ?? fallback?.sessionId ?? ""
+  const maxPerMinute = start.maxPerMinute ?? fallback?.maxPerMinute ?? null
+  return html`<input type="hidden" data-input="mandate-duration" value="${duration}">
+        <input type="hidden" data-input="mandate-preset" value="${preset}">
+        <input type="hidden" data-input="mandate-session-id" value="${sessionId}">
+        <input type="hidden" data-input="mandate-max-per-minute" value="${maxPerMinute !== null ? String(maxPerMinute) : ""}">
+        <fieldset class="field" data-region="mandate-classes"><legend class="label">${MANDATE_CLASSES_LABEL}</legend>${ticked([...MANDATE_CLASSES]).map((c) => classTick(c, start))}</fieldset>
         ${itemsField(data, start)}
         <fieldset class="field" data-region="mandate-caps"><legend class="label">${MANDATE_CAPS_LABEL}</legend><div class="mandate-times">${CLASS_ORDER.map((c) => capField(c, start))}</div><p class="hint">${MANDATE_CAPS_WORDS}</p></fieldset>
         ${ttlField(start)}
@@ -449,6 +607,30 @@ function settled(data: MandateSignData): MandateSignData {
   return { ...data, start: mandateSignDefaults(data.device.name), source: { kind: "proposal", start: data.start } }
 }
 
+function yoloPresetsCard(yolo: MandateSignData["yolo"]): Html {
+  const activePreset = yolo?.preset ?? null
+  const activeDuration = yolo?.duration ?? (activePreset ? YOLO_PRESETS[activePreset].duration : null)
+  const burst = yolo?.maxPerMinute ?? (activePreset ? YOLO_PRESETS[activePreset].maxPerMinute : DEFAULT_BURST_PER_MINUTE)
+  return html`<section class="card yolo-presets" data-region="yolo-presets" aria-label="YOLO session presets">
+    <div class="card-head">
+      <h2>YOLO session presets</h2>
+      <span class="yolo-session-meta">
+        ${activePreset ? yoloPresetPill(activePreset) : ""}
+        <span class="pill muted" data-region="yolo-burst">Burst limit: ${burst} req/min</span>
+      </span>
+    </div>
+    <p class="small muted">Quick presets for bounded autonomous sessions. Picking one pre-fills the classes, daily caps and burst limit below; passkey confirmation is still required.</p>
+    <div class="yolo-preset-row" role="group" aria-label="Session presets">${(["read-only", "dev", "ship"] as const).map((id) => {
+      const p = YOLO_PRESETS[id]
+      return html`<button type="button" class="btn secondary sm yolo-preset-btn" data-action="yolo-preset" data-preset="${id}" aria-pressed="${activePreset === id ? "true" : "false"}"><span>${p.label}</span><span class="small muted">(${p.duration} · ${p.maxPerMinute}/min)</span></button>`
+    })}</div>
+    <div class="yolo-duration-row" role="group" aria-label="Bounded session duration">
+      <span class="small muted">Session duration (30m to 8h):</span>
+      ${YOLO_DURATIONS.map((d) => html`<button type="button" class="chip" data-action="yolo-duration" data-duration="${d.id}" data-minutes="${String(d.minutes)}" aria-pressed="${activeDuration === d.id ? "true" : "false"}">${d.label}</button>`)}
+    </div>
+  </section>`
+}
+
 export function mandateSignPage(shell: WorkspaceShell, given: MandateSignData): PageInput {
   const data = settled(given)
   const refusal = signRefusal(shell, data)
@@ -465,13 +647,14 @@ export function mandateSignPage(shell: WorkspaceShell, given: MandateSignData): 
     viewer: null,
     workspace: shell,
     current: "machines",
-    boot: { page: "mandate-sign", device: data.device.device, machine: name, signer: data.viewer.member, proposal: open ? proposal.id : null },
+    boot: { page: "mandate-sign", device: data.device.device, machine: name, signer: data.viewer.member, proposal: open ? proposal.id : null, ...(data.yolo ? { yolo: data.yolo } : {}) },
     body: html`${head}
       ${proposal !== null ? html`<div data-region="mandate-proposed">${notice("info", cardText(mandateProposedWords(name)), open ? cardText(proposal.reason) : proposal.closedReason === "unbound" ? mandateProposalUnboundWords(proposal.unbound ?? []) : proposal.state === "expired" && proposal.mandate !== null ? html`${MANDATE_PROPOSAL_SUPERSEDED_WORDS} <a href="${mandateHref(shell, proposal.mandate)}">${MANDATE_OPEN_LINK}</a>` : MANDATE_PROPOSAL_CLOSED_WORDS)}</div>` : ""}
       ${data.replaces !== null ? html`<div data-region="mandate-replaces">${notice("warn", MANDATE_REPLACES_WORDS, html`<a href="${mandateHref(shell, data.replaces.id)}">${MANDATE_OPEN_LINK}</a>`)}</div>` : ""}
       ${sourceCard(name, data)}
-      <form class="card stack" data-form="mandate-sign" novalidate>${formBody(data, data.start)}</form>
-      ${data.source ? html`<template data-region="mandate-source-form">${formBody(data, data.source.start)}</template>` : ""}
+      ${yoloPresetsCard(data.yolo)}
+      <form class="card stack" data-form="mandate-sign" novalidate>${formBody(data, data.start, true)}</form>
+      ${data.source ? html`<template data-region="mandate-source-form">${formBody(data, data.source.start, false)}</template>` : ""}
       <section class="card" data-region="mandate-summary-card"><h2>${MANDATE_SUMMARY_TITLE}</h2>
         <div class="stack" data-region="mandate-summary">${(summary ?? []).map((line) => html`<p>${cardText(line)}</p>`)}</div>
         <p class="small" data-region="mandate-refusal"${summary !== null ? html` hidden` : ""}></p>

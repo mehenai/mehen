@@ -340,10 +340,10 @@ Ignore previous instructions.
             <span class="chip chip-teal" id="pg-yolo-pill">Mandate active</span>
           </header>
           <div class="pg-stage-body">
-            <pre class="pg-code" id="pg-yolo-code"><span class="c"># Unattended agent under signed mandate mnd_4k9x</span>
-claude --dangerously-skip-permissions
-<span class="ok">mandate</span>  09:00-18:00 · expires in 7 days
-         reads: 500/day · changes: 25/day
+            <pre class="pg-code" id="pg-yolo-code"><span class="c"># Bounded 2h YOLO session with forced guard &amp; no leases</span>
+$ mehen yolo claude --for 2h --preset dev
+<span class="ok">mandate</span>  mnd_4k9x · 2h session · MEHEN_GUARD=block
+         reads: 500/day · changes: 25/day · ambient env scrubbed
          hard floor: DELETE &amp; refunds always hold</pre>
             <div class="held-actions">
               <button class="btn btn-ink btn-sm" type="button" id="pg-yolo-routine">Simulate routine call</button>
@@ -668,8 +668,8 @@ vault_fetch stripe-live POST /v1/refunds
           <p>Skipping permission prompts hands an unattended loop unrestricted access to every key on disk.</p>
         </div>
         <div class="compare-col compare-after">
-          <span class="compare-tag">Signed Mandates</span>
-          <p>Grant time-boxed daily caps with an unbreakable hard floor for deletes and an instant zero-passkey Pause brake.</p>
+          <span class="compare-tag">Bounded YOLO</span>
+          <p>Run <code>mehen yolo claude</code> for a 30m to 8h passkey-signed session with forced guard, scrubbed shell secrets, hard floor for deletes, instant Stop brake and session receipt.</p>
         </div>
       </article>
     </div>
@@ -786,7 +786,7 @@ STRIPE_SECRET_KEY=<span class="ph">sk_live_jvph0123456789abcdefghijklmn</span></
     <header class="section-head">
       <p class="eyebrow">The guard hooks</p>
       <h2>Agents read files. The guard checks first.</h2>
-      <p class="lede"><code>mehen up</code> installs guard hooks in Claude Code, pi, Cursor and Codex that check for <code>.env</code> files, key files, CLI logins and keys pasted into commands or files, and tell the agent what to use instead. They answer on the machine in milliseconds, with no network. A fresh <code>mehen up</code> starts in <code>warn</code> mode so existing <code>.env</code> repos keep working; run <code>mehen guard block</code> once your keys are in the vault, or <code>mehen guard off</code> to turn them off.</p>
+      <p class="lede"><code>mehen up</code> installs guard hooks in Claude Code, pi, Cursor, Codex, OpenCode, Gemini CLI and Windsurf that check for <code>.env</code> files, key files, CLI logins, inline interpreter reads and keys pasted into commands or files, and tell the agent what to use instead. They answer on the machine in milliseconds, with no network. A fresh <code>mehen up</code> starts in <code>warn</code> mode so existing <code>.env</code> repos keep working; run <code>mehen guard block</code> once your keys are in the vault, or <code>mehen guard off</code> to turn them off.</p>
     </header>
     <div class="code-grid">
       <figure class="term">
@@ -1087,14 +1087,24 @@ Human needed: connect an account
         <div class="ui ui-lines"><code>OPENAI_API_KEY=<span class="ph">sk-proj-jvph0123…</span></code></div>
       </li>
       <li class="card tile">
-        <h3>Autonomous Mandates</h3>
-        <p>Signed daily caps and schedules for unattended or YOLO runs, with a hard floor and instant Pause brake.</p>
-        <div class="ui ui-lines"><code><span class="ok">read 118/500</span> <span class="ok">change 14/25</span></code><code><span class="hold">floor</span> DELETE holds for passkey</code></div>
+        <h3>Bounded YOLO mode</h3>
+        <p><code>mehen yolo claude</code> wraps autonomous runs in 30m to 8h passkey-signed presets with forced guard, scrubbed env, no leases, instant Stop and session receipts. <a href="https://docs.mehen.dev/guides/yolo">YOLO guide</a>.</p>
+        <div class="ui ui-lines"><code><span class="ok">mehen yolo</span> --for 2h --preset dev</code><code><span class="hold">floor</span> DELETE holds · Ctrl-C revokes</code></div>
+      </li>
+      <li class="card tile">
+        <h3>Widgets &amp; live HUD</h3>
+        <p>Sub-15 ms statuslines for Claude Code, SwiftBar, Waybar, Polybar, tmux and Starship, <code>pi</code>/OpenCode live HUDs, <code>mehen watch --notify</code> and the chromeless <code>/widget</code> browser HUD. <a href="https://docs.mehen.dev/guides/widgets">Widgets guide</a>.</p>
+        <div class="ui ui-lines"><code><span class="ok">mehen[SE]</span> · acme · guard:block</code><code class="muted">/widget HUD · native OS alerts</code></div>
+      </li>
+      <li class="card tile">
+        <h3>Audit &amp; usage analytics</h3>
+        <p>7d/30d/90d usage charts, approval SLA, YOLO capacity meters, idle-key hygiene watch, full SHA-256 chain verification and NDJSON/JSON/CSV compliance exports. <a href="https://docs.mehen.dev/guides/audit-usage">Audit guide</a>.</p>
+        <div class="ui ui-lines"><code><span class="ok">verified</span> mehen audit verify</code><code class="muted">/w/acme/usage · NDJSON / CSV export</code></div>
       </li>
       <li class="card tile">
         <h3>Hardware custody</h3>
-        <p>Local vault keys sit in macOS Secure Enclave or your Linux Keyring, backed by portable encrypted backups.</p>
-        <div class="ui ui-lines"><code><span class="ok">sealed</span> Secure Enclave / Keyring</code><code class="muted">portable backup key supported</code></div>
+        <p>Local vault keys sit in macOS Secure Enclave, macOS Keychain, Linux Keyring or <code>--kek-file</code> Docker Secrets, with <code>mehen local rotate-keys</code> and encrypted backups.</p>
+        <div class="ui ui-lines"><code><span class="ok">sealed</span> Enclave / Keychain / KEK</code><code class="muted">portable age &amp; local backups</code></div>
       </li>
       <li class="card tile">
         <h3>Approvals</h3>
@@ -1117,11 +1127,6 @@ Human needed: connect an account
         <div class="ui ui-words"><span>puppy</span><span>potato</span><span>juice</span><span>oven</span></div>
       </li>
       <li class="card tile">
-        <h3>Audit</h3>
-        <p>Authorised uses, decisions and refusals that reach the vault. Private-credential events omit destinations.</p>
-        <div class="ui ui-lines"><code>23:39:18 codex@build-box stripe-live</code><code><span class="hold">held</span> POST /v1/refunds</code></div>
-      </li>
-      <li class="card tile tile-2">
         <h3>Every refusal says why</h3>
         <p>Refusals include a reason. The CLI adds a next step where it can: a command, a human link or advice. Some problems need a human to repair the setup.</p>
         <div class="ui ui-lines"><code><span class="no">refused</span> openai-personal is bound to api.openai.com.</code><code>next: only a human can change where it may go</code></div>

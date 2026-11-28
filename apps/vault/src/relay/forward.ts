@@ -193,6 +193,8 @@ export type ForwardOptions = {
   // Called once, after the body has been streamed, with the items whose
   // value was found and scrubbed in the response.
   onEcho?: (items: string[]) => void
+  // Called on upstream 5xx, timeout, or network failure (never secrets or bodies).
+  onUpstreamError?: (info: { status: number | null; errorCode: string }) => void
   // Caller abort signal (for example, the incoming HTTP request's signal).
   signal?: AbortSignal
   // Outbound response-header timeout in milliseconds.
@@ -213,17 +215,27 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
   }
   const requestedTimeout = options.timeoutMs ?? RELAY_UPSTREAM_TIMEOUT_MS
   const timeoutMs = Math.min(Math.max(requestedTimeout, 1), MAX_RELAY_UPSTREAM_TIMEOUT_MS)
-  const timer = setTimeout(() => controller.abort(new Error("relay upstream timeout")), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new Error("relay upstream timeout"))
+  }, timeoutMs)
   let response: Response
   try {
     response = await upstreamFetch(upstreamRequest)
   } catch {
     options.signal?.removeEventListener("abort", onCallerAbort)
+    if (!options.signal?.aborted) {
+      options.onUpstreamError?.({ status: null, errorCode: timedOut ? "timeout" : "network" })
+    }
     if (isReadMethod(material.method)) throw new VaultError("upstream_failed", `Could not reach ${host}. Nothing was changed by the vault; retry later.`, { retryAfter: 5 })
     // A write may have been sent before the connection failed.
     throw new VaultError("upstream_failed", `Could not get an answer from ${host}. The request may have reached it: check whether it took effect before sending it again.`)
   } finally {
     clearTimeout(timer)
+  }
+  if (response.status >= 500 && response.status <= 599) {
+    options.onUpstreamError?.({ status: response.status, errorCode: `http_${response.status}` })
   }
   const coding = response.headers.get("content-encoding")?.trim().toLowerCase() ?? ""
   if (coding !== "" && !DECODED_CODINGS.includes(coding)) {

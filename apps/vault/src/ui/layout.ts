@@ -33,7 +33,7 @@ export type Viewer = { name: string; tenantName: string | null; role: "owner" | 
 
 export type Boot = { page: string; [key: string]: unknown }
 
-export type Current = "home" | "needs" | "credentials" | "machines" | "rules" | "projects" | "people" | "teams" | "connect-agent" | "audit" | "catalogue" | "settings" | "workspaces" | "account" | "operator" | "platforms"
+export type Current = "home" | "needs" | "credentials" | "machines" | "rules" | "projects" | "people" | "teams" | "connect-agent" | "audit" | "usage" | "catalogue" | "settings" | "workspaces" | "account" | "operator" | "platforms"
 
 // Rail links to surfaces whose routes other lanes add; off until they exist.
 export type ShellLinks = { credentials?: boolean; catalogue?: boolean; settings?: boolean }
@@ -64,6 +64,9 @@ export type PageInput = {
   // A page about the account itself, outside every workspace (the picker,
   // the account page): the focus shell with the account's links.
   account?: AccountShell
+  // Chromeless live HUD shell (/widget): no rail, top bar or tab bar,
+  // sized for a 360 to 420 px popup or pinned tab under the same strict CSP.
+  chromeless?: boolean
 }
 
 type NavItem = { id: Current; label: string; icon: IconName; href: string }
@@ -184,8 +187,9 @@ function navHref(shell: WorkspaceShell, item: WorkspaceNavItem): string {
 }
 
 // People is current on the Teams page too: Teams is its segment.
+// Activity is current on Usage too: Usage is its segment.
 function navCurrent(item: WorkspaceNavItem, page: PageInput): boolean {
-  return page.current === item.key || (item.key === "people" && page.current === "teams")
+  return page.current === item.key || (item.key === "people" && page.current === "teams") || (item.key === "audit" && page.current === "usage")
 }
 
 function workspaceLink(shell: WorkspaceShell, item: WorkspaceNavItem, page: PageInput, withIcon: boolean): Html {
@@ -273,6 +277,14 @@ function peopleSegments(shell: WorkspaceShell, page: PageInput): Html {
   return html`<nav class="segments" aria-label="People and teams" data-region="people-segments">${segment("people", "People", "/people")}${segment("teams", "Teams", "/teams")}</nav>`
 }
 
+// Activity and Usage are one place with two segments: on either page, a
+// two-segment control at the top of the page, while both are served.
+function activitySegments(shell: WorkspaceShell, page: PageInput): Html {
+  if ((page.current !== "audit" && page.current !== "usage") || !shell.pages.includes("audit") || !shell.pages.includes("usage")) return html``
+  const segment = (key: "audit" | "usage", label: string, path: string) => html`<a href="${workspaceHref(shell.identity.workspace.slug, path)}"${page.current === key ? html` aria-current="page"` : ""}>${label}</a>`
+  return html`<nav class="segments" aria-label="Activity and usage" data-region="activity-segments">${segment("audit", "Activity", "/audit")}${segment("usage", "Usage", "/usage")}</nav>`
+}
+
 // The boot payload's `shell`: what the client keys its caches and checks
 // its calls by. Built from the resolver's identity only.
 export type ShellBoot = { origin: string; account: string; workspace: { id: string; slug: string; name: string }; pages: string[]; reads: string[] }
@@ -315,7 +327,7 @@ function focusTop(viewer: Viewer | null): Html {
 // The tiles the palette may show, as <template>s the client clones: every
 // brand mark and the kind, machine and action icons. Nothing else in the
 // palette is markup; the client builds the rest from text.
-const PALETTE_ICONS: IconName[] = ["key", "link", "badge", "lock", "braces", "mail", "desktop", "tower", "laptop", "phone", "watch", "bell", "grid", "sliders", "list", "book", "users", "terminal", "snowflake", "sparkle"]
+const PALETTE_ICONS: IconName[] = ["key", "link", "badge", "lock", "braces", "mail", "desktop", "tower", "laptop", "phone", "watch", "bell", "grid", "sliders", "list", "chart", "book", "users", "terminal", "snowflake", "sparkle"]
 
 function paletteTiles(): Html {
   return html`<div data-region="palette-tiles" hidden>${BRAND_SLUGS.map((slug) => html`<template data-tile="brand:${slug}">${brandLogo(slug)}</template>`)}${PALETTE_ICONS.map((name) => html`<template data-tile="icon:${name}">${icon(name)}</template>`)}</div>`
@@ -394,15 +406,17 @@ function mainBlock(page: PageInput): Html {
       : page.account !== undefined
         ? { ...page.boot, signedIn: { origin: page.account.origin, account: page.account.account } }
         : page.boot
-  return html`<main id="app" class="page${page.wide ? " wide" : ""}" data-boot="${escapeDeceptiveJson(JSON.stringify(boot))}">
+  const cls = page.chromeless === true ? "hud-page" : `page${page.wide ? " wide" : ""}`
+  return html`<main id="app" class="${cls}" data-boot="${escapeDeceptiveJson(JSON.stringify(boot))}">
 
 ${page.policyRules !== undefined ? policyRulesLine(page.policyRules) : ""}<div id="notice" class="notice" role="alert" aria-live="assertive" hidden></div>
-${page.workspace !== undefined && page.focus !== true ? peopleSegments(page.workspace, page) : ""}
+${page.workspace !== undefined && page.focus !== true ? html`${peopleSegments(page.workspace, page)}${activitySegments(page.workspace, page)}` : ""}
 ${page.body}
 </main>`
 }
 
 function documentShell(input: PageInput, focus: boolean): Html {
+  if (input.chromeless === true) return mainBlock(input)
   const workspace = input.workspace
   if (workspace !== undefined && !focus) {
     return html`<div class="frame">
@@ -451,8 +465,9 @@ export function documentTitle(input: Pick<PageInput, "title" | "workspace">): st
 }
 
 export function renderDocument(input: PageInput): Html {
-  const focus = input.focus === true || (input.viewer === null && input.workspace === undefined)
-  const bodyClass = [focus ? "focus" : "app", input.bar ? "has-bar" : ""].filter(Boolean).join(" ")
+  const chromeless = input.chromeless === true
+  const focus = chromeless || input.focus === true || (input.viewer === null && input.workspace === undefined)
+  const bodyClass = chromeless ? "hud" : [focus ? "focus" : "app", input.bar ? "has-bar" : ""].filter(Boolean).join(" ")
   const shell = documentShell(input, focus)
   return html`<!doctype html>
 <html lang="en-GB">
@@ -473,7 +488,7 @@ export function renderDocument(input: PageInput): Html {
 <script type="module" src="/assets/app.js"></script>
 </head>
 <body class="${bodyClass}">
-${!focus || input.account !== undefined ? html`<a class="skip" href="#app">Skip to content</a>\n` : ""}${shell}
+${!chromeless && (!focus || input.account !== undefined) ? html`<a class="skip" href="#app">Skip to content</a>\n` : ""}${shell}
 </body>
 </html>
 `

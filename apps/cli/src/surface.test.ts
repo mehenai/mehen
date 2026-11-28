@@ -22,7 +22,7 @@ const forbidden = /(?:^|[^a-z])(?:recovery|recover|reset(?!-env)|passkeys?|web[-
 const words = (text: string): string => text.replace(/([a-z])([A-Z])/g, "$1 $2")
 
 test("no command, flag or MCP tool mentions recovery, reset, passkeys or web sessions", async () => {
-  expect(Object.keys(COMMANDS)).toEqual(["up", "setup", "update", "enrol", "status", "whoami", "doctor", "ls", "show", "templates", "check", "request", "connect", "wait", "pending", "policy", "mandate", "fetch", "plan", "fill", "push", "adopt", "workload", "backup", "serve", "hook", "guard", "revoke", "freeze", "guide", "version"])
+  expect(Object.keys(COMMANDS)).toEqual(["up", "setup", "update", "enrol", "status", "whoami", "doctor", "ls", "show", "templates", "check", "request", "connect", "wait", "pending", "policy", "mandate", "yolo", "audit", "usage", "watch", "widget", "fetch", "plan", "fill", "push", "adopt", "workload", "backup", "serve", "local", "hook", "guard", "revoke", "freeze", "guide", "version"])
   for (const [name, command] of Object.entries(COMMANDS)) {
     expect(words(name)).not.toMatch(forbidden)
     expect(command.spec.usage).not.toMatch(forbidden)

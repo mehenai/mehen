@@ -70,6 +70,7 @@ import { consoleGallery } from "../src/ui/console-gallery.ts"
 import { policyRulesGallery } from "../src/ui/policy-rules-gallery.ts"
 import { postureGallery } from "../src/ui/posture-gallery.ts"
 import { mandatesGallery } from "../src/ui/mandates-gallery.ts"
+import { usageHudGallery } from "../src/ui/usage-hud-gallery.ts"
 import { CHROME_CANDIDATES, type Cdp, findChrome, launchChrome } from "./chrome.ts"
 import { type EvaluateReply, GALLERY_ENTRY_META, type LayoutBaselineEntry, type LayoutFinding, type LayoutIssue, type NavigateReply, acceptProbe, baselineKey, checkMeasured, checkNavigation, compareBaseline } from "./ui-layout-gate.ts"
 
@@ -760,6 +761,8 @@ function entries(): Entry[] {
     ...postureGallery(),
     // What a machine may do without asking, its pages and its card (src/ui/mandates-gallery.ts).
     ...mandatesGallery(),
+    // Usage analytics dashboard, chromeless /widget live HUD, and YOLO session states.
+    ...usageHudGallery(),
     // The workspace settings pages (src/ui/settings-gallery.ts).
     ...settingsGallery(),
     // The operator's and platform admins' consoles (src/ui/console-gallery.ts).

@@ -13,7 +13,7 @@ function brandMark(name: "coil" | "coil-s"): string {
 
 describe("icons", () => {
   it("renders every interface glyph as an inline svg with no script or handler", () => {
-    expect(ICON_NAMES.length).toBe(48)
+    expect(ICON_NAMES.length).toBe(49)
     for (const name of ICON_NAMES) {
       const out = icon(name).value
       expect(out.startsWith('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor"')).toBe(true)

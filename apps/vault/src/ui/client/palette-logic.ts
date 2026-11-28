@@ -92,6 +92,7 @@ const ACTIONS: readonly { title: string; sub: string; href: string | null; works
   { title: "People", sub: "Members, invitations and teams", href: null, workspace: { page: "people", path: "/people" }, icon: "users", keywords: "members invite invitations teams roles colleagues" },
   { title: "Connect an agent", sub: "The line to paste into your agent", href: null, workspace: { page: "connect-agent", path: "/connect-agent" }, icon: "terminal", keywords: "enrol machine new agent setup install" },
   { title: "Audit", sub: "Every use, approval and change, as sentences", href: "/audit", workspace: { page: "audit", path: "/audit", title: "Activity" }, icon: "list", keywords: "log history audit activity" },
+  { title: "Usage", sub: "Calls, approval speed, mandates and credential hygiene", href: null, workspace: { page: "usage", path: "/usage" }, icon: "chart", keywords: "usage analytics metrics charts sparklines sla hygiene idle yolo" },
   { title: "Switch appearance", sub: "Cycle light, dark and system themes", href: "/account#appearance", workspace: null, icon: "sparkle", keywords: "theme appearance dark light system papyrus lapis midnight mode", command: "theme-toggle" },
   { title: "Docs", sub: "The docs site: guides, concepts, reference and security", href: "/docs", workspace: null, icon: "book", keywords: "documentation help guide manual readme" },
 ]

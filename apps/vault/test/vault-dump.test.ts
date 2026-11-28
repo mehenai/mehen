@@ -193,8 +193,11 @@ describe("vaultbackup.restore from a dump", () => {
     expect(await invoke(tenant, "vaultbackup.restart", { intent }).then(() => "answered", (error: Error) => error.message)).toBe("vault restore")
     expect(await value(tenant, "vaultbackup.restored", record)).toEqual({ recorded: true })
     const after = await inAccess(tenant, snapshot)
-    // Row for row, but for what the restore itself added: its audit event and the record of the intent it staged.
-    const added = (name: string, row: string) => name === "audit" ? row.includes('"action":"system.restore"') : name === "tenant_state" && row.includes('"key":"vault_restore_staged"')
+    // Row for row, but for what the restore itself added: its audit event, its usage rollup row, and the record of the intent it staged.
+    const added = (name: string, row: string) =>
+      name === "audit" ? row.includes('"action":"system.restore"')
+        : name === "usage_daily" ? row.includes('"actor":"operator:alex"')
+        : name === "tenant_state" && row.includes('"key":"vault_restore_staged"')
     expect({ ...after, tables: after.tables.map((table) => ({ ...table, rows: table.rows.filter((row) => !added(table.name, row)) })) }).toEqual(before)
     expect(await value(tenant, "vaultbackup.restored", record)).toEqual({ recorded: true })
     await inAccess(tenant, async (ctx) => {

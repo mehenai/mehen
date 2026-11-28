@@ -7,6 +7,9 @@
 //   secure-enclave  a Mac with the mehen-se helper: the keys sealed to a
 //                   Secure Enclave key-agreement key (keys.sealed.json, and
 //                   the enclave's wrapped key blob in se-root.key)
+//   keychain        a Mac without a reachable Secure Enclave (Intel/VM/CI):
+//                   the keys stored in the login Keychain via mehen-se
+//                   (keychain-store/load/delete, marker in keys.keychain)
 //   keyring         Linux with secret-tool and a session bus: one item in the
 //                   Secret Service, found by the vault's own id (service
 //                   mehen-local, vault-id <id>), which keys.keyring in the
@@ -16,8 +19,8 @@
 // The keys are opened once at start and held in memory. A keys.json from an
 // earlier start is moved into the better custody, checked by reading it
 // back, then removed. New keys are made only for a vault that is new: one
-// with no enclave key, no keyring item and no data. Anything else without
-// its keys refuses to start, since new keys could never open what is there.
+// with no enclave key, no keychain/keyring item and no data. Anything else
+// without its keys refuses to start, since new keys could never open what is there.
 
 import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { userInfo } from "node:os"
@@ -25,7 +28,7 @@ import { join } from "node:path"
 import { CliError } from "../../cli/src/errors.ts"
 import { DISK, type Disk, removeDurably, replaceDurably } from "./durable.ts"
 
-export type Custody = "secure-enclave" | "keyring" | "kek-file" | "file"
+export type Custody = "secure-enclave" | "keychain" | "keyring" | "kek-file" | "file"
 export type VaultSecrets = { ROOT_KEYS: string; SEAL_PRIVATE_JWK: string }
 
 // What the choice depends on, given rather than read so a test can stand
@@ -40,11 +43,14 @@ export type CustodyHost = {
   secretTool?: string | null
   strict?: boolean
   kekFile?: string | null
+  preferKeychain?: boolean
 }
 
 export const KEYS_FILE = "keys.json"
 export const SEALED_FILE = "keys.sealed.json"
 export const ENCLAVE_KEY_FILE = "se-root.key"
+export const KEYCHAIN_MARKER = "keys.keychain"
+export const KEYCHAIN_SERVICE = "mehen-local"
 export const KEYRING_MARKER = "keys.keyring"
 export const KEYRING_SERVICE = "mehen-local"
 
@@ -362,6 +368,52 @@ function enclaveCustodian(dataDir: string, helper: string, env: Record<string, s
   }
 }
 
+function keychainCustodian(dataDir: string, helper: string, env: Record<string, string | undefined>, disk: Disk, vaultId: string): Custodian {
+  const marker = join(dataDir, KEYCHAIN_MARKER)
+  const itemArgs = ["--service", KEYCHAIN_SERVICE, "--account", vaultId]
+  return {
+    custody: "keychain",
+    async read() {
+      try {
+        const text = await runTool(helper, ["keychain-load", ...itemArgs], null, env)
+        return text.trim() === "" ? null : text
+      } catch (error) {
+        if (error instanceof ToolError && error.exitCode === 1 && (error.stderr.trim() === "" || /not found|errsecitemnotfound/i.test(error.stderr))) {
+          return null
+        }
+        throw error
+      }
+    },
+    async write(text) {
+      replaceDurably(disk, marker, `${JSON.stringify({ service: KEYCHAIN_SERVICE, vaultId } satisfies KeyringMarker)}\n`)
+      await runTool(helper, ["keychain-store", ...itemArgs], text, env)
+    },
+    async discard() {
+      removeDurably(disk, marker)
+      await runTool(helper, ["keychain-delete", ...itemArgs], null, env).catch(() => undefined)
+    },
+    async found() {
+      return null
+    },
+  }
+}
+
+function readKeychainMarker(dataDir: string): KeyringMarker {
+  const path = join(dataDir, KEYCHAIN_MARKER)
+  const raw = readPrivateFile(path)
+  let value: unknown
+  try {
+    value = raw === null ? null : JSON.parse(raw)
+  } catch {
+    value = null
+  }
+  const { service, vaultId } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>
+  if (service === KEYCHAIN_SERVICE && typeof vaultId === "string" && VAULT_ID.test(vaultId)) return { service, vaultId }
+  throw new CliError("failed", `${path} does not name this vault's Keychain item, so the vault will not start.`, {
+    say: `Restore ${KEYCHAIN_MARKER} from a backup of the data directory so the vault can locate its macOS Keychain item.`,
+  })
+}
+
 // The item is stored with the vault's id and the path it was made at; it is
 // read by the id alone, so a moved data directory still finds it, and the
 // path is how a start with keys.keyring missing learns there is one. The
@@ -459,10 +511,30 @@ function configuredKekFile(host: CustodyHost): string | null {
 }
 
 // The best custody this host offers, or null for keys.json.
-async function chooseCustodian(dataDir: string, host: CustodyHost, disk: Disk, vaultId: string | null): Promise<Custodian | null> {
+async function chooseCustodian(
+  dataDir: string,
+  host: CustodyHost,
+  disk: Disk,
+  vaultId: string | null,
+  held: Exclude<Custody, "file"> | null = null,
+): Promise<Custodian | null> {
   const kekFile = configuredKekFile(host)
   if (kekFile !== null) return kekFileCustodian(dataDir, kekFile, disk)
-  if (host.platform === "darwin" && host.helper !== null && (await helperWorks(host.helper, host.env))) return enclaveCustodian(dataDir, host.helper, host.env, disk)
+  if (host.platform === "darwin" && host.helper !== null) {
+    if (held === "keychain") {
+      return keychainCustodian(dataDir, host.helper, host.env, disk, vaultId ?? b64url(crypto.getRandomValues(new Uint8Array(18))))
+    }
+    const wantsKeychain = host.preferKeychain === true || host.env.MEHEN_CUSTODY === "keychain" || host.env.MEHEN_SERVE_CUSTODY === "keychain"
+    if (held !== "secure-enclave" && wantsKeychain) {
+      return keychainCustodian(dataDir, host.helper, host.env, disk, vaultId ?? b64url(crypto.getRandomValues(new Uint8Array(18))))
+    }
+    if (await helperWorks(host.helper, host.env)) {
+      return enclaveCustodian(dataDir, host.helper, host.env, disk)
+    }
+    if (held !== "secure-enclave") {
+      return keychainCustodian(dataDir, host.helper, host.env, disk, vaultId ?? b64url(crypto.getRandomValues(new Uint8Array(18))))
+    }
+  }
   if (host.platform === "linux" && host.env.DBUS_SESSION_BUS_ADDRESS) {
     const tool = host.secretTool !== undefined ? host.secretTool : findTrustedSecretTool()
     if (tool) return keyringCustodian(dataDir, tool, host.env, disk, vaultId ?? b64url(crypto.getRandomValues(new Uint8Array(18))))
@@ -473,16 +545,20 @@ async function chooseCustodian(dataDir: string, host: CustodyHost, disk: Disk, v
 // Which custody already holds this vault's keys, by the files that say so.
 function heldBy(dataDir: string): Exclude<Custody, "file"> | null {
   const sealedPath = join(dataDir, SEALED_FILE)
+  const keychainPath = join(dataDir, KEYCHAIN_MARKER)
   const markerPath = join(dataDir, KEYRING_MARKER)
   const keysPath = join(dataDir, KEYS_FILE)
   assertPrivateFile(sealedPath)
+  assertPrivateFile(keychainPath)
   assertPrivateFile(markerPath)
   assertPrivateFile(keysPath)
   const sealed = existsSync(sealedPath)
+  const keychain = existsSync(keychainPath)
   const keyring = existsSync(markerPath)
-  if (sealed && keyring) {
-    throw new CliError("failed", `The vault in ${dataDir} says its keys are both sealed and in the keyring, so it will not guess which.`, {
-      say: `Remove whichever of ${SEALED_FILE} and ${KEYRING_MARKER} is stale, then start the vault again.`,
+  const count = (sealed ? 1 : 0) + (keychain ? 1 : 0) + (keyring ? 1 : 0)
+  if (count > 1) {
+    throw new CliError("failed", `The vault in ${dataDir} has multiple custody markers (${SEALED_FILE}, ${KEYCHAIN_MARKER}, ${KEYRING_MARKER}), so it will not guess which.`, {
+      say: `Remove whichever custody marker file is stale, then start the vault again.`,
     })
   }
   if (sealed) {
@@ -490,6 +566,7 @@ function heldBy(dataDir: string): Exclude<Custody, "file"> | null {
     if (raw !== null && parseKekEnvelope(raw) !== null) return "kek-file"
     return "secure-enclave"
   }
+  if (keychain) return "keychain"
   return keyring ? "keyring" : null
 }
 
@@ -512,6 +589,7 @@ export function storedData(dataDir: string, hasAccount: boolean): string[] {
 
 const CUSTODY_WORDS: Record<Exclude<Custody, "file">, string> = {
   "secure-enclave": "sealed by this Mac's Secure Enclave",
+  keychain: "in this Mac's login Keychain",
   keyring: "in the login keyring",
   "kek-file": "wrapped by a KEK file",
 }
@@ -520,9 +598,11 @@ function unreachable(held: Exclude<Custody, "file">, dataDir: string, detail: st
   const say =
     held === "secure-enclave"
       ? "Start it with a mehen that carries the mehen-se helper (a released build, or MEHEN_SE_PATH in a development build), on the Mac that sealed the keys, outside any sandbox that blocks the Secure Enclave."
-      : held === "kek-file"
-        ? "Provide the 0400/0600 32-byte KEK file that wrapped keys.sealed.json via --kek-file or MEHEN_SERVE_KEK_FILE."
-        : "Start it in a session with the login keyring unlocked and DBUS_SESSION_BUS_ADDRESS set, with secret-tool (libsecret) installed."
+      : held === "keychain"
+        ? "Start it with the mehen-se helper on the Mac whose login Keychain holds the vault item, with the login Keychain unlocked."
+        : held === "kek-file"
+          ? "Provide the 0400/0600 32-byte KEK file that wrapped keys.sealed.json via --kek-file or MEHEN_SERVE_KEK_FILE."
+          : "Start it in a session with the login keyring unlocked and DBUS_SESSION_BUS_ADDRESS set, with secret-tool (libsecret) installed."
   return new CliError("not_available", `The vault's keys are ${CUSTODY_WORDS[held]} (${dataDir}), and ${detail}, so the vault will not start. It never makes new keys in their place.`, { say })
 }
 
@@ -562,7 +642,7 @@ async function keep(custodian: Custodian, secrets: VaultSecrets): Promise<boolea
 
 function strictRefusal(dataDir: string, detail: string): CliError {
   return new CliError("not_available", `Strict custody is enabled for ${dataDir}, and ${detail}; refusing to fall back to plaintext ${KEYS_FILE}.`, {
-    say: "Run with a reachable Secure Enclave (macOS), an unlocked login keyring with system secret-tool (Linux), or a 0400/0600 32-byte KEK file (MEHEN_SERVE_KEK_FILE), or start without --custody=strict.",
+    say: "Run with a reachable Secure Enclave or Keychain (macOS), an unlocked login keyring with system secret-tool (Linux), or a 0400/0600 32-byte KEK file (MEHEN_SERVE_KEK_FILE), or start without --custody=strict.",
   })
 }
 
@@ -578,16 +658,19 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
   const strict = host.strict === true
   const keysPath = join(dataDir, KEYS_FILE)
   const held = heldBy(dataDir)
-  let custodian = await chooseCustodian(dataDir, host, disk, held === "keyring" ? readMarker(dataDir).vaultId : null)
+  const markerVaultId = held === "keyring" ? readMarker(dataDir).vaultId : held === "keychain" ? readKeychainMarker(dataDir).vaultId : null
+  let custodian = await chooseCustodian(dataDir, host, disk, markerVaultId, held)
 
   if (held !== null) {
     if (custodian?.custody !== held) {
       const detail =
         held === "secure-enclave"
           ? "the helper is missing or cannot reach the enclave here"
-          : held === "kek-file"
-            ? "MEHEN_SERVE_KEK_FILE is not set"
-            : "the keyring cannot be reached here"
+          : held === "keychain"
+            ? "the mehen-se helper is missing or Keychain cannot be reached here"
+            : held === "kek-file"
+              ? "MEHEN_SERVE_KEK_FILE is not set"
+              : "the keyring cannot be reached here"
       throw unreachable(held, dataDir, detail)
     }
     let text: string | null
@@ -598,9 +681,12 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
       throw unreachable(held, dataDir, `they could not be opened (${error instanceof Error ? error.message : String(error)})`)
     }
     if (text === null) {
-      // keys.keyring is written before the item: a move that stopped
-      // between the two still has keys.json, and carries on from it.
-      if (!existsSync(keysPath)) throw unreachable(held, dataDir, "the keyring has no item with the id keys.keyring names")
+      // Marker is written before the item: a move that stopped between the two
+      // still has keys.json, and carries on from it.
+      if (!existsSync(keysPath)) {
+        const missingDetail = held === "keychain" ? `the Keychain has no item with the id ${KEYCHAIN_MARKER} names` : "the keyring has no item with the id keys.keyring names"
+        throw unreachable(held, dataDir, missingDetail)
+      }
       const existing = readKeysFile(keysPath)
       if (!(await keep(custodian, existing))) {
         if (strict) throw strictRefusal(dataDir, "the keys could not be stored in hardware/keyring custody")
@@ -668,8 +754,8 @@ export async function saveSecrets(dataDir: string, host: CustodyHost, custody: C
     if (!same(back, secrets)) throw new CliError("failed", `Could not verify rotated keys written to ${keysPath}.`, { say: "Restore the data directory from a backup and try again." })
     return
   }
-  const vaultId = custody === "keyring" ? readMarker(dataDir).vaultId : null
-  const custodian = await chooseCustodian(dataDir, host, disk, vaultId)
+  const vaultId = custody === "keyring" ? readMarker(dataDir).vaultId : custody === "keychain" ? readKeychainMarker(dataDir).vaultId : null
+  const custodian = await chooseCustodian(dataDir, host, disk, vaultId, custody)
   if (!custodian || custodian.custody !== custody) {
     throw unreachable(custody, dataDir, "the active custody could not be reached to store rotated keys")
   }

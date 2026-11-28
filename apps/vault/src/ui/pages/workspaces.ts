@@ -14,7 +14,7 @@ import { mandateStrip } from "./mandates.ts"
 import { POSTURE_CARD_ID } from "../posture-card.ts"
 import { NUDGE_CARD_TITLE, NUDGE_CHANGE_LINK, NUDGE_NOT_NOW_BUTTON, nudgeWords } from "../wording.ts"
 import { agentSetup, restrictionUntil } from "../client/people-logic.ts"
-import { type GetStartedItem, cardText, copyBox, emptyState, getStarted, notice, pageHead, pill } from "../components.ts"
+import { type ActivityDay, type GetStartedItem, cardText, copyBox, emptyState, getStarted, notice, pageHead, pill, sparkline } from "../components.ts"
 import { type Html, html } from "../html.ts"
 import { type IconName, icon } from "../icons.ts"
 import { inboxRow, inboxRowOf } from "../inbox-row.ts"
@@ -36,6 +36,13 @@ export const WORKSPACE_NOT_FOUND_HEADING = "There is no workspace page here"
 // may not invite) and `settings` until its read is served. A read that
 // failed is null too, and its card says so instead of claiming a zero.
 export type HomeCustody = "secure-enclave" | "keyring" | "keychain" | "kek-file" | "file" | "cloud"
+
+export type HomeActivity = {
+  days: readonly ActivityDay[]
+  total: number
+  denied: number
+  held: number
+}
 
 export type HomeData = {
   viewer: Viewer
@@ -61,6 +68,8 @@ export type HomeData = {
   custody?: HomeCustody
   // Workspace backup recipients read (/backup/recipients), null or absent when unread.
   backups?: BackupStatus | null
+  // 7-day usage summary strip (/usage?days=7), null or absent when unread.
+  activity?: HomeActivity | null
 }
 
 function frozenNotice(shell: WorkspaceShell, settings: WorkspaceSettingsView | null): Html {
@@ -317,20 +326,50 @@ function getStartedCard(shell: WorkspaceShell, data: HomeData): Html {
   return getStarted({ workspace: shell.identity.workspace.id, sub: `${STEP_WORDS[items.length] ?? `${items.length} short steps`}. This card goes away when they are done.`, items })
 }
 
+function homeActivityStrip(shell: WorkspaceShell, activity: HomeActivity | null | undefined): Html {
+  const slug = shell.identity.workspace.slug
+  const hasUsage = shell.pages.includes("usage")
+  if (!hasUsage && (activity === undefined || activity === null)) return html``
+  const href = workspaceHref(slug, hasUsage ? "/usage" : "/audit")
+  const emptyDays: ActivityDay[] = Array.from({ length: 7 }, () => ({ allowed: 0, approved: 0, refused: 0 }))
+  const days = activity !== undefined && activity !== null && activity.days.length > 0 ? activity.days : emptyDays
+  const summaryText =
+    activity !== undefined && activity !== null
+      ? `${activity.total.toLocaleString("en-GB")} call${activity.total === 1 ? "" : "s"} in the last 7 days`
+      : "View 7-day call trends, approval speed and credential hygiene."
+  const badges =
+    activity !== undefined && activity !== null
+      ? html`${activity.denied > 0 ? html` ${pill(`${activity.denied} denied`, "danger", false)}` : ""}${activity.held > 0 ? html` ${pill(`${activity.held} held`, "warn", false)}` : ""}`
+      : html``
+  return html`<section class="card home-activity-strip" data-region="home-activity">
+    <div class="home-activity-meta">
+      <h2>Last 7 days</h2>
+      <p class="small muted">${summaryText}${badges}</p>
+    </div>
+    <div class="home-activity-viz">
+      ${sparkline(days)}
+      <a class="more-link" href="${href}">${hasUsage ? "Usage" : "Activity"}${icon("chevronRight")}</a>
+    </div>
+  </section>`
+}
+
 // The workspace's home: the frozen notice when it is frozen, what needs
 // you here (or Get started first when Needs you is empty and onboarding is
-// still open), credentials that ask often, KPI counts, and Security posture.
+// still open), credentials that ask often, KPI counts, 7-day activity strip
+// and Security posture.
 export function workspaceHomePage(shell: WorkspaceShell, data?: HomeData): PageInput {
   const slug = shell.identity.workspace.slug
   // While Get started shows its first step undone, that step is the way to
   // connect; the header offers no second one beside it.
   const first = data !== undefined ? getStartedItems(shell, data)[0] : undefined
   const stepShown = first !== undefined && first.label === CONNECT_LABEL && !first.done
-  const agent = shell.pages.includes("connect-agent") && !stepShown ? html`<a class="btn secondary" href="${workspaceHref(slug, "/connect-agent")}">${icon("terminal")}<span>Connect an agent</span></a>` : undefined
+  const agent = shell.pages.includes("connect-agent") && !stepShown ? html`<a class="btn secondary" href="${workspaceHref(slug, "/connect-agent")}">${icon("terminal")}<span>Connect an agent</span></a>` : html``
+  const popout = data !== undefined ? html`<button type="button" class="btn secondary sm" data-action="popout-hud" data-href="/widget">${icon("external")}<span>Pop out HUD</span></button>` : html``
+  const hasActions = agent.value !== "" || popout.value !== ""
   const head = pageHead({
     title: cardText(shell.identity.workspace.name),
     lead: html`<span class="workspace-head-lead"><span class="workspace-identity">${identityLine(shell.identity)}</span>${originBadge(shell, data)}</span>`,
-    actions: agent,
+    actions: hasActions ? html`${popout}${agent}` : undefined,
   })
   if (data === undefined) {
     return { title: "Home", viewer: null, workspace: shell, current: "home", boot: { page: "workspace-home" }, body: head }
@@ -343,7 +382,7 @@ export function workspaceHomePage(shell: WorkspaceShell, data?: HomeData): PageI
     workspace: shell,
     current: "home",
     boot: { page: "workspace-home" },
-    body: html`${head}${frozenNotice(shell, data.settings)}${onboardingFirst ? started : ""}${needsCard(shell, data.inbox, data.now)}${mandateStrip(shell, data.mandateMachines ?? null, data.mandateResume ?? null)}${nudgeCard(shell, data.nudges)}${onboardingFirst ? "" : started}${summaries(shell, data)}${securityPostureCard(shell, data)}`,
+    body: html`${head}${frozenNotice(shell, data.settings)}${onboardingFirst ? started : ""}${needsCard(shell, data.inbox, data.now)}${mandateStrip(shell, data.mandateMachines ?? null, data.mandateResume ?? null)}${nudgeCard(shell, data.nudges)}${onboardingFirst ? "" : started}${summaries(shell, data)}${homeActivityStrip(shell, data.activity)}${securityPostureCard(shell, data)}`,
   }
 }
 

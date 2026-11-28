@@ -73,7 +73,7 @@ const RECOVERY_FIRST: AccountSession = { ...NEW_ACCOUNT, recoverySetupRequired: 
 const ALL_ACCOUNT_PAGES: readonly AccountPageKey[] = ["workspaces", "needs-you", "account"]
 // Every page the workspace shell can link to: the seven of the rail and
 // the More sheet's Teams, Connect an agent and Settings.
-const ALL_PAGES: readonly WorkspacePageKey[] = ["home", "needs", "credentials", "projects", "machines", "people", "teams", "connect-agent", "audit", "settings", "asks"]
+const ALL_PAGES: readonly WorkspacePageKey[] = ["home", "needs", "credentials", "projects", "machines", "people", "teams", "connect-agent", "audit", "usage", "settings", "asks"]
 
 function identity(m: MembershipView): ShellIdentity {
   return { origin: GALLERY_ORIGIN, account: ACCOUNT, workspace: m.workspace }
@@ -278,6 +278,20 @@ function home(overrides: Partial<HomeData> = {}): HomeData {
     invites: PEOPLE_INVITES,
     settings: null,
     now: GALLERY_NOW,
+    activity: {
+      days: [
+        { allowed: 22, approved: 2, refused: 0 },
+        { allowed: 31, approved: 1, refused: 1 },
+        { allowed: 18, approved: 0, refused: 0 },
+        { allowed: 40, approved: 3, refused: 0 },
+        { allowed: 27, approved: 2, refused: 1 },
+        { allowed: 35, approved: 1, refused: 0 },
+        { allowed: 29, approved: 2, refused: 0 },
+      ],
+      total: 215,
+      denied: 2,
+      held: 11,
+    },
     ...overrides,
   }
 }

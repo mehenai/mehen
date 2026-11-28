@@ -57,6 +57,21 @@ function refuseFillChange(ctx: VaultContext, row: WorkspaceDeviceRow, after: Wor
   refuseFillOnlyMachine(after.modes)
   refuseFillForOldCli({ name: row.name, lastCliVersion: row.last_cli_version }, WorkspaceDeviceScopeSchema.parse(JSON.parse(row.scope)).modes, after.modes)
 }
+// Workspace-wide auditRead scope is strictly opt-in for an active owner or
+// admin's own machine, never for a regular member, guest, or team machine.
+function refuseAuditReadForOwner(ctx: VaultContext, ownerKind: "member" | "team", ownerId: string, after: WorkspaceDeviceScope): void {
+  if (after.auditRead !== true) return
+  if (ownerKind !== "member") {
+    throw new VaultError("forbidden", "A team machine cannot hold workspace audit read scope.")
+  }
+  const owner = accessState(ctx).members.find((m) => m.id === ownerId)
+  if (!owner || owner.status !== "active" || (owner.standing.effectiveRole !== "owner" && owner.standing.effectiveRole !== "admin")) {
+    throw new VaultError("forbidden", "Only an owner or admin machine can hold workspace audit read scope.")
+  }
+}
+function refuseAuditReadChange(ctx: VaultContext, row: WorkspaceDeviceRow, after: WorkspaceDeviceScope): void {
+  refuseAuditReadForOwner(ctx, row.owner_kind, row.owner_id, after)
+}
 function proposals(ctx: VaultContext, device: string): DeviceRescopeProposal[] { return ctx.sql.exec<{ value: string }>("SELECT value FROM device_rescope_proposals WHERE device=?", device).toArray().map((p) => { const proposal = DeviceRescopeProposalSchema.parse(JSON.parse(p.value)); return proposal.state === "open" && Date.parse(proposal.expiresAt) <= ctx.now() ? { ...proposal, state: "expired" as const } : proposal }) }
 function saveProposal(ctx: VaultContext, proposal: DeviceRescopeProposal): void { ctx.sql.exec("INSERT INTO device_rescope_proposals(id,device,value) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value", proposal.id, proposal.device, canonicalJson(DeviceRescopeProposalSchema.parse(proposal))) }
 function publicProposal(proposal: DeviceRescopeProposal, account: string) {
@@ -112,6 +127,7 @@ function finishEnrol(ctx: VaultContext, value: PendingEnrol): void {
   }
   if (!value.detail) throw new VaultError("bad_request", "The enrolment is missing its public key details.")
   if (value.owner.kind === "member" && member?.status !== "active") throw new VaultError("owner_inactive", "The owning member is not active.")
+  refuseAuditReadForOwner(ctx, value.owner.kind, value.owner.kind === "member" ? value.owner.member : value.owner.team, value.scope)
   if (one(ctx.sql.exec("SELECT id FROM devices WHERE thumbprint=? AND revoked_at IS NULL", value.thumbprint))) throw new VaultError("conflict", "This key is already enrolled. Revoke it and enrol a fresh key.")
   const device = randomId("dev")
   ctx.sql.exec("INSERT INTO devices(id,name,backend,host,jwk,thumbprint,scope,created_at,enrolment,owner_kind,owner_id,acceptance,admission) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", device, value.detail.name, value.detail.backend, value.detail.host, canonicalJson(value.detail.jwk), value.thumbprint, canonicalJson(value.scope), ctx.now(), value.enrolment, value.owner.kind, value.owner.kind === "member" ? value.owner.member : value.owner.team, value.acceptance ? canonicalJson(value.acceptance) : null, value.admission ? canonicalJson(value.admission) : null)
@@ -222,11 +238,13 @@ export const workspaceDeviceOps: NonNullable<Area["workspaceOps"]> = {
     }
     if (change.kind === "rescope" || change.kind === "rescope_propose") {
       refuseFillChange(ctx, row, change.after)
+      refuseAuditReadChange(ctx, row, change.after)
       authorise(ctx, invocation, change.kind === "rescope" ? { type: "device.rescope", before: change.before, after: change.after } : { type: "device.rescope_propose" }, { device: row.id, project: input.project, before: change.before, after: change.after }, ctx.now())
       return { action: { type: "device.rescope", device: row.id, thumbprint: row.thumbprint, before: WorkspaceDeviceScopeSchema.parse(JSON.parse(row.scope)), after: change.after } }
     }
     const { proposal, owner } = proposalForSigning(ctx, change.proposal, row.id)
     refuseFillChange(ctx, row, proposal.after)
+    refuseAuditReadChange(ctx, row, proposal.after)
     const accept = change.kind === "rescope_accept"
     authorise(ctx, invocation, accept ? { type: "device.rescope_accept", before: proposal.before, after: proposal.after } : { type: "device.rescope_admit" }, { device: row.id, owningAccount: owner?.account, project: input.project, proposal: proposal.id, before: proposal.before, after: proposal.after }, ctx.now())
     const action: WorkspaceStepUpAction = accept ? { type: "device.rescope_accept", device: row.id, thumbprint: row.thumbprint, account: owner?.account ?? "", before: proposal.before, after: proposal.after, admission: owner?.standing.effectiveRole === "guest" } : { type: "device.rescope", device: row.id, thumbprint: row.thumbprint, before: proposal.before, after: proposal.after }
@@ -304,6 +322,7 @@ export const workspaceDeviceOps: NonNullable<Area["workspaceOps"]> = {
         value.digest = enrolmentDigest(value)
         value.acceptance = null; value.admission = null
       }
+      refuseAuditReadForOwner(ctx, "member", member.id, value.scope)
       const decision = authorise(ctx, invocation, { type: "enrol.accept" }, { owningAccount: member.account, acceptingAccount: member.account }, ctx.now())
       requireStepUp(ctx, decision, { type: "enrol.accept", workspace: ctx.tenant, enrolment: value.enrolment, thumbprint: value.thumbprint, account: member.account, member: member.id, scope: value.scope, start: value.start }, invocation)
       if (value.state === "active") return enrolView(ctx, value, invocation)
@@ -320,6 +339,7 @@ export const workspaceDeviceOps: NonNullable<Area["workspaceOps"]> = {
       const state = accessState(ctx)
       const owner = value.requestedOwner.kind === "team" ? { kind: "team" as const, team: value.requestedOwner.team, name: state.teams.find((t) => t.id === (value.requestedOwner.kind === "team" ? value.requestedOwner.team : ""))?.name ?? "" } : value.owner
       if (!owner) throw new VaultError("conflict", "The owning account must accept this machine first.")
+      refuseAuditReadForOwner(ctx, owner.kind, owner.kind === "member" ? owner.member : owner.team, value.scope)
       const member = owner.kind === "member" ? state.members.find((m) => m.id === owner.member) : undefined
       if (member && input.project && !state.shares.some((s) => s.project === input.project && s.subject.kind === "member" && s.subject.member === member.id && (s.expiresAt === null || Date.parse(s.expiresAt) > ctx.now()))) throw new VaultError("not_found", "No such admission project.")
       const decision = authorise(ctx, invocation, { type: "enrol.approve" }, { ...(owner.kind === "team" ? { team: owner.team } : {}), member: member?.id, after: value.scope, project: input.project ?? state.shares.find((s) => s.subject.kind === "member" && s.subject.member === member?.id && (s.expiresAt === null || Date.parse(s.expiresAt) > ctx.now()))?.project }, ctx.now())
@@ -343,6 +363,7 @@ export const workspaceDeviceOps: NonNullable<Area["workspaceOps"]> = {
       const row = deviceRow(ctx, input.device)
       if (row.revoked_at !== null) throw new VaultError("conflict", "This machine was revoked.")
       refuseFillChange(ctx, row, input.after)
+      refuseAuditReadChange(ctx, row, input.after)
       const live = WorkspaceDeviceScopeSchema.parse(JSON.parse(row.scope))
       const narrow = scopeChangeIsNarrowing(live, input.after)
       const action = (narrow ? { type: "device.rescope", before: input.before, after: input.after } : { type: "device.rescope_propose" }) as AccessAction
@@ -379,6 +400,7 @@ export const workspaceDeviceOps: NonNullable<Area["workspaceOps"]> = {
     return ctx.storage.transactionSync(() => {
       const { proposal, row, state, owner } = proposalForSigning(ctx, input.proposal)
       refuseFillChange(ctx, row, proposal.after)
+      refuseAuditReadChange(ctx, row, proposal.after)
       const decision = authorise(ctx, invocation, (signAs === "accept" ? { type: "device.rescope_accept", before: proposal.before, after: proposal.after } : { type: "device.rescope_admit" }), { device: row.id, owningAccount: owner?.account, project: input.project, before: proposal.before, after: proposal.after, proposal: proposal.id }, ctx.now())
       const expected: WorkspaceStepUpAction = signAs === "accept" ? { type: "device.rescope_accept", device: row.id, thumbprint: row.thumbprint, account: owner?.account ?? "", before: proposal.before, after: proposal.after, admission: owner?.standing.effectiveRole === "guest" } : { type: "device.rescope", device: row.id, thumbprint: row.thumbprint, before: proposal.before, after: proposal.after }
       requireStepUp(ctx, decision, expected, invocation)

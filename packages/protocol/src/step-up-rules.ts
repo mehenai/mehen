@@ -48,6 +48,7 @@ export function allowedWhileRestricted(action: StepUpActionInput): boolean {
 // Empty tag/project filters denote the universe, not the empty set.
 // workloads: "required" is narrower than "allowed", and absent means "allowed".
 // serviceRuns: absent means false, and granting it widens.
+// auditRead: absent means false, and granting it widens.
 import type { WorkspaceDeviceScope, WorkspaceStepUpAction } from "./workspace.ts"
 export function effectiveFilterSubset(after: readonly string[], before: readonly string[]): boolean {
   return before.length === 0 || (after.length !== 0 && after.every((s) => before.includes(s)))
@@ -59,6 +60,7 @@ export function scopeChangeIsNarrowing(before: WorkspaceDeviceScope, after: Work
     && (!after.privateCredentials || before.privateCredentials)
     && (after.workloads === "required" || before.workloads !== "required")
     && (!after.serviceRuns || before.serviceRuns === true)
+    && (!after.auditRead || before.auditRead === true)
 }
 export const WORKSPACE_WHILE_RESTRICTED: Record<WorkspaceStepUpAction["type"], "allowed" | "refused" | "decide" | "scope"> = {
   "workspace.create": "refused", "workspace.update": "refused", "workspace.identity_rule": "refused", "workspace.delete": "refused", "workspace.delete_cancel": "refused", "workspace.unfreeze": "refused",

@@ -717,8 +717,8 @@ export const updateCommand: Command = {
 
 // --- scheduling and the heal ------------------
 
-// hook runs before every tool call an agent makes: it never spawns the updater.
-const NOT_SCHEDULED = new Set(["update", "help", "--help", "-h", "version", "--version", "guide", "mcp", "backup", "hook"])
+// hook and widget run in hot loops (tool hooks and statuslines): never spawn the updater.
+const NOT_SCHEDULED = new Set(["update", "help", "--help", "-h", "version", "--version", "guide", "mcp", "backup", "hook", "widget", "local"])
 const HEAL_BUDGET_MS = 90_000
 
 // The installation this process may update, when automatic updating is on

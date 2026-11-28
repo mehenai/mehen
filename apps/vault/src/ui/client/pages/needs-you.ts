@@ -49,10 +49,11 @@ type Poller = { refresh(): void; later(): void; stop(): void }
 // One poll loop: never while hidden, never two calls at once, a "checking"
 // signal for a call still out after two seconds. `blocked` stops it for a
 // tab that went stale.
-function startPoller(poll: InboxPoll, intervalMs: number, onOutcome: (outcome: PollOutcome) => Promise<void> | void, onChecking: (on: boolean) => void = () => undefined, blocked: () => boolean = () => false): Poller {
+function startPoller(poll: InboxPoll, intervalMs: number, onOutcome: (outcome: PollOutcome) => Promise<void> | void, onChecking: (on: boolean) => void = () => undefined, blocked: () => boolean = () => false, minFocusGapMs = 0): Poller {
   let timer: ReturnType<typeof setTimeout> | undefined
   let busy = false
   let stopped = false
+  let lastStartedAt = 0
   const visible = () => document.visibilityState === "visible"
   const schedule = () => {
     clearTimeout(timer)
@@ -67,6 +68,7 @@ function startPoller(poll: InboxPoll, intervalMs: number, onOutcome: (outcome: P
       return
     }
     busy = true
+    lastStartedAt = Date.now()
     const { seq, headers } = poll.begin()
     const checking = setTimeout(() => onChecking(true), CHECKING_AFTER_MS)
     const answer = await fetchInbox(headers)
@@ -79,7 +81,10 @@ function startPoller(poll: InboxPoll, intervalMs: number, onOutcome: (outcome: P
     schedule()
   }
   document.addEventListener("visibilitychange", () => (visible() ? void run() : clearTimeout(timer)))
-  window.addEventListener("focus", () => void run())
+  window.addEventListener("focus", () => {
+    if (minFocusGapMs > 0 && Date.now() - lastStartedAt < minFocusGapMs) return
+    void run()
+  })
   return {
     refresh: () => void run(),
     later: schedule,
@@ -162,6 +167,7 @@ export function initNeedsBadge(boot: Boot, shell: ShellState | null): void {
     },
     undefined,
     () => (shell?.stale ?? null) !== null,
+    2_000,
   )
   onAccountChange(account, () => {
     poll.end()

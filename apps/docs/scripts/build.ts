@@ -54,7 +54,7 @@ export type BuildOptions = {
 
 export type BuildResult = { site: SiteConfig; pages: BuiltPage[]; index: SiteIndex; search: SearchEntry[]; files: string[] }
 
-// Curated one-shot core context bundle for AI agents (/llms-core.txt, ~72 KB / ~18k tokens).
+// Curated one-shot core context bundle for AI agents (/llms-core.txt, ~80 KB / ~20k tokens).
 export const LLMS_CORE_URLS: readonly string[] = [
   "/",
   "/start",
@@ -62,6 +62,7 @@ export const LLMS_CORE_URLS: readonly string[] = [
   "/concepts",
   "/start/local-or-cloud",
   "/start/team",
+  "/guides/yolo",
   "/guides/unattended-agents",
   "/security",
 ]
@@ -262,7 +263,7 @@ function llmsCoreTxt(site: SiteConfig, built: readonly BuiltPage[]): string {
     "",
     `> ${site.category} ${site.promise}`,
     "",
-    `Curated one-shot context bundle (${selected.length} core pages). For agent self-setup see ${site.siteOrigin}/setup.md; for the full agent manual see ${site.siteOrigin}/guide.md; for harness and guard hook details see ${site.siteOrigin}/guides/harnesses.md and ${site.siteOrigin}/guides/guard.md. For the complete index and JSON references see ${site.siteOrigin}/llms.txt, or ${site.siteOrigin}/llms-full.txt for every page.`,
+    `Curated one-shot context bundle (${selected.length} core pages). For agent self-setup see ${site.siteOrigin}/setup.md; for the full agent manual see ${site.siteOrigin}/guide.md; for harness, guard, widget and audit/usage details see ${site.siteOrigin}/guides/harnesses.md, ${site.siteOrigin}/guides/guard.md, ${site.siteOrigin}/guides/widgets.md and ${site.siteOrigin}/guides/audit-usage.md. For the complete index and JSON references see ${site.siteOrigin}/llms.txt, or ${site.siteOrigin}/llms-full.txt for every page.`,
     "",
   ].join("\n")
   return `${header}\n${llmsBundle(site, selected)}`

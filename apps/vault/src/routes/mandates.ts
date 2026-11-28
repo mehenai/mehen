@@ -7,7 +7,7 @@
 import { z } from "zod"
 import { POLICY_REQUEST_LIMIT } from "@mehen/protocol/policy-mode"
 import { StepUpProofSchema } from "@mehen/protocol/step-up-proof"
-import { MandateActionAnswerSchema, MandateActionRequestSchema, MandateProposeSchema, MandateRevSchema, MandateSignSchema, WorkspaceStepUpActionSchema } from "@mehen/protocol"
+import { MandateActionAnswerSchema, MandateActionRequestSchema, MandateProposeSchema, MandateRevSchema, MandateSignSchema, WorkspaceStepUpActionSchema, YoloMandateProposeSchema, YoloMandateRevokeSchema } from "@mehen/protocol"
 import { assertSameOrigin } from "../directory/session.ts"
 import { requireWorkspaceStepUp } from "../directory/workspace-stepup.ts"
 import type { Env } from "../env.ts"
@@ -31,6 +31,12 @@ export const mandateDeviceRoutes: Route<Handler>[] = [
     const device = await deviceRequest(rc, POLICY_REQUEST_LIMIT)
     available(rc.env, device.tenant)
     return json(await device.call("mandates.propose", parseJson(MandateProposeSchema, device.body)), 201)
+  } },
+  { method: "POST", path: "/v1/mandates/yolo", handler: async (rc) => {
+    const device = await deviceRequest(rc, POLICY_REQUEST_LIMIT)
+    available(rc.env, device.tenant)
+    const created = (await device.call("mandates.propose_yolo", parseJson(YoloMandateProposeSchema, device.body))) as { existing?: true }
+    return json(created, created.existing ? 200 : 201)
   } },
   { method: "GET", path: "/v1/mandates", handler: async (rc) => {
     const device = await deviceRequest(rc)
@@ -68,6 +74,11 @@ export const mandateDeviceRoutes: Route<Handler>[] = [
     const device = await deviceRequest(rc, POLICY_REQUEST_LIMIT)
     available(rc.env, device.tenant)
     return json(await device.call("mandates.mine_pause", { id: rc.params["id"], ...parseJson(MandateRevSchema, device.body) }))
+  } },
+  { method: "POST", path: "/v1/mandates/:id/revoke", handler: async (rc) => {
+    const device = await deviceRequest(rc, POLICY_REQUEST_LIMIT)
+    available(rc.env, device.tenant)
+    return json(await device.call("mandates.mine_revoke", { id: rc.params["id"], ...parseJson(YoloMandateRevokeSchema, device.body) }))
   } },
 ]
 

@@ -511,14 +511,17 @@ describe("untrusted journals", () => {
     expect(existsSync(join(dir.path, "escape"))).toBe(false)
   })
 
-  test("ROOT_OWN includes runs.jsonl, adopt and managed-agents so status and doctor never misclassify a layout-2 root as legacy", async () => {
+  test("ROOT_OWN includes runs.jsonl, adopt, widget-cache.json, guard-stats.json, yolo-sessions.json and managed-agents so status and doctor never misclassify a layout-2 root as legacy", async () => {
     const { ROOT_OWN, legacyLayout } = await import("./migration.ts")
-    for (const entry of ["runs.jsonl", "guard-events.jsonl", "adopt", "managed-agents", "local-vault.json", "guard.json", "guard-installed.json", "setup-state.json", "settings.json", "backups", "bin"]) {
+    for (const entry of ["runs.jsonl", "guard-events.jsonl", "guard-stats.json", "widget-cache.json", "yolo-sessions.json", "adopt", "managed-agents", "local-vault.json", "guard.json", "guard-installed.json", "setup-state.json", "settings.json", "backups", "bin"]) {
       expect(ROOT_OWN.has(entry)).toBe(true)
     }
     mkdirSync(root, { mode: 0o700 })
     writeFileSync(join(root, "runs.jsonl"), '{"at":"2026-01-01T00:00:00Z"}\n', { mode: 0o600 })
     writeFileSync(join(root, "guard-events.jsonl"), '{"at":"2026-01-01T00:00:00Z","harness":"claude-code","tool":"read","rule":"secret-file","action":"deny"}\n', { mode: 0o600 })
+    writeFileSync(join(root, "guard-stats.json"), '{"day":"2026-01-01","blocked":0,"warned":0,"lastAt":null,"lastTarget":null,"byHarness":{}}\n', { mode: 0o600 })
+    writeFileSync(join(root, "widget-cache.json"), '{"v":1,"scopes":{}}\n', { mode: 0o600 })
+    writeFileSync(join(root, "yolo-sessions.json"), '{"v":1,"sessions":[]}\n', { mode: 0o600 })
     mkdirSync(join(root, "adopt"), { mode: 0o700 })
     writeFileSync(join(root, "managed-agents"), "", { mode: 0o600 })
     expect(await legacyLayout(root)).toBe(false)

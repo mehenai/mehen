@@ -57,6 +57,7 @@ export type IconName =
   | "qr"
   | "keyboard"
   | "book"
+  | "chart"
 
 // 24 px grid, 1.8 px stroke, round caps and joins. Each entry is the inner
 // markup of the svg: paths and primitives only, no attributes from outside.
@@ -109,6 +110,7 @@ export const UI_ICONS: Record<IconName, string> = {
   qr: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 14h2M20 16v4M14 18v2h4"/>',
   keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M9 14h6"/>',
   book: '<path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v14H7.5A2.5 2.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-4M9 7.5h6"/>',
+  chart: '<path d="M4 20h16"/><rect x="5.5" y="11" width="3" height="6" rx="0.8"/><rect x="10.5" y="6.5" width="3" height="10.5" rx="0.8"/><rect x="15.5" y="9" width="3" height="8" rx="0.8"/>',
 }
 
 export const ICON_NAMES = Object.keys(UI_ICONS) as IconName[]

@@ -22,15 +22,27 @@ Unbound hosts | Policy denies | Live keys | Protected envs (prod) | Credential/w
 
 ## Running in YOLO / full-auto mode
 
-Running an agent with its own tool prompts switched off (`claude --dangerously-skip-permissions`, Codex `--full-auto`, or an unattended `pi` or OpenCode session) is fast until the agent sits next to plaintext `.env` files and unrestricted API keys. Mehen lets you keep full-auto speed on code and builds while keeping credentials behind four explicit controls:
+Running an agent with its own tool prompts switched off (`claude --dangerously-skip-permissions`, Codex `--full-auto`, or an unattended `pi` or OpenCode session) is fast until the agent sits next to plaintext `.env` files and unrestricted API keys.
+
+For sprint-length autonomous sessions (`30m` to `8h`), use **`mehen yolo`** ([Bounded YOLO mode](yolo.md)):
+
+```sh
+mehen yolo claude
+mehen yolo codex --for 1h --preset dev
+mehen yolo --for 2h --preset read-only --on-hold deny -- <command>
+```
+
+`mehen yolo` automates all four controls below in one wrapper: it scrubs ambient shell secrets, enforces placeholder-only delivery (no raw leased keys), forces `MEHEN_GUARD=block`, requires your passkey to sign a short-lived preset mandate (`read-only`, `dev` or `ship`), revokes the session automatically on exit or `Ctrl-C` (or `mehen yolo stop`), and prints a correlated **Session Receipt** (`mehen yolo audit`).
+
+For multi-day scheduled autonomy (1 to 90 days) without a wrapper, combine the four underlying controls directly:
 
 1. **Block `.env` and key-file reads (`mehen guard block`).** Once your keys are in the vault, switch the guard from `warn` to `block` so a full-auto agent cannot accidentally read `.env`, SSH keys or cloud logins ([The guard hooks](guard.md)).
-2. **Isolate the vault's files.** In Claude Code, turn on `/sandbox` and re-run `mehen guard install` so the agent's shell cannot read or modify the local vault folder. For full OS-level separation across any harness (Claude Code, Codex, `pi` or OpenCode), [run the vault on another machine](../start/another-machine.md) with `mehen serve --origin`.
-3. **Keep the workspace approval dial tight and sign a scoped mandate.** Leave your workspace's default approval posture conservative (**Ask on writes**) and use a short, capped [mandate](../concepts/mandates.md) for the specific machine, credentials, request kinds (`read,change`) and working hours your YOLO session needs. If anything looks wrong, press **Pause** (or run `mehen mandate pause`) or **Freeze** the workspace immediately.
+2. **Isolate the vault's files.** In Claude Code, turn on `/sandbox` and re-run `mehen guard install` so the agent's shell cannot read or modify the local vault folder. For full OS-level separation across any harness (Claude Code, Codex, `pi`, OpenCode, Gemini CLI or Windsurf), [run the vault on another machine](../start/another-machine.md) with `mehen serve --origin`.
+3. **Keep the workspace approval dial tight and sign a scoped mandate.** Leave your workspace's default approval posture conservative (**Ask on writes**) and use a short, capped [mandate](../concepts/mandates.md) for the specific machine, credentials, request kinds (`read,change`) and working hours your session needs. If anything looks wrong, press **Pause** (or run `mehen mandate pause`) or **Freeze** the workspace immediately.
 4. **Rely on the unbreakable floor.** Even under an active mandate in full-auto mode, the vault still refuses unbound hosts and policy denies, and still demands a passkey for live keys, protected environments (`prod`), credential or permission changes, webhooks, forwarding, money movements and bursts over 120 non-read requests per minute.
 
 > [!TIP]
-> **Safe YOLO checklist:** `mehen adopt file .env` -> `mehen guard block` -> enable `/sandbox` (or `mehen serve` on another host) -> sign a 1-day or 7-day mandate with tight daily caps and a schedule -> keep **Pause** one click away.
+> **Safe YOLO checklist:** `mehen adopt file .env` -> `mehen guard block` -> enable `/sandbox` (or `mehen serve` on another host) -> launch with `mehen yolo claude` (or sign a 1-day or 7-day mandate) -> keep **Pause** or `mehen yolo stop` one click away. See [Bounded YOLO mode](yolo.md) for presets, shortcuts and session receipts.
 
 ## Before you start
 
