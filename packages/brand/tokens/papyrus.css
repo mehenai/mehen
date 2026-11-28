@@ -1,8 +1,8 @@
 /* Mehen brand tokens: papyrus (light). The app at app.mehen.dev. */
 
-@font-face { font-family: "Fraunces"; src: url(../fonts/Fraunces-normal-100-900.woff2) format("woff2"); font-weight: 100 900; font-style: normal; font-display: block; }
-@font-face { font-family: "Inter"; src: url(../fonts/Inter-normal-100-900.woff2) format("woff2"); font-weight: 100 900; font-display: block; }
-@font-face { font-family: "JetBrains Mono"; src: url(../fonts/JetBrainsMono-normal-100-800.woff2) format("woff2"); font-weight: 100 800; font-display: block; }
+@font-face { font-family: "Fraunces"; src: url(../fonts/Fraunces-normal-100-900.woff2) format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url(../fonts/Inter-normal-100-900.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url(../fonts/JetBrainsMono-normal-100-800.woff2) format("woff2"); font-weight: 100 800; font-display: swap; }
 
 :root {
   --cream: #f3ead8;
@@ -10,7 +10,7 @@
   --bone: #fbf7ee;
   --ink: #1c1915;
   --ink-2: #4b443b;
-  --mute: #8b8172;
+  --mute: #665d4f;
   --line: rgba(28, 25, 21, 0.12);
   --apricot: #f2a65a;
   --ember: #d4502b;

@@ -113,6 +113,15 @@ describe("Connect an agent", () => {
     })
   })
 
+  it("prefixes MEHEN_VAULT_URL on manual enrol commands for local and self-hosted origins", () => {
+    expect(agentSetup("http://localhost:8787", "northwind")).toMatchObject({
+      enrol: "MEHEN_VAULT_URL=http://localhost:8787 mehen enrol --workspace northwind",
+    })
+    expect(agentSetup("https://vault.test", "northwind", "7XK2M9QP")).toMatchObject({
+      enrol: "MEHEN_VAULT_URL=https://vault.test mehen enrol --workspace northwind --connect 7XK2M9QP",
+    })
+  })
+
   it("parses every copy box as shell exactly as printed, with and without a code", () => {
     for (const setup of [agentSetup("https://app.mehen.dev", "northwind"), agentSetup("http://localhost:8787", "a-b-c", "23456789"), agentSetup("https://vault.test", "northwind", "ZZZZZZZZ")]) {
       expect(boxes(setup)).toHaveLength(4)
@@ -136,13 +145,13 @@ describe("Connect an agent", () => {
 describe("the invitation message", () => {
   const link = "https://app.mehen.dev/signup#k7Qm2vXr9pLw4sNt8bHd3fGj"
   const BOUND = { role: "member" as const, email: "tom@northwind.example" }
-  it("is the onboarding copy, with the Google step only for an email-bound invitation", () => {
-    expect(inviteMessage({ name: "Northwind", slug: "northwind" }, link, { ...BOUND, onJoin: "confirm" })).toBe(`You are invited to Northwind on Mehen, where our agents use credentials without ever seeing them. Open this link, verify your work Google account, create a passkey and save your recovery codes; it takes about three minutes. I confirm you once you have joined, then you connect your agent. ${link}`)
-    expect(inviteMessage({ name: "Northwind", slug: "northwind" }, link, { role: "guest", email: null, onJoin: "confirm" })).not.toContain("Google")
+  it("is the onboarding copy, with email verification only for an email-bound invitation", () => {
+    expect(inviteMessage({ name: "Northwind", slug: "northwind" }, link, { ...BOUND, onJoin: "confirm" })).toBe(`You are invited to Northwind on Mehen, where our agents use credentials without ever seeing them. Open this link, verify your email address, create a passkey and save your recovery codes. I confirm you once you have joined, then you connect your agent. ${link}`)
+    expect(inviteMessage({ name: "Northwind", slug: "northwind" }, link, { role: "guest", email: null, onJoin: "confirm" })).not.toContain("email")
   })
 
   it("says the person connects their agent straight after joining when the invitation lets them in", () => {
-    expect(inviteMessage({ name: "Northwind", slug: "northwind" }, link, { ...BOUND, onJoin: "activate" })).toBe(`You are invited to Northwind on Mehen, where our agents use credentials without ever seeing them. Open this link, verify your work Google account, create a passkey and save your recovery codes; it takes about three minutes. Then you connect your agent. ${link}`)
+    expect(inviteMessage({ name: "Northwind", slug: "northwind" }, link, { ...BOUND, onJoin: "activate" })).toBe(`You are invited to Northwind on Mehen, where our agents use credentials without ever seeing them. Open this link, verify your email address, create a passkey and save your recovery codes. Then you connect your agent. ${link}`)
   })
 
   it("names the workspace by its short name when its name is not plain words", () => {

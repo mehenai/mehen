@@ -6,8 +6,8 @@ import { type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRe
 import { normaliseRecoveryCode } from "@mehen/protocol/recovery-code"
 import { safeNext } from "../../wording.ts"
 import { VaultFailure, api } from "../api.ts"
-import { type Appearance, applyAppearance, readAppearance, themeColour } from "../appearance.ts"
-import { type Boot, all, clearNotice, find, must, showError, withBusy } from "../dom.ts"
+import { type Appearance, applyAppearance, colorSchemeMeta, readAppearance, themeColour } from "../appearance.ts"
+import { type Boot, all, clearNotice, find, inlineConfirm, must, showError, withBusy } from "../dom.ts"
 import { accountStepUp } from "../step-up.ts"
 import { retryWords } from "../security-logic.ts"
 import { announceSignedOut } from "../shell.ts"
@@ -186,9 +186,19 @@ function initAccountPasskeys(): void {
       field.hidden = !on
       open.hidden = on
       if (on) input.focus()
+      else open.focus()
     }
     open.addEventListener("click", () => editing(true))
     cancel.addEventListener("click", () => editing(false))
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault()
+        save.click()
+      } else if (event.key === "Escape") {
+        event.preventDefault()
+        cancel.click()
+      }
+    })
     save.addEventListener("click", () => {
       const name = input.value.trim()
       if (name === "") return
@@ -201,12 +211,13 @@ function initAccountPasskeys(): void {
   for (const button of enabled("remove-passkey")) {
     button.addEventListener("click", () => {
       const name = button.dataset.name ?? "this passkey"
-      if (!confirm(`Remove ${name}? It stops signing in and confirming at once, in every workspace.`)) return
-      void withBusy(button, "Waiting for your passkey...", async () => {
-        const passkey = button.dataset.passkey ?? ""
-        const stepUp = await accountStepUp({ type: "passkey.remove", passkey })
-        await api(`/api/account/passkeys/${encodeURIComponent(passkey)}/remove`, { stepUp })
-        location.reload()
+      inlineConfirm(button, `Remove ${name}? It stops signing in and confirming at once, in every workspace.`, "Remove passkey", () => {
+        void withBusy(button, "Waiting for your passkey...", async () => {
+          const passkey = button.dataset.passkey ?? ""
+          const stepUp = await accountStepUp({ type: "passkey.remove", passkey })
+          await api(`/api/account/passkeys/${encodeURIComponent(passkey)}/remove`, { stepUp })
+          location.reload()
+        })
       })
     })
   }
@@ -232,24 +243,33 @@ function initAccountSessions(): void {
   for (const button of enabled("end-session")) {
     button.addEventListener("click", () => {
       const current = button.dataset.current === "1"
-      if (current && !confirm("Sign out of this browser? You will need your passkey to sign in here again.")) return
-      void withBusy(button, current ? "Signing out..." : "Ending...", async () => {
-        await api(`/api/account/sessions/${encodeURIComponent(button.dataset.session ?? "")}/end`, {})
-        if (current) {
-          announceSignedOut()
-          location.assign("/signin")
-        } else location.reload()
-      })
+      const run = () => {
+        void withBusy(button, current ? "Signing out..." : "Ending...", async () => {
+          await api(`/api/account/sessions/${encodeURIComponent(button.dataset.session ?? "")}/end`, {})
+          if (current) {
+            announceSignedOut()
+            location.assign("/signin")
+          } else location.reload()
+        })
+      }
+      if (current) inlineConfirm(button, "Sign out of this browser? You will need your passkey to sign in here again.", "Sign out", run)
+      else run()
     })
   }
   for (const button of enabled("end-all-sessions")) {
     button.addEventListener("click", () => {
-      if (!confirm("Sign out everywhere, this browser too? Every browser and app signed in as you will need a passkey again. Every mandate you signed stops letting work through until you resume it with your passkey; your machines stay enrolled.")) return
-      void withBusy(button, "Signing out...", async () => {
-        await api("/api/account/sessions/end-all", {})
-        announceSignedOut()
-        location.assign("/signin")
-      })
+      inlineConfirm(
+        button,
+        "Sign out everywhere, this browser too? Every browser and app signed in as you will need a passkey again. Every mandate you signed stops letting work through until you resume it with your passkey; your machines stay enrolled.",
+        "Sign out everywhere",
+        () => {
+          void withBusy(button, "Signing out...", async () => {
+            await api("/api/account/sessions/end-all", {})
+            announceSignedOut()
+            location.assign("/signin")
+          })
+        },
+      )
     })
   }
 }
@@ -268,6 +288,7 @@ function initAppearanceChips(): void {
       const choice = chip.dataset.themeChoice
       if (choice !== "system" && choice !== "light" && choice !== "dark") return
       applyAppearance(document.documentElement, localStorage, choice)
+      find<HTMLMetaElement>('meta[name="color-scheme"]')?.setAttribute("content", colorSchemeMeta(choice))
       find<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", themeColour(choice, matchMedia("(prefers-color-scheme: dark)").matches))
       show(choice)
     })

@@ -46,7 +46,7 @@ function factsCard(shell: WorkspaceShell, rename: boolean): Html {
     <div class="stack">${kv([
       ["Name", cardText(workspace.name)],
       ["Short name", html`<code>${workspace.slug}</code>`],
-      [html`Workspace id, for <code>mehen.toml</code>`, html`<code>${workspace.id}</code>`],
+      [html`Workspace id, for <code>mehen.toml</code>`, html`<code>${workspace.id}</code> <button type="button" class="btn quiet sm copy-inline" data-copy="${workspace.id}" aria-label="Copy workspace id">${icon("copy")}<span>Copy</span></button>`],
       ["Vault", html`<span class="identity-origin">${origin}</span>`],
     ], "facts")}
     <p class="small muted" data-region="slug-how">The short name is in every link and in <code>mehen enrol --workspace</code>. ${rename ? "Change it under Name and short name below; links with the old one still open this workspace." : "Only an owner can change it, or the name."}</p>

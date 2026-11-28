@@ -6,7 +6,7 @@
 import type { MandateClass } from "@mehen/protocol"
 import { MANDATE_CLASSES } from "@mehen/protocol/mandate-terms"
 import { MANDATE_PAUSE_ALL_RELOAD, MANDATE_RESUME_NO_PASSKEY_WORDS, MANDATE_SIGNING_WORDS, MANDATE_WAITING_WORDS, mandatePauseAllRefusedWords, mandateSummaryWords } from "../../wording.ts"
-import { type Boot, all, el, find, must, spelledNodes, withBusy } from "../dom.ts"
+import { type Boot, all, el, find, inlineConfirm, must, spelledNodes, withBusy } from "../dom.ts"
 import { type MandateFormChoice, changeMandate, mandateTermsOf, pauseMandates, resumeMandate, resumeNeedsPasskey, signMandate } from "../mandate-sign.ts"
 import type { ShellState } from "../shell-logic.ts"
 import { needShell } from "./workspace.ts"
@@ -55,17 +55,18 @@ export function initMandates(_boot: Boot, shell: ShellState | null): void {
   const ws = needShell(shell)
   const notice = must('[data-region="mandates-pause-all-refused"]')
   button.addEventListener("click", () => {
-    if (!confirm(button.dataset.confirm ?? "")) return
-    void withBusy(button, MANDATE_WAITING_WORDS, async () => {
-      const { total, refused } = await pauseMandates(ws, button.dataset.pause ?? "")
-      if (refused === 0) {
-        location.reload()
-        return
-      }
-      const reload = el("a", null, MANDATE_PAUSE_ALL_RELOAD) as HTMLAnchorElement
-      reload.href = location.href
-      notice.replaceChildren(`${mandatePauseAllRefusedWords(refused, total)} `, reload)
-      notice.hidden = false
+    inlineConfirm(button, button.dataset.confirm ?? "Pause all mandates?", "Pause all", () => {
+      void withBusy(button, MANDATE_WAITING_WORDS, async () => {
+        const { total, refused } = await pauseMandates(ws, button.dataset.pause ?? "")
+        if (refused === 0) {
+          location.reload()
+          return
+        }
+        const reload = el("a", null, MANDATE_PAUSE_ALL_RELOAD) as HTMLAnchorElement
+        reload.href = location.href
+        notice.replaceChildren(`${mandatePauseAllRefusedWords(refused, total)} `, reload)
+        notice.hidden = false
+      })
     })
   })
 }

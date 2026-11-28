@@ -112,7 +112,7 @@ describe("the intake page says who may use the credential in one wording, and ne
       expect(body).not.toContain("An agent on Mac mini can use it")
       expect(body).not.toContain("and An agent")
     }
-    expect(intakeBody(intake({ requestedBy: ME }))).toContain("a matching tag alone grants nothing. You chose these tags. If they look wrong, do not save; start again from Connect a service.")
+    expect(intakeBody(intake({ requestedBy: ME }))).toContain("a matching tag alone grants nothing. You chose these tags. If they look wrong, do not save; start again from Credentials.")
   })
 
   it("with no tags", () => {
@@ -136,7 +136,7 @@ describe("the connect page says who may use the connection in the intake page's 
     expect(agent).toContain(`${limit} The agent chose these tags. If they look wrong, do not sign in; ask for a new link instead.`)
     expect(agent).not.toContain("Tags decide")
     expect(connectBody({ ...connect(), tags: ["ci", "deploy"] })).toContain('<p class="lead">Only machines allowed the tags <code>ci</code> or <code>deploy</code>, or every credential, can use it.</p>')
-    expect(connectBody({ ...connect({ requestedBy: ME }), tags: ["ci"] })).toContain(`${limit} You chose these tags. If they look wrong, do not sign in; start again from Connect a service.`)
+    expect(connectBody({ ...connect({ requestedBy: ME }), tags: ["ci"] })).toContain(`${limit} You chose these tags. If they look wrong, do not sign in; start again from Credentials.`)
   })
 })
 
@@ -288,7 +288,7 @@ describe("the connect page", () => {
     const body = connectBody(connect())
     expect(body).toContain("Nothing was saved. This link no longer works; ask for a new link.")
     expect(body).not.toContain("The button no longer works")
-    expect(connectBody(connect({ requestedBy: ME }))).toContain("This link no longer works; start again from Connect a service.")
+    expect(connectBody(connect({ requestedBy: ME }))).toContain("This link no longer works; start again from Credentials.")
   })
 
   it("names the client by its template, and the connection, not the account, on a reconnect", () => {

@@ -9,7 +9,7 @@ import { CONSOLE_ROUTES } from "@mehen/protocol/platform-console"
 import { type OperatorProposalAnswer, type OperatorProposalTerms, operatorProposeStepUpAction } from "@mehen/protocol/operator-proposals"
 import { api } from "../api.ts"
 import type { Boot } from "../dom.ts"
-import { find, inputValue, must, showProblems, withBusy } from "../dom.ts"
+import { find, inlineConfirm, inputValue, must, showProblems, withBusy } from "../dom.ts"
 import { consoleStepUp } from "../step-up.ts"
 
 const WAITING = "Waiting for your passkey..."
@@ -34,10 +34,12 @@ export function initOperatorWorkspace(boot: Boot): void {
   const freeze = find<HTMLFormElement>('[data-form="freeze"]')
   if (freeze) freeze.addEventListener("submit", (event) => {
     event.preventDefault()
-    if (!confirm("Freeze this workspace now? Every credential use and everything that widens is refused until one of its owners unfreezes it.")) return
-    void withBusy(must<HTMLButtonElement>('button[type="submit"]', freeze), WAITING, async () => {
-      await propose({ kind: "workspace.freeze", target: workspace, params: {} })
-      reload()
+    const submit = must<HTMLButtonElement>('button[type="submit"]', freeze)
+    inlineConfirm(submit, "Freeze this workspace now? Every credential use and everything that widens is refused until one of its owners unfreezes it.", "Freeze now", () => {
+      void withBusy(submit, WAITING, async () => {
+        await propose({ kind: "workspace.freeze", target: workspace, params: {} })
+        reload()
+      })
     })
   })
   for (const source of ["pitr", "dump"] as const) {
@@ -51,10 +53,12 @@ export function initOperatorWorkspace(boot: Boot): void {
         ...(inputValue('[data-input="confirm"]', form).trim() !== workspace ? [`Type ${workspace} to confirm.`] : []),
       ]
       if (problems.length > 0 || target === null) return showProblems(problems)
-      if (!confirm(`Propose restoring this workspace ${source === "pitr" ? `to ${target}` : `from the dump of ${target}`}? Another operator approves it within 24 hours; then everything after that point is undone.`)) return
-      void withBusy(must<HTMLButtonElement>('button[type="submit"]', form), WAITING, async () => {
-        await propose({ kind: "workspace.restore", target: workspace, params: { source, target } })
-        reload()
+      const submit = must<HTMLButtonElement>('button[type="submit"]', form)
+      inlineConfirm(submit, `Propose restoring this workspace ${source === "pitr" ? `to ${target}` : `from the dump of ${target}`}? Another operator approves it within 24 hours; then everything after that point is undone.`, "Propose restore", () => {
+        void withBusy(submit, WAITING, async () => {
+          await propose({ kind: "workspace.restore", target: workspace, params: { source, target } })
+          reload()
+        })
       })
     })
   }

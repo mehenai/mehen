@@ -319,14 +319,18 @@ async function walk(dir: string, filter: (file: string) => boolean): Promise<str
   return out.sort()
 }
 
-// Every MEHEN_ name the CLI's sources use, outside tests, and the local
-// vault's, which the CLI carries for `mehen serve`.
+// Every MEHEN_ name the CLI's sources use, outside tests, the local
+// vault's (which the CLI carries for `mehen serve`), and the release installer.
 async function cliVariables(repoRoot: string): Promise<Set<string>> {
   const names = new Set<string>()
   for (const dir of ["apps/cli/src", "apps/local/src"]) {
     for (const file of await walk(path.join(repoRoot, dir), (f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))) {
       for (const m of (await readFile(file, "utf8")).matchAll(/MEHEN_[A-Z_]*[A-Z]/g)) names.add(m[0])
     }
+  }
+  const installer = path.join(repoRoot, "tools/release/install.sh")
+  if (await exists(installer)) {
+    for (const m of (await readFile(installer, "utf8")).matchAll(/MEHEN_[A-Z_]*[A-Z]/g)) names.add(m[0])
   }
   return names
 }

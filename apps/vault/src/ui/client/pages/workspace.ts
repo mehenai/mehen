@@ -63,6 +63,15 @@ export function onClick(selector: string, waiting: string, action: (button: HTML
   for (const button of all<HTMLButtonElement>(selector, root)) button.addEventListener("click", () => void withBusy(button, waiting, () => action(button)))
 }
 
+// Single-input forms with type="button" triggers would otherwise GET-reload
+// the page on Enter; prevent native submission and trigger the form's action.
+function submitRunsButton(form: Element, buttonSelector: string): void {
+  form.addEventListener("submit", (event) => {
+    event.preventDefault()
+    find<HTMLButtonElement>(buttonSelector, form)?.click()
+  })
+}
+
 function value(selector: string, root: ParentNode): string {
   return find<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(selector, root)?.value.trim() ?? ""
 }
@@ -84,6 +93,7 @@ export function initWorkspaceProjects(_boot: Boot, maybe: ShellState | null): vo
   const shell = needShell(maybe)
   const form = find('[data-form="create-project"]')
   if (form === null) return
+  submitRunsButton(form, '[data-action="create-project"]')
   onClick('[data-action="create-project"]', "Waiting for your passkey...", async () => {
     const envs: NewEnvironment[] = [{ name: "dev", protected: false, fourEyes: false }]
     if (checked('[data-env="staging"]', form) === true) envs.push({ name: "staging", protected: false, fourEyes: false })
@@ -125,6 +135,7 @@ export function initWorkspaceProject(raw: Boot, maybe: ShellState | null): void 
   const done = () => location.reload()
 
   for (const form of all('[data-form="environment"]')) {
+    submitRunsButton(form, '[data-action="save-environment"]')
     const name = form.dataset.env ?? ""
     const env = boot.environments.find((e) => e.name === name)
     if (env === undefined) continue
@@ -140,6 +151,7 @@ export function initWorkspaceProject(raw: Boot, maybe: ShellState | null): void 
   }
 
   for (const form of all('[data-form="var"]')) {
+    submitRunsButton(form, '[data-action="set-var"]')
     const env = form.dataset.env ?? ""
     onClick('[data-action="set-var"]', "Waiting for your passkey...", async () => {
       const name = value('[data-input="name"]', form)
@@ -160,6 +172,7 @@ export function initWorkspaceProject(raw: Boot, maybe: ShellState | null): void 
     done()
   }
   for (const form of all('[data-form="own"]')) {
+    submitRunsButton(form, '[data-action="use-own"]')
     onClick('[data-action="use-own"]', "Waiting for your passkey...", async () => {
       const item = value('[data-input="item"]', form)
       const plain = value('[data-input="plain"]', form)
@@ -173,6 +186,7 @@ export function initWorkspaceProject(raw: Boot, maybe: ShellState | null): void 
 
   const share = find('[data-form="share"]')
   if (share !== null) {
+    submitRunsButton(share, '[data-action="share"]')
     const subject = must<HTMLSelectElement>('[data-input="subject"]', share)
     const level = must<HTMLSelectElement>('[data-input="level"]', share)
     const tick = find('[data-region="protected-tick"]', share)
@@ -252,6 +266,7 @@ export function initWorkspaceProject(raw: Boot, maybe: ShellState | null): void 
 
   const remote = find('[data-form="remote"]')
   if (remote !== null) {
+    submitRunsButton(remote, '[data-action="bind-remote"]')
     onClick('[data-action="bind-remote"]', "Waiting for your passkey...", async () => {
       const change = remoteChange(project, value('[data-input="remote"]', remote), true)
       if (change === null) return showProblems(["That is not a git remote."])
@@ -328,6 +343,7 @@ export function initWorkspaceCredentials(raw: Boot, maybe: ShellState | null): v
   const member = String(raw.member ?? "")
   const form = find('[data-form="add-credential"]')
   if (form !== null) {
+    submitRunsButton(form, '[data-action="add-credential"]')
     // The sheet's own notice; the fields keep what was typed so it can be corrected.
     const sheetNotice = must('[data-region="sheet-notice"]', form)
     const select = must<HTMLSelectElement>('[data-input="provider"]', form)
@@ -361,6 +377,7 @@ export function initWorkspaceCredentials(raw: Boot, maybe: ShellState | null): v
   }
   const purge = find('[data-form="purge"]')
   if (purge !== null) {
+    submitRunsButton(purge, '[data-action="purge"]')
     onClick('[data-action="purge"]', "Waiting for your passkey...", async () => {
       const slug = value('[data-input="slug"]', purge)
       if (slug === "") return showProblems(["Type the credential's name."])
@@ -390,6 +407,7 @@ export function initWorkspaceCredential(raw: Boot, maybe: ShellState | null): vo
   })
   const rehome = find('[data-form="rehome"]')
   if (rehome !== null) {
+    submitRunsButton(rehome, '[data-action="rehome"]')
     onClick('[data-action="rehome"]', "Waiting for your passkey...", async () => {
       const to = homeFromValue(find<HTMLInputElement>('[data-input="rehome"]:checked', rehome)?.value ?? "", member)
       if (to === null) return showProblems(["Choose where it belongs."])
@@ -459,7 +477,13 @@ function initWebPages(shell: ShellState, shown: WebPages, item: ShownItem, path:
   const adder = (input: string, list: "signinOrigins" | "typeInto", region: string, remove: string, refused: string, sub: string | null, added?: () => void) => {
     const field = find<HTMLInputElement>(`[data-input="${input}"]`, card)
     if (field === null) return
-    must(`[data-action="add-${input}"]`, card).addEventListener("click", () => {
+    const addButton = must<HTMLButtonElement>(`[data-action="add-${input}"]`, card)
+    field.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return
+      event.preventDefault()
+      addButton.click()
+    })
+    addButton.addEventListener("click", () => {
       clearNotice()
       const origin = webPageOrigin(field.value)
       if (origin === null) return showProblems([refused])
@@ -514,4 +538,132 @@ export function initWorkspacePending(_boot: Boot, maybe: ShellState | null): voi
       location.reload()
     })
   })
+}
+
+// ---------------------------------------------------------------- Activity (audit)
+
+export function csvEscape(value: string): string {
+  const safe = /^[\s]*[=+\-@]|^[\t\r]/.test(value) ? `'${value}` : value
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
+}
+
+function selectOrAppend(select: HTMLSelectElement | null, raw: string | null): void {
+  if (!select || raw === null || raw === "") return
+  const has = Array.from(select.options).some((opt) => opt.value === raw)
+  if (!has) {
+    const opt = document.createElement("option")
+    opt.value = raw
+    opt.textContent = `${raw} (not on this page)`
+    select.append(opt)
+  }
+  select.value = raw
+}
+
+function downloadFile(filename: string, content: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type }))
+  const link = document.createElement("a")
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+export function initWorkspaceAudit(boot: Boot): void {
+  const list = find('[data-region="list"]')
+  if (!list) return
+  const rows = all<HTMLElement>("[data-row]", list)
+  const search = find<HTMLInputElement>('[data-input="search"]')
+  const outcome = find<HTMLSelectElement>('[data-filter="outcome"]')
+  const actor = find<HTMLSelectElement>('[data-filter="actor"]')
+  const action = find<HTMLSelectElement>('[data-filter="action"]')
+  const target = find<HTMLSelectElement>('[data-filter="target"]')
+  const clear = find<HTMLButtonElement>('[data-action="audit-clear"]')
+  const count = find('[data-region="audit-count"]')
+  const none = find('[data-region="no-match"]')
+  const ws = typeof boot.workspace === "string" && boot.workspace !== "" ? boot.workspace : "workspace"
+
+  const params = new URLSearchParams(location.search)
+  if (search && params.has("q")) search.value = params.get("q") ?? ""
+  if (outcome && params.has("outcome")) {
+    const v = params.get("outcome") ?? ""
+    if (Array.from(outcome.options).some((opt) => opt.value === v)) outcome.value = v
+  }
+  selectOrAppend(actor, params.get("actor"))
+  selectOrAppend(action, params.get("action"))
+  selectOrAppend(target, params.get("target"))
+
+  const visibleRows = () => rows.filter((r) => !r.hidden)
+
+  const syncUrl = () => {
+    const next = new URLSearchParams(location.search)
+    const set = (key: string, val: string) => (val === "" ? next.delete(key) : next.set(key, val))
+    set("q", (search?.value ?? "").trim())
+    set("outcome", outcome?.value ?? "")
+    set("actor", actor?.value ?? "")
+    set("action", action?.value ?? "")
+    set("target", target?.value ?? "")
+    const qs = next.toString()
+    history.replaceState(null, "", qs ? `${location.pathname}?${qs}` : location.pathname)
+  }
+
+  const apply = (writeUrl = true) => {
+    const q = (search?.value ?? "").trim().toLowerCase()
+    const outVal = outcome?.value ?? ""
+    const actVal = actor?.value ?? ""
+    const actName = action?.value ?? ""
+    const tgtVal = target?.value ?? ""
+    const active = q !== "" || outVal !== "" || actVal !== "" || actName !== "" || tgtVal !== ""
+    let shown = 0
+    for (const row of rows) {
+      const ok =
+        (q === "" || (row.dataset.search ?? "").includes(q)) &&
+        (outVal === "" || row.dataset.outcome === outVal) &&
+        (actVal === "" || row.dataset.actor === actVal) &&
+        (actName === "" || row.dataset.actionName === actName) &&
+        (tgtVal === "" || row.dataset.target === tgtVal)
+      row.hidden = !ok
+      if (ok) shown++
+    }
+    if (none) none.hidden = shown > 0
+    if (clear) clear.hidden = !active
+    if (count) {
+      count.hidden = !active
+      count.textContent = active ? `Showing ${shown} of ${rows.length} events on this page.` : ""
+    }
+    if (writeUrl) syncUrl()
+  }
+
+  search?.addEventListener("input", () => apply())
+  for (const select of [outcome, actor, action, target]) select?.addEventListener("change", () => apply())
+  clear?.addEventListener("click", () => {
+    if (search) search.value = ""
+    for (const select of [outcome, actor, action, target]) if (select) select.value = ""
+    apply()
+    search?.focus()
+  })
+
+  const rowRecords = () =>
+    visibleRows().map((r) => ({
+      seq: Number(r.dataset.event ?? 0),
+      at: r.dataset.at ?? "",
+      actor: r.dataset.actor ?? "",
+      actorLabel: r.dataset.actorLabel ?? "",
+      action: r.dataset.actionName ?? "",
+      outcome: r.dataset.outcome ?? "",
+      target: r.dataset.target || null,
+      detail: r.dataset.detail ?? "",
+      prev: r.dataset.prev ?? "",
+      hash: r.dataset.hash ?? "",
+    }))
+
+  find<HTMLButtonElement>('[data-action="audit-export-json"]')?.addEventListener("click", () => {
+    downloadFile(`mehen-activity-${ws}.json`, `${JSON.stringify(rowRecords(), null, 2)}\n`, "application/json;charset=utf-8")
+  })
+  find<HTMLButtonElement>('[data-action="audit-export-csv"]')?.addEventListener("click", () => {
+    const header = ["seq", "at", "actor", "actorLabel", "action", "outcome", "target", "detail", "prev", "hash"]
+    const lines = [header.join(","), ...rowRecords().map((rec) => header.map((k) => csvEscape(String(rec[k as keyof typeof rec] ?? ""))).join(","))]
+    downloadFile(`mehen-activity-${ws}.csv`, `${lines.join("\n")}\n`, "text/csv;charset=utf-8")
+  })
+
+  apply(false)
 }

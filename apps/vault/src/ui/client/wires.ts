@@ -61,23 +61,83 @@ export function wireTimes(root: ParentNode = document): void {
 }
 
 export const COPIED_FOR_MS = 1200
+export const COPIED_ERROR_FOR_MS = 4000
 
-// A <button data-copy> copies the text of the <code> beside it and reads
-// "Copied" for a moment.
+const copyTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>()
+let copyStatusTimer: ReturnType<typeof setTimeout> | undefined
+
+function liveStatus(): HTMLElement {
+  let node = document.getElementById("copy-status")
+  if (node !== null) return node
+  node = document.createElement("span")
+  node.id = "copy-status"
+  node.className = "sr"
+  node.setAttribute("role", "status")
+  node.setAttribute("aria-live", "polite")
+  document.body.append(node)
+  return node
+}
+
+export function copyTextWithFeedback(button: HTMLButtonElement, text: string): void {
+  const label = button.querySelector("span") ?? button
+  if (button.dataset.label === undefined) button.dataset.label = label.textContent ?? "Copy"
+  const original = button.dataset.label
+  const announce = (message: string, buttonText: string, durationMs: number) => {
+    const previous = copyTimers.get(button)
+    if (previous !== undefined) clearTimeout(previous)
+    if (copyStatusTimer !== undefined) clearTimeout(copyStatusTimer)
+    label.textContent = buttonText
+    const status = liveStatus()
+    status.textContent = ""
+    copyStatusTimer = setTimeout(() => {
+      status.textContent = message
+      copyStatusTimer = undefined
+    }, 20)
+    copyTimers.set(
+      button,
+      setTimeout(() => {
+        label.textContent = original
+        copyTimers.delete(button)
+      }, durationMs),
+    )
+  }
+  if (!navigator.clipboard?.writeText) {
+    announce("Could not copy automatically. Select and copy the text instead.", "Could not copy", COPIED_ERROR_FOR_MS)
+    return
+  }
+  void navigator.clipboard
+    .writeText(text)
+    .then(() => announce("Copied to clipboard.", "Copied", COPIED_FOR_MS))
+    .catch(() => announce("Could not copy automatically. Select and copy the text instead.", "Could not copy", COPIED_ERROR_FOR_MS))
+}
+
+// A <button data-copy> copies the text of its explicit data-copy value or
+// the <code> beside it, announces the outcome, and restores its label.
 export function wireCopy(): void {
   document.addEventListener("click", (event) => {
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>("button[data-copy]")
     if (!button) return
+    const explicit = button.dataset.copy ?? ""
     const code = button.parentElement?.querySelector("code")
-    const text = code?.textContent ?? ""
+    const text = explicit !== "" ? explicit : (code?.textContent ?? "")
     if (text === "") return
-    void navigator.clipboard.writeText(text).then(() => {
-      const label = button.querySelector("span") ?? button
-      const before = label.textContent
-      label.textContent = "Copied"
-      setTimeout(() => {
-        label.textContent = before
-      }, COPIED_FOR_MS)
-    })
+    copyTextWithFeedback(button, text)
+  })
+}
+
+// Show/hide toggle beside a password input inside .secret-field.
+export function wireSecretToggle(): void {
+  document.addEventListener("click", (event) => {
+    const button = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-action="toggle-secret"]')
+    if (!button) return
+    const field = button.closest(".secret-field")?.querySelector<HTMLInputElement>("input")
+    if (!field) return
+    const reveal = field.type === "password"
+    field.type = reveal ? "text" : "password"
+    button.setAttribute("aria-pressed", String(reveal))
+    const name = button.dataset.fieldLabel ?? "value"
+    button.setAttribute("aria-label", `${reveal ? "Hide" : "Show"} ${name}`)
+    const label = button.querySelector("span")
+    if (label) label.textContent = reveal ? "Hide" : "Show"
   })
 }

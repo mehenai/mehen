@@ -14,7 +14,6 @@ const STATIC_PAGES: ReadonlySet<string> = new Set([
   "connect-closed",
   "error",
   "intake-closed",
-  "machines",
   "operator",
   "operator-accounts",
   "operator-audit",
@@ -23,7 +22,6 @@ const STATIC_PAGES: ReadonlySet<string> = new Set([
   "platforms",
   "ws-adopt-inventory",
   "ws-adoption-closed",
-  "ws-audit",
 ])
 
 function emitted(): Set<string> {

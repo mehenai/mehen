@@ -6,6 +6,7 @@
 // owner included. Only owners and admins can verify the whole chain.
 
 import { PrivateEventSchema, type WorkspaceAuditEvent, type WorkspaceAuditPage } from "@mehen/protocol/workspace"
+import { spellCardText } from "../../relay/spelling.ts"
 import { cardText, emptyState, kv, pageHead, pill, timeTag } from "../components.ts"
 import { type Html, html } from "../html.ts"
 import { icon } from "../icons.ts"
@@ -38,11 +39,22 @@ function minimalSlug(event: WorkspaceAuditEvent): string | null {
   }
 }
 
+export function auditOutcome(action: string): "allowed" | "pending" | "refused" {
+  const lower = action.toLowerCase()
+  if (/(?:^|[._-])(deny|denied|refuse|refused|reject|rejected|fail|failed|mismatch|revoke|revoked|freeze|frozen|block|blocked|cancel|cancelled|expire|expired|stop|stopped|trip|tripwire|not_sent|aborted|broken|needs_reauth|miss_limit)(?:$|[._-])/.test(lower)) return "refused"
+  if (/(?:^|[._-])(request|requested|propose|proposed|pending)(?:$|[._-])/.test(lower) || /^(?:intake|adoption|oauth\.connect)[._]create$/.test(lower)) return "pending"
+  return "allowed"
+}
+
 function eventRow(event: WorkspaceAuditEvent, words: AuditActorContext, ws: string): Html {
   const slug = minimalSlug(event)
   const minimal = slug !== null
-  const line = auditLine({ actor: event.actor, action: event.action, target: minimal ? slug : event.target, detail: event.detail }, words)
-  return html`<li class="audit-row" data-event="${String(event.seq)}"${minimal ? html` data-minimal="1"` : ""}>
+  const target = minimal ? slug : event.target
+  const line = auditLine({ actor: event.actor, action: event.action, target, detail: event.detail }, words)
+  const outcome = auditOutcome(event.action)
+  const actorLabel = spellCardText(line.actor)
+  const search = spellCardText(`${line.actor} ${event.actor} ${event.action} ${target ?? ""} ${event.detail}`).toLowerCase()
+  return html`<li class="audit-row" data-row data-event="${String(event.seq)}" data-at="${event.at}" data-actor="${event.actor}" data-actor-label="${actorLabel}" data-action-name="${event.action}" data-outcome="${outcome}" data-target="${target ?? ""}" data-detail="${event.detail}" data-prev="${event.prev}" data-hash="${event.hash}" data-search="${search}"${minimal ? html` data-minimal="1"` : ""}>
     <p class="audit-sentence">${sentence(line, ws)}${minimal ? html` ${pill("private, minimal", "muted", false)}` : ""}</p>
     <p class="small muted">${timeTag(event.at)}</p>
     <details class="fold"><summary>${icon("chevronRight")}<span>Stored event ${String(event.seq)}</span></summary><dl class="kv small">
@@ -69,23 +81,54 @@ function chainHead(page: WorkspaceAuditPage): Html {
   return html`<details class="fold" data-region="chain-head"><summary>${icon("chevronRight")}<span>Newest event in the chain</span></summary>${kv([["Event", String(page.head.seq)], ["Hash", html`<code class="hash">${page.head.hash}</code>`]], "small")}</details>`
 }
 
-export type AuditPageData = { viewer: Viewer; page: WorkspaceAuditPage; names?: { members?: ReadonlyMap<string, string>; devices?: ReadonlyMap<string, string> }; item?: string | null }
+export type AuditPageData = { viewer: Viewer; page: WorkspaceAuditPage; names?: { members?: ReadonlyMap<string, string>; devices?: ReadonlyMap<string, string> }; item?: string | null; hasCursor?: boolean }
+
+function auditToolbar(events: readonly WorkspaceAuditEvent[], words: AuditActorContext, ws: string, item: string | null, hasCursor: boolean): Html {
+  if (events.length === 0 && item === null && !hasCursor) return html``
+  const actors = new Map<string, string>()
+  const actions = new Set<string>()
+  const targets = new Set<string>()
+  for (const e of events) {
+    const slug = minimalSlug(e)
+    const target = slug ?? e.target
+    const line = auditLine({ actor: e.actor, action: e.action, target, detail: e.detail }, words)
+    if (!actors.has(e.actor)) actors.set(e.actor, spellCardText(line.actor))
+    actions.add(e.action)
+    if (target) targets.add(target)
+  }
+  const sortedActions = [...actions].sort()
+  const sortedTargets = [...targets].sort()
+  return html`<div class="toolbar audit-toolbar" data-region="audit-toolbar">
+    ${events.length > 0 ? html`<label class="search">${icon("search")}<input type="search" data-input="search" placeholder="Filter activity" aria-label="Filter activity by actor, action, credential or detail" autocomplete="off"><kbd>/</kbd></label>
+      <select data-filter="outcome" aria-label="Filter by outcome"><option value="">All outcomes</option><option value="allowed">Allowed</option><option value="pending">Pending</option><option value="refused">Refused</option></select>
+      <select data-filter="actor" aria-label="Filter by actor"><option value="">All actors</option>${[...actors.entries()].map(([id, label]) => html`<option value="${id}">${label}</option>`)}</select>
+      <select data-filter="action" aria-label="Filter by action"><option value="">All actions</option>${sortedActions.map((a) => html`<option value="${a}">${spellCardText(a)}</option>`)}</select>
+      ${sortedTargets.length > 0 ? html`<select data-filter="target" aria-label="Filter by credential"><option value="">All credentials</option>${sortedTargets.map((t) => html`<option value="${t}">${spellCardText(t)}</option>`)}</select>` : ""}
+      <button type="button" class="btn quiet sm" data-action="audit-clear" hidden>Clear filters</button>
+      <button type="button" class="btn secondary sm" data-action="audit-export-json">Export JSON</button>
+      <button type="button" class="btn secondary sm" data-action="audit-export-csv">Export CSV</button>` : ""}
+    ${item !== null || hasCursor ? html`<a class="btn secondary sm" href="${workspaceHref(ws, "/audit")}" data-region="audit-newest">Back to newest</a>` : ""}
+  </div>`
+}
 
 export function workspaceAuditPage(shell: WorkspaceShell, data: AuditPageData): PageInput {
   const words: AuditActorContext = { self: data.viewer.member, members: data.names?.members ?? new Map(), devices: data.names?.devices ?? new Map() }
   const ws = shell.identity.workspace.slug
   const item = data.item ?? null
+  const hasCursor = data.hasCursor === true
   const older = data.page.next === null ? null : `/audit?${new URLSearchParams({ cursor: data.page.next, ...(item !== null ? { item } : {}) }).toString()}`
   return {
     title: "Activity",
     viewer: null,
     workspace: shell,
     current: "audit",
-    boot: { page: "ws-audit" },
+    boot: { page: "ws-audit", workspace: ws },
     body: html`${pageHead({ title: html`Activity${item !== null ? html` <code>${cardText(item)}</code>` : ""}`, lead: chainLine(data.page) })}
       ${chainHead(data.page)}
       <p class="small muted">Events about a private credential keep only who, when, which credential and the outcome, for every reader.</p>
-      <section class="card">${data.page.events.length ? html`<ol class="audit-list">${data.page.events.map((e) => eventRow(e, words, ws))}</ol>` : emptyState("list", "Nothing yet", "Events appear here as people and machines act in this workspace.")}</section>
+      ${auditToolbar(data.page.events, words, ws, item, hasCursor)}
+      <p class="small muted" data-region="audit-count" hidden></p>
+      <section class="card">${data.page.events.length ? html`<ol class="audit-list" data-region="list">${data.page.events.map((e) => eventRow(e, words, ws))}</ol><div data-region="no-match" hidden>${emptyState("search", "No matching events", "Clear a filter or try another word.")}</div>` : emptyState("list", "Nothing yet", "Events appear here as people and machines act in this workspace.")}</section>
       ${older !== null ? html`<p><a class="btn secondary" href="${workspaceHref(ws, older)}">Older events</a></p>` : ""}`,
   }
 }

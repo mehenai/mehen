@@ -37,8 +37,9 @@ export function recoveryStep(heading: string): Html {
     <div data-region="codes-issued" hidden>
       <p>Save these somewhere only you can reach, away from this device. Each works once.</p>
       <ol class="codes mono" data-region="codes-list"></ol>
-      <div class="actions"><button type="button" class="btn secondary sm" data-action="copy-codes">${icon("copy")}<span>Copy</span></button>
-        <button type="button" class="btn secondary sm" data-action="download-codes"><span>Download</span></button></div>
+      <div class="actions" data-region="codes-actions"><button type="button" class="btn secondary sm" data-action="copy-codes">${icon("copy")}<span>Copy</span></button>
+        <button type="button" class="btn secondary sm" data-action="download-codes"><span>Download</span></button>
+        <button type="button" class="btn quiet sm" data-action="print-codes">Print</button></div>
       <p class="small muted" role="status" data-region="codes-copy-error" hidden>${COPY_REFUSED_WORDS}</p>
       <label class="field"><span class="label">Type code number <b data-region="codes-position"></b> to show you saved them</span>
         <input type="text" class="mono" data-input="codes-confirm" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64"></label>
@@ -98,7 +99,11 @@ export function workspaceSignupPage(state: { signedIn: boolean; recoveryReady: b
     title: first ? "Welcome to your vault" : "Join a workspace",
     viewer: null,
     boot: { page: "workspace-signup", signedIn: state.signedIn, recoveryReady: state.recoveryReady, ...(first ? { firstAccount: true } : {}) },
-    body: html`<section class="card narrow" data-region="signup-invite" hidden>
+    body: html`<section class="card narrow" data-region="signup-loading">
+        <p class="lead" role="status">Checking your link...</p>
+      </section>
+      <noscript><section class="card narrow"><p class="lead">JavaScript is required to finish setting up your passkey and recovery codes.</p></section></noscript>
+      <section class="card narrow" data-region="signup-invite" hidden>
         <h1>You are invited to <b data-fill="workspace-name"></b> as <span data-fill="invite-role"></span>.</h1>
         ${steps(SIGNUP_STEPS.map((title) => ({ title, state: "todo" as const })))}
         <p class="muted" data-region="verified" hidden>Verified <code data-fill="verified-email"></code>.</p>

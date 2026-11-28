@@ -7,11 +7,11 @@
 // /api/account/stepup/start (step-up.ts), never the legacy /api/stepup.
 
 import type { RecoveryCodesIssued } from "@mehen/protocol/api"
-import type { AccountSession, WorkspaceRef, WorkspaceRole } from "@mehen/protocol/workspace"
+import { type AccountSession, type WorkspaceRef, type WorkspaceRole, WorkspaceSlugSchema } from "@mehen/protocol/workspace"
 import { type PublicKeyCredentialCreationOptionsJSON, startRegistration } from "@simplewebauthn/browser"
 import { normaliseRecoveryCode } from "@mehen/protocol/recovery-code"
 import { VaultFailure, api } from "../api.ts"
-import { type Boot, all, el, find, inputValue, must, showError, withBusy } from "../dom.ts"
+import { type Boot, all, el, find, inputValue, must, showError, showProblems, withBusy } from "../dom.ts"
 import { accountStepUp } from "../step-up.ts"
 import { RECOVERY_POLL_MS, nextRecoveryPoll, sameOriginHref, waitForConfirmation } from "../confirmation-poll.ts"
 import { formatTime } from "../../wording.ts"
@@ -113,6 +113,14 @@ export function wireRecoveryStep(root: ParentNode, done: () => void, afterSignup
   download.addEventListener("click", () => {
     if (codes.length > 0) saveText(RECOVERY_CODES_FILE, recoveryCodesLines(codes))
   })
+  find<HTMLButtonElement>('[data-action="print-codes"]', root)?.addEventListener("click", () => {
+    if (codes.length > 0) window.print()
+  })
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return
+    event.preventDefault()
+    confirm.click()
+  })
   confirm.addEventListener("click", () => {
     const current = batch
     if (current === null) return
@@ -151,7 +159,13 @@ export function wireRecoveryStep(root: ParentNode, done: () => void, afterSignup
 const STEPS = ["signup-verify", "signup-passkey", "signup-recovery", "signup-join", "signup-waiting", "signup-invite-unknown", "signup-no-invite"] as const
 type Step = (typeof STEPS)[number]
 
+function hideSignupLoading(): void {
+  const loading = find('[data-region="signup-loading"]')
+  if (loading) loading.hidden = true
+}
+
 function showStep(step: Step): void {
+  hideSignupLoading()
   for (const s of STEPS) {
     const region = find(`[data-region="${s}"]`)
     if (region) region.hidden = s !== step
@@ -317,7 +331,10 @@ export function initWorkspaceSignup(boot: Boot): void {
   if (invite === null || invite === "") {
     store.drop(RESULT_KEY)
     if (store.bootstrap !== null) {
-      void resumeBootstrap(boot, store).catch(showError)
+      void resumeBootstrap(boot, store).catch((error: unknown) => {
+        hideSignupLoading()
+        showError(error)
+      })
       return
     }
     showStep("signup-no-invite")
@@ -541,7 +558,10 @@ export function initWorkspaceSignup(boot: Boot): void {
     else if (!recoveryReady) showStep("signup-recovery")
     else await join()
   }
-  void resume().catch(showError)
+  void resume().catch((error: unknown) => {
+    hideSignupLoading()
+    showError(error)
+  })
 }
 
 // ---------------------------------------------------------------- account pages
@@ -585,6 +605,15 @@ export function initWorkspaceCreate(): void {
     event.preventDefault()
     const name = inputValue('[data-input="workspace-name"]', form).trim()
     const slug = inputValue('[data-input="workspace-slug"]', form).trim().toLowerCase()
+    const problems: string[] = []
+    if (name === "" || name.length > 64) problems.push("Enter a workspace name (1 to 64 characters).")
+    if (!WorkspaceSlugSchema.safeParse(slug).success) problems.push("Short name must be 3 to 40 lowercase letters, digits and single dashes.")
+    if (problems.length > 0) {
+      showProblems(problems)
+      if (name === "" || name.length > 64) nameInput?.focus()
+      else slugInput?.focus()
+      return
+    }
     void withBusy(must<HTMLButtonElement>('button[type="submit"]', form), "Waiting for your passkey...", async () => {
       const stepUp = await accountStepUp({ type: "workspace.create", name, slug })
       const created = await api<WorkspaceRef>("/api/workspaces", { name, slug, stepUp })

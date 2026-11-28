@@ -233,7 +233,7 @@ export const TAGS_ARE_ONE_LIMIT = "Tags are one limit on access. A machine must 
 // page's step ("save", "sign in"), and ask the agent again for a new
 // "request" or "link", or start a member's ask again from Connect a service.
 export function tagsChosenWords(by: RequestedBy, step: string, ask: string): string {
-  if (isMemberAsk(by)) return `${askerName(by)} chose these tags. If they look wrong, do not ${step}; start again from Connect a service.`
+  if (isMemberAsk(by)) return `${askerName(by)} chose these tags. If they look wrong, do not ${step}; start again from Credentials.`
   return `The agent chose these tags. If they look wrong, do not ${step}; ask for a new ${ask} instead.`
 }
 
