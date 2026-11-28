@@ -7,8 +7,9 @@ import type { Command } from "../command.ts"
 import { embeddedHelperPath } from "../embedded-helper.ts"
 import { usageError } from "../errors.ts"
 import guide from "../guide.md" with { type: "text" }
+import { resolveHome } from "../home.ts"
 import { TOOLSETS_ENV, TOOLSET_NAMES, type Toolset, servedTools } from "../mcp/registry.ts"
-import { writeHelperFile } from "../mehen-se.ts"
+import { ensureHelper, writeHelperFile } from "../mehen-se.ts"
 import { printJson, printLine } from "../output.ts"
 import { BUILD_COMMIT, BUILD_KIND, VERSION } from "../version.ts"
 
@@ -103,14 +104,20 @@ async function extractEmbeddedHelper(dir: string, json: boolean): Promise<number
 
 export const versionCommand: Command = {
   summary: "print the mehen version and the commit it was built from",
-  spec: { usage: "mehen version", flags: { "extract-helper": { type: "string" } }, positionals: { min: 0, max: 0 } },
+  spec: { usage: "mehen version", flags: { "extract-helper": { type: "string" }, "prepare-helper": { type: "boolean" } }, positionals: { min: 0, max: 0 } },
   examples: [["version", "--json"]],
   notes: ["--json prints { version, commit, build, helper }; commit and build are null when mehen runs from source."],
-  async run({ args, json }) {
+  async run({ args, json, env }) {
     const extract = args.string("extract-helper")
     if (extract !== null) {
       if (!extract) throw usageError("--extract-helper needs a directory.")
       return extractEmbeddedHelper(extract, json)
+    }
+    if (args.bool("prepare-helper")) {
+      const helper = await ensureHelper(env, resolveHome(env).root)
+      if (json) printJson({ prepared: helper !== null, path: helper })
+      else if (helper) printLine(helper)
+      return EXIT.ok
     }
     const info: VersionInfo = { version: VERSION, commit: BUILD_COMMIT, build: BUILD_KIND, helper: (await embeddedHelperPath()) ? "embedded" : "none" }
     if (json) printJson(info)

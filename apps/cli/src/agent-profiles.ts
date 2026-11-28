@@ -182,7 +182,74 @@ export function buildVaultChildEnv(parent: VaultProfileEnv, key: string, pin: Va
   return { ...result, MEHEN_CONFIG_DIR: pin.configDir, MEHEN_MANAGED_CONTEXT: key }
 }
 
-type VaultFileStat = Pick<Stats, "uid" | "mode" | "size" | "dev" | "ino" | "isDirectory" | "isFile" | "isSymbolicLink">
+type VaultFileStat = Pick<Stats, "uid" | "mode" | "size" | "dev" | "ino" | "isDirectory" | "isFile" | "isSymbolicLink"> & { gid?: number }
+
+// Linux User Private Groups (UPG, default umask 0002 on Ubuntu/Debian/Fedora/WSL):
+// a user-owned ancestor directory with mode 0775 is safe iff its group is the
+// current user's sole-member private group (same gid as user, group name matches
+// username, no supplementary members in /etc/group, and no other user shares
+// that primary gid in /etc/passwd). World-writable (0o002) is never safe.
+const upgCache = new Map<string, boolean>()
+
+export function checkPrivateUserGroup(
+  uid: number,
+  gid: number,
+  username: string,
+  userGid: number,
+  groupText: string,
+  passwdText: string,
+): boolean {
+  if (gid !== userGid) return false
+  let matchedGroup = false
+  for (const raw of groupText.split("\n")) {
+    const line = raw.trim()
+    if (!line || line.startsWith("#")) continue
+    const parts = line.split(":")
+    if (parts.length < 4) continue
+    const [gname, , ggid, membersRaw] = parts as [string, string, string, string]
+    if (ggid !== String(gid)) continue
+    if (gname !== username) return false
+    const members = membersRaw.split(",").map((m) => m.trim()).filter(Boolean)
+    if (members.some((m) => m !== username)) return false
+    matchedGroup = true
+  }
+  if (!matchedGroup) return false
+  for (const raw of passwdText.split("\n")) {
+    const line = raw.trim()
+    if (!line || line.startsWith("#")) continue
+    const parts = line.split(":")
+    if (parts.length < 4) continue
+    const [, , puid, pgid] = parts as [string, string, string, string]
+    if (pgid === String(gid) && puid !== String(uid)) return false
+  }
+  return true
+}
+
+export function isPrivateUserGroup(uid: number, gid: number | undefined, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== "linux" || gid === undefined) return false
+  const key = `${uid}:${gid}`
+  const cached = upgCache.get(key)
+  if (cached !== undefined) return cached
+  let result = false
+  try {
+    const info = userInfo()
+    if (info.uid === uid && info.gid === gid) {
+      const groupText = readFileSync("/etc/group", "utf8")
+      const passwdText = readFileSync("/etc/passwd", "utf8")
+      result = checkPrivateUserGroup(uid, gid, info.username, info.gid, groupText, passwdText)
+    }
+  } catch {
+    result = false
+  }
+  upgCache.set(key, result)
+  return result
+}
+
+export function isAncestorModeSafe(stat: { uid: number; gid?: number; mode: number }, uid: number, platform: NodeJS.Platform = process.platform): boolean {
+  if ((stat.mode & 0o002) !== 0) return false
+  if ((stat.mode & 0o020) === 0) return true
+  return stat.uid === uid && isPrivateUserGroup(uid, stat.gid, platform)
+}
 export type VaultFileOptions = VaultParseOptions & {
   ownerRoot?: string
   /** Synthetic metadata seam for ownership tests; never sourced from a pin. */
@@ -374,7 +441,7 @@ export function untrustedPasswdHome(home: string, uid: number, stat: (path: stri
     if (info.isSymbolicLink()) return `${current} is a symlink`
     if (!info.isDirectory()) return `${current} is not a directory`
     if (isHome ? info.uid !== uid : info.uid !== uid && info.uid !== 0) return `${current} is not owned by this user${isHome ? "" : " or root"}`
-    if ((info.mode & 0o022) !== 0) return `${current} can be written by group or others`
+    if (!isAncestorModeSafe(info, uid)) return `${current} can be written by group or others`
   }
   return null
 }
@@ -433,7 +500,7 @@ function fileCheck(options: VaultFileOptions): FileCheck {
 }
 function directory(path: string, check: FileCheck, ownerOnly: boolean, ancestor: boolean): void {
   const stat = check.stat(path)
-  if (stat.isSymbolicLink() || !stat.isDirectory() || (stat.uid !== check.uid && !(ancestor && stat.uid === 0)) || (stat.mode & 0o022) !== 0 || (ownerOnly && (stat.mode & 0o7777) !== 0o700)) refuse()
+  if (stat.isSymbolicLink() || !stat.isDirectory() || (stat.uid !== check.uid && !(ancestor && stat.uid === 0)) || (ownerOnly ? (stat.mode & 0o7777) !== 0o700 : !isAncestorModeSafe(stat, check.uid))) refuse()
 }
 function verifyDirectories(target: string, check: FileCheck, privateTarget: boolean, missingAllowed = false): boolean {
   if (!canonicalAbsolutePath(target)) refuse()

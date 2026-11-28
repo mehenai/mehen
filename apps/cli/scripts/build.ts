@@ -87,12 +87,20 @@ export function embeddedHelperModule(target: Target, helper: string | null): str
 
 export type Runner = (cmd: string[], cwd: string) => Promise<void>
 
-export type BuildTargetsInput = { targets: readonly Target[]; release: boolean; commit: string; helper: string | null; dist: string; platform?: NodeJS.Platform; run: Runner }
+export type BuildTargetsInput = { targets: readonly Target[]; release: boolean; commit: string; helper: string | null; dist: string; platform?: NodeJS.Platform; codesignIdentity?: string; run: Runner }
+
+export function codesignCommand(outfile: string, identity: string = process.env.MEHEN_CODESIGN_IDENTITY || "-"): string[] {
+  if (identity !== "-") {
+    return ["codesign", "--force", "--sign", identity, "--identifier", CLI_IDENTIFIER, "--options", "runtime", "--timestamp", outfile]
+  }
+  return ["codesign", "--force", "--sign", "-", "--identifier", CLI_IDENTIFIER, outfile]
+}
 
 // Step (2) and (3): one generated module per target, bundled, re-signed on
 // darwin; the generated module is always deleted afterwards.
 export async function buildTargets(input: BuildTargetsInput): Promise<string[]> {
   const platform = input.platform ?? process.platform
+  const identity = input.codesignIdentity ?? (process.env.MEHEN_CODESIGN_IDENTITY || "-")
   const built: string[] = []
   await mkdir(input.dist, { recursive: true })
   await mkdir(dirname(GENERATED_HELPER_MODULE), { recursive: true })
@@ -101,7 +109,7 @@ export async function buildTargets(input: BuildTargetsInput): Promise<string[]> 
       const outfile = join(input.dist, `mehen-${target}`)
       await writeFile(GENERATED_HELPER_MODULE, embeddedHelperModule(target, input.helper))
       await input.run([process.execPath, "build", "--compile", "--minify", `--define=MEHEN_BUILD_COMMIT=${JSON.stringify(input.commit)}`, `--define=MEHEN_BUILD_KIND=${JSON.stringify(input.release ? "release" : "dev")}`, `--define=MEHEN_BUILD_TARGET=${JSON.stringify(target)}`, `--target=bun-${target}`, "src/main.ts", "--outfile", outfile], CLI_DIR)
-      if (isDarwin(target) && platform === "darwin") await input.run(["codesign", "--force", "--sign", "-", "--identifier", CLI_IDENTIFIER, outfile], CLI_DIR)
+      if (isDarwin(target) && platform === "darwin") await input.run(codesignCommand(outfile, identity), CLI_DIR)
       built.push(outfile)
     }
   } finally {

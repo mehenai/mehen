@@ -21,7 +21,7 @@ import { MOCK_EXPIRES_AT, MOCK_OWNER, MOCK_TENANT, MOCK_WORKSPACE, MockVault, de
 import { pendingWorkspaceFixtures } from "./testing/pending-workspace-fixtures.ts"
 import { ruleView } from "./testing/policy-rules-fixtures.ts"
 import { mandateView } from "./testing/mandate-fixtures.ts"
-import { MAIN, tempDir } from "./testing/run-mehen.ts"
+import { MAIN, safeTempBase, tempDir } from "./testing/run-mehen.ts"
 
 type Message = { jsonrpc: "2.0"; id?: number | string | null; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { code: number; message: string } }
 
@@ -33,7 +33,8 @@ type Content = { type: string; text?: string; uri?: string; name?: string; descr
 class McpClient {
   private proc: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">> | null = null
   private home: string | null = null
-  private readonly waiting = new Map<number | string | null, (message: Message) => void>()
+  private stderrText = ""
+  private readonly waiting = new Map<number | string | null, { resolve: (message: Message) => void; reject: (error: Error) => void }>()
   readonly received: Message[] = []
   private nextId = 1
 
@@ -43,7 +44,7 @@ class McpClient {
     if (this.proc) return this.proc
     // HOME is an empty directory: a server under test never discovers this user's own enrolments.
     // Every toolset: this suite covers every tool.
-    this.home = mkdtempSync(join(tmpdir(), "mehen-mcp-home-"))
+    this.home = mkdtempSync(join(safeTempBase(), "mehen-mcp-home-"))
     const proc = Bun.spawn([process.execPath, MAIN, "mcp"], {
       env: { PATH: process.env.PATH ?? "", HOME: this.home, MEHEN_POLL_INTERVAL_MS: "20", MEHEN_MCP_TOOLSETS: "all", ...this.env },
       stdin: "pipe",
@@ -52,29 +53,46 @@ class McpClient {
       timeout: 30_000,
     })
     this.proc = proc
+    void this.readStderr(proc)
     void this.read(proc)
     return proc
+  }
+
+  private async readStderr(proc: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">>): Promise<void> {
+    try {
+      this.stderrText = await new Response(proc.stderr).text()
+    } catch {}
   }
 
   private async read(proc: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">>): Promise<void> {
     const decoder = new TextDecoder()
     let buffer = ""
     const reader = proc.stdout.getReader()
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) return
-      buffer += decoder.decode(value, { stream: true })
-      let newline = buffer.indexOf("\n")
-      while (newline !== -1) {
-        const message = JSON.parse(buffer.slice(0, newline)) as Message
-        buffer = buffer.slice(newline + 1)
-        newline = buffer.indexOf("\n")
-        this.received.push(message)
-        // A server notification has no id and answers nothing.
-        if (message.method !== undefined) continue
-        const id = message.id ?? null
-        this.waiting.get(id)?.(message)
-        this.waiting.delete(id)
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let newline = buffer.indexOf("\n")
+        while (newline !== -1) {
+          const message = JSON.parse(buffer.slice(0, newline)) as Message
+          buffer = buffer.slice(newline + 1)
+          newline = buffer.indexOf("\n")
+          this.received.push(message)
+          // A server notification has no id and answers nothing.
+          if (message.method !== undefined) continue
+          const id = message.id ?? null
+          this.waiting.get(id)?.resolve(message)
+          this.waiting.delete(id)
+        }
+      }
+    } finally {
+      if (this.waiting.size > 0) {
+        const code = await proc.exited.catch(() => null)
+        const detail = this.stderrText.trim()
+        const err = new Error(`mehen mcp exited before replying (code=${code ?? "unknown"})${detail ? `: ${detail}` : ""}`)
+        for (const pending of this.waiting.values()) pending.reject(err)
+        this.waiting.clear()
       }
     }
   }
@@ -87,7 +105,7 @@ class McpClient {
 
   request(method: string, params?: unknown): Promise<Message> {
     const id = this.nextId++
-    const reply = new Promise<Message>((resolve) => this.waiting.set(id, resolve))
+    const reply = new Promise<Message>((resolve, reject) => this.waiting.set(id, { resolve, reject }))
     this.send(JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }))
     return reply
   }
@@ -97,7 +115,7 @@ class McpClient {
   }
 
   expectReply(id: number | string | null): Promise<Message> {
-    return new Promise<Message>((resolve) => this.waiting.set(id, resolve))
+    return new Promise<Message>((resolve, reject) => this.waiting.set(id, { resolve, reject }))
   }
 
   async close(): Promise<number> {
@@ -1512,7 +1530,7 @@ describe("adoption tools", () => {
 
   test("vault_adopt_scan returns counts per folder with its proposed home, writes the 0600 scan file with the names, needs no enrolment and sends nothing", async () => {
     const { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } = await import("node:fs")
-    const machine = realpathSync(mkdtempSync(join(tmpdir(), "mehen-mcp-adopt-")))
+    const machine = realpathSync(mkdtempSync(join(safeTempBase(), "mehen-mcp-adopt-")))
     const code = join(machine, "code", "billing-api")
     mkdirSync(code, { recursive: true })
     writeFileSync(join(code, ".env"), `OPENAI_API_KEY=${LONG}\nSESSION_SECRET=${MID}\nLOG_LEVEL=debug\n`)

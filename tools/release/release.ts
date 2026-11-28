@@ -273,6 +273,7 @@ export async function notarise(dist: string, env: Record<string, string | undefi
   if (!profile) return { notarised: false, reason: "MEHEN_NOTARY_PROFILE is not set, so the macOS binaries are not notarised (they stay ad-hoc signed)." }
   const files = binaries.filter((b) => b.os === "darwin").map((b) => join(dist, b.name))
   for (const file of files) {
+    await run(["codesign", "--verify", "--strict", file])
     const zip = `${file}.notarise.zip`
     await run(["ditto", "-c", "-k", "--keepParent", file, zip])
     try {

@@ -150,3 +150,20 @@ describe.skipIf(host === null)("a darwin build with the embedded helper", () => 
 test("a source checkout has no generated module", async () => {
   expect(await generatedExists()).toBe(false)
 })
+
+test("codesignCommand adds hardened runtime and timestamp when MEHEN_CODESIGN_IDENTITY is non-ad-hoc", async () => {
+  const { codesignCommand } = await import("./build.ts")
+  expect(codesignCommand("/tmp/mehen", "-")).toEqual(["codesign", "--force", "--sign", "-", "--identifier", CLI_IDENTIFIER, "/tmp/mehen"])
+  expect(codesignCommand("/tmp/mehen", "Developer ID Application: Example")).toEqual([
+    "codesign",
+    "--force",
+    "--sign",
+    "Developer ID Application: Example",
+    "--identifier",
+    CLI_IDENTIFIER,
+    "--options",
+    "runtime",
+    "--timestamp",
+    "/tmp/mehen",
+  ])
+})

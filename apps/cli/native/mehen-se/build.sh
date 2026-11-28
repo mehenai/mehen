@@ -18,10 +18,16 @@ else
   rm -f build/mehen-se-arm64 build/mehen-se-x86_64
 fi
 
-# Ad-hoc signature with a stable identifier and the hardened runtime. No
-# entitlements: Secure Enclave keys held as dataRepresentation blobs never touch
-# the keychain, so no keychain-access-groups entitlement is needed.
-codesign --force --sign - --identifier "$identifier" --options runtime "$out"
+# Sign with Developer ID (MEHEN_CODESIGN_IDENTITY) + hardened runtime + secure
+# timestamp when provided, else ad-hoc with a stable identifier and hardened
+# runtime. No entitlements: Secure Enclave keys held as dataRepresentation blobs
+# never touch the keychain, so no keychain-access-groups entitlement is needed.
+identity="${MEHEN_CODESIGN_IDENTITY:--}"
+if [[ "$identity" != "-" ]]; then
+  codesign --force --sign "$identity" --identifier "$identifier" --options runtime --timestamp "$out"
+else
+  codesign --force --sign - --identifier "$identifier" --options runtime "$out"
+fi
 
 lipo -info "$out"
 codesign --display --verbose=2 "$out" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature)'

@@ -31,7 +31,7 @@ import { BUILD_COMMIT, BUILD_KIND, type BuildKind, VERSION, isCompiledBinary } f
 export const HUMAN_REPAIR = "Stop and ask the human to repair this installation out of band; an agent must not rerun the installer or add --force to get past a signature or journal check."
 
 export type InstalledRecord = { version: string; commit: string | null; sha256: string; size: number; at: string; by: "auto" | "manual" | "heal" | "rollback" | "install"; keyId: string | null; manifestSha256: string | null; manifest: SignedManifest | null }
-export type JournalStep = "record" | "receipt" | "retire-helper" | "skills"
+export type JournalStep = "record" | "receipt" | "retire-helper" | "extract-helper" | "restart-local-vault" | "skills"
 // The complete verified record of what is about to be renamed in, written
 // before the rename.
 export type PendingJournal = { target: InstalledRecord; previousSha256: string | null; steps: JournalStep[]; since: string }
@@ -175,7 +175,7 @@ function isReleaseVersion(value: unknown): value is string {
   }
 }
 const BY = new Set(["auto", "manual", "heal", "rollback", "install"])
-const STEPS = new Set(["record", "receipt", "retire-helper", "skills"])
+const STEPS = new Set(["record", "receipt", "retire-helper", "extract-helper", "restart-local-vault", "skills"])
 const HASH = /^[0-9a-f]{64}$/
 
 function isInstalledRecord(value: unknown): value is InstalledRecord {

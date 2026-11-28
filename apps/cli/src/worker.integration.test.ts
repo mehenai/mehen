@@ -13,7 +13,7 @@ import { keyFingerprint } from "./commands/enrol.ts"
 import { writeConfig } from "./config.ts"
 import { createDeviceKey, loadDeviceKey } from "./device-key.ts"
 import { HttpVaultApi } from "./http-client.ts"
-import { runJv } from "./testing/run-mehen.ts"
+import { runJv, safeTempBase } from "./testing/run-mehen.ts"
 import { VaultApiError } from "./vault-api.ts"
 
 const SERVER_DIR = join(import.meta.dir, "..", "..", "vault")
@@ -129,7 +129,7 @@ async function runAgainstWorker(args: string[], env: Record<string, string>): Pr
 }
 
 async function configDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "mehen-it-"))
+  const dir = await mkdtemp(join(safeTempBase(), "mehen-it-"))
   cleanups.push(() => rm(dir, { recursive: true, force: true }))
   return dir
 }

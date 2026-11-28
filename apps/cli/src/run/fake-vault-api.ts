@@ -87,8 +87,10 @@ export function fakeDeps(api: VaultApi, cwd: string, env: Record<string, string 
   return { api, config: { vault: "https://vault.test", tenant: "tn_test00000001", device: "dev_test", workspaceSlug: "test-space", workspaceName: "Test Space" }, stdout: out, stderr: err, cwd, env: { PATH: process.env.PATH, ...env }, out, err }
 }
 
+import { safeTempBase } from "../testing/run-mehen.ts"
+
 export function tempDir(prefix = "mehen-test-"): string {
-  return realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  return realpathSync(mkdtempSync(join(safeTempBase(), prefix)))
 }
 
 export function removeDir(dir: string): void {

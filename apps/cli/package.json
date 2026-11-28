@@ -7,7 +7,8 @@
   "scripts": {
     "test": "bun test src",
     "typecheck": "tsc -p tsconfig.json",
-    "build": "bun scripts/build.ts"
+    "build": "bun scripts/build.ts",
+    "install:local": "bun scripts/install-local.ts"
   },
   "dependencies": {
     "@mehen/protocol": "workspace:*",

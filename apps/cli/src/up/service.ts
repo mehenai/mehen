@@ -1,15 +1,18 @@
 // The local vault as a service that starts with the machine and comes back
 // after a crash: a LaunchAgent on a Mac, a systemd user unit on Linux, or,
-// where neither is available (a container, a dev run from source), a
-// detached process that lives until the machine restarts.
+// where neither is available (a container, macOS SSH without a GUI session,
+// a dev run from source), a detached process that lives until restart.
 
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { dirname, join, sep } from "node:path"
 
 export const LAUNCHD_LABEL = "dev.mehen.vault"
 export const SYSTEMD_UNIT = "mehen-vault.service"
 export const PID_FILE = "serve.pid"
+const MAX_LOG_BYTES = 5 * 1024 * 1024
+const SERVICE_CMD_TIMEOUT_MS = 15_000
+const TRUSTED_SECRET_TOOL_DIRS = ["/usr/bin", "/bin", "/usr/local/bin"] as const
 
 export type ServiceKind = "launchd" | "systemd" | "process"
 // `environment`: what the service runs with beyond its own defaults, so a
@@ -33,6 +36,7 @@ export function serviceEnvironment(env: Record<string, string | undefined>): Rec
 }
 
 export type ServiceResult = { kind: ServiceKind; file: string | null; startsAtLogin: boolean }
+export type ServiceStatus = { kind: ServiceKind; running: boolean; pid: number | null; unitFile: string | null; startsAtLogin: boolean }
 
 function xml(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
@@ -82,13 +86,21 @@ function systemdAssignment(name: string, value: string): string {
   return `"${`${name}=${value}`.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`
 }
 
+// Note: do NOT hardcode DBUS_SESSION_BUS_ADDRESS here. On desktop Linux the
+// user systemd manager already inherits the real session bus (via dbus.socket /
+// dbus-update-activation-environment), and hardcoding unix:path=%t/bus points
+// at a non-existent socket on headless Linux / WSL without dbus-user-session.
+// Ordering After=graphical-session.target is non-blocking when no graphical
+// session exists, and never waits on network-online.target (loopback only).
 export function systemdUnit(plan: ServicePlan): string {
   return `[Unit]
 Description=Mehen vault (local)
+After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 ExecStart=${plan.command.map(systemdWord).join(" ")}
-Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 ${Object.entries(plan.environment ?? {}).map(([k, v]) => `Environment=${systemdAssignment(k, v)}\n`).join("")}Restart=always
 RestartSec=2
 UMask=0077
@@ -109,14 +121,34 @@ export function systemdPath(home: string, env: Record<string, string | undefined
   return join(env.XDG_CONFIG_HOME || join(home, ".config"), "systemd", "user", SYSTEMD_UNIT)
 }
 
+function cleanEnv(env?: Record<string, string | undefined>): Record<string, string> | undefined {
+  if (!env) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined) out[k] = v
+  }
+  return out
+}
+
 // Runs one command for at most `timeoutMs` and waits for it; `code` is null
 // when it was ended at its budget or could not start. Tests pass a fake.
-export type Runner = (cmd: string[], timeoutMs: number) => { code: number | null; out: string }
+export type Runner = (cmd: string[], timeoutMs: number, env?: Record<string, string | undefined>) => { code: number | null; out: string }
 
-export const defaultRunner: Runner = (cmd, timeoutMs) => {
-  const result = spawnSync(cmd[0] as string, cmd.slice(1), { encoding: "utf8", timeout: Math.max(1, Math.round(timeoutMs)), killSignal: "SIGKILL" })
+export const defaultRunner: Runner = (cmd, timeoutMs, env) => {
+  const filtered = cleanEnv(env)
+  const result = spawnSync(cmd[0] as string, cmd.slice(1), {
+    encoding: "utf8",
+    timeout: Math.max(1, Math.round(timeoutMs)),
+    killSignal: "SIGKILL",
+    ...(filtered ? { env: filtered } : {}),
+  })
   const out = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim()
   return { code: result.error ? null : result.status, out: result.error ? `${out}${out ? " " : ""}(${result.error.message})`.trim() : out }
+}
+
+function run(cmd: string[], env?: Record<string, string | undefined>): { code: number; out: string } {
+  const result = defaultRunner(cmd, SERVICE_CMD_TIMEOUT_MS, env)
+  return { code: result.code ?? 1, out: result.out }
 }
 
 // How long stopping the service may take in all, the stop itself and the
@@ -135,7 +167,7 @@ export type Waiting = { runner?: Runner; sleep?: (ms: number) => void; now?: () 
 // One wall-clock budget for a stop and the questions after it: a command
 // starts only while time is left and is given no more than what is left,
 // and once it is spent nothing starts at all (NO_TIME, an unknown answer).
-function budget(options: Waiting) {
+function budget(options: Waiting, env?: Record<string, string | undefined>) {
   const now = options.now ?? Date.now
   const sleep = options.sleep ?? Bun.sleepSync
   const runner = options.runner ?? defaultRunner
@@ -144,7 +176,7 @@ function budget(options: Waiting) {
   return {
     left,
     hasTime: () => left() >= MIN_COMMAND_MS,
-    run: (cmd: string[]): { code: number | null; out: string } => (left() >= MIN_COMMAND_MS ? runner(cmd, left()) : NO_TIME),
+    run: (cmd: string[]): { code: number | null; out: string } => (left() >= MIN_COMMAND_MS ? runner(cmd, left(), env) : NO_TIME),
     // Never past the deadline, and at least 1 ms before it, so a wait
     // always moves on to an end.
     pause: () => {
@@ -200,26 +232,71 @@ function settle<S extends JobState>(ask: () => S, time: ReturnType<typeof budget
 }
 
 // Which kind this machine supports, unless MEHEN_SERVICE names one.
-export function serviceKind(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform, installed: boolean): ServiceKind {
+// On macOS, verifies the gui/<uid> LaunchAgent domain is reachable (over SSH
+// without a GUI login session, launchctl bootstrap fails, so fall back to process).
+export function serviceKind(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
+  installed: boolean,
+  probe: (cmd: string[]) => number = (cmd) => defaultRunner(cmd, 5_000, env).code ?? 1,
+): ServiceKind {
   const chosen = env.MEHEN_SERVICE
   if (chosen === "launchd" || chosen === "systemd" || chosen === "process") return chosen
   if (!installed) return "process"
-  if (platform === "darwin") return "launchd"
-  if (platform === "linux" && defaultRunner(["systemctl", "--user", "show-environment"], 5_000).code === 0) return "systemd"
+  if (platform === "darwin") {
+    if (platform !== process.platform) return "launchd"
+    const domain = `gui/${process.getuid?.() ?? 0}`
+    return probe(["launchctl", "print", domain]) === 0 ? "launchd" : "process"
+  }
+  if (platform === "linux" && probe(["systemctl", "--user", "show-environment"]) === 0) return "systemd"
   return "process"
 }
 
 function writePrivateFile(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  writeFileSync(path, text, { mode: 0o600 })
+  const temp = `${path}.tmp-${process.pid}`
+  writeFileSync(temp, text, { mode: 0o600 })
+  renameSync(temp, path)
+}
+
+function rotateLogIfLarge(logFile: string): void {
+  try {
+    const info = statSync(logFile)
+    if (info.isFile() && info.size > MAX_LOG_BYTES) {
+      renameSync(logFile, `${logFile}.1`)
+    }
+  } catch {}
 }
 
 function startProcess(plan: ServicePlan): void {
   mkdirSync(dirname(plan.logFile), { recursive: true, mode: 0o700 })
+  rotateLogIfLarge(plan.logFile)
   const log = openSync(plan.logFile, "a", 0o600)
-  const child = spawn(plan.command[0] as string, plan.command.slice(1), { detached: true, stdio: ["ignore", log, log], env: { ...process.env, ...plan.environment } })
-  child.unref()
-  writeFileSync(join(plan.dataDir, PID_FILE), String(child.pid), { mode: 0o600 })
+  try {
+    const child = spawn(plan.command[0] as string, plan.command.slice(1), { detached: true, stdio: ["ignore", log, log], env: { ...process.env, ...plan.environment } })
+    child.unref()
+    writePrivateFile(join(plan.dataDir, PID_FILE), String(child.pid))
+  } finally {
+    closeSync(log)
+  }
+}
+
+// Reads a Linux process command line without truncation or dependency on `ps`
+// (which minimal containers often omit).
+function linuxProcCommandLine(pid: number): { found: boolean; cmdline: string | null } {
+  try {
+    const raw = readFileSync(`/proc/${pid}/cmdline`)
+    if (raw.length === 0) return { found: false, cmdline: null }
+    const parts = raw
+      .toString("utf8")
+      .split("\0")
+      .filter((s) => s.length > 0)
+    return parts.length > 0 ? { found: true, cmdline: parts.join(" ") } : { found: false, cmdline: null }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ESRCH") return { found: false, cmdline: null }
+    return { found: true, cmdline: null }
+  }
 }
 
 // The pid in the data directory, if that process is still this vault's
@@ -227,19 +304,30 @@ function startProcess(plan: ServicePlan): void {
 // by now, so its command line must be serve with this data directory as its
 // last argument, exactly (startProcess puts it last), never a prefix of it.
 export function servePid(dataDir: string): number | null {
-  const found = serveState(dataDir, (cmd) => defaultRunner(cmd, 5_000))
+  const found = serveState(dataDir, (cmd) => defaultRunner(cmd, 5_000), process.platform === "linux")
   return found.state === "there" ? found.pid : null
 }
 
 // Whether the pid in the data directory is still this vault's serve: gone
-// (no pid file, or ps says no such process, or another program has the
+// (no pid file, or ps / /proc says no such process, or another program has the
 // pid), there, or unknown when ps did not answer.
-function serveState(dataDir: string, ask: (cmd: string[]) => { code: number | null; out: string }): { state: "gone" | "there" | "unknown"; pid: number; detail: string } {
+function serveState(
+  dataDir: string,
+  ask: (cmd: string[]) => { code: number | null; out: string },
+  useProc: boolean,
+): { state: "gone" | "there" | "unknown"; pid: number; detail: string } {
   const path = join(dataDir, PID_FILE)
   if (!existsSync(path)) return { state: "gone", pid: 0, detail: "no pid file" }
   const pid = Number(readFileSync(path, "utf8").trim())
   if (!Number.isInteger(pid) || pid <= 1) return { state: "gone", pid: 0, detail: "no pid in the pid file" }
-  const args = ask(["ps", "-o", "args=", "-p", String(pid)])
+  if (useProc) {
+    const proc = linuxProcCommandLine(pid)
+    if (!proc.found) return { state: "gone", pid, detail: "not running" }
+    if (proc.cmdline !== null) {
+      return isServeOf(proc.cmdline, dataDir) ? { state: "there", pid, detail: "running" } : { state: "gone", pid, detail: "another program" }
+    }
+  }
+  const args = ask(["ps", "-ww", "-o", "args=", "-p", String(pid)])
   // ps -p with a pid that is not running prints nothing and exits 1.
   if (args.code === 1 && args.out === "") return { state: "gone", pid, detail: "not running" }
   if (args.code !== 0) return { state: "unknown", pid, detail: args.out || `ps exit ${args.code ?? "after its time ran out"}` }
@@ -256,7 +344,7 @@ export class ServiceError extends Error {}
 // The caller waits for the vault to answer.
 export function installService(plan: ServicePlan, env: Record<string, string | undefined>, options: Waiting = {}): ServiceResult {
   const runner = options.runner ?? defaultRunner
-  const run = (cmd: string[]) => runner(cmd, 30_000)
+  const exec = (cmd: string[]) => runner(cmd, 30_000, env)
   if (plan.kind === "launchd") {
     const file = launchdPath(plan.home)
     writePrivateFile(file, launchdPlist(plan))
@@ -264,10 +352,10 @@ export function installService(plan: ServicePlan, env: Record<string, string | u
     const target = `${domain}/${LAUNCHD_LABEL}`
     // A job still stopping from the bootout refuses the bootstrap, which
     // then says why.
-    const time = budget(options)
+    const time = budget(options, env)
     time.run(["launchctl", "bootout", target])
     settle(() => launchdState(time.run(["launchctl", "print", target])), time)
-    const loaded = run(["launchctl", "bootstrap", domain, file])
+    const loaded = exec(["launchctl", "bootstrap", domain, file])
     if (loaded.code !== 0) throw new ServiceError(`launchctl could not load ${file}: ${loaded.out}`)
     return { kind: "launchd", file, startsAtLogin: true }
   }
@@ -275,13 +363,143 @@ export function installService(plan: ServicePlan, env: Record<string, string | u
     const file = systemdPath(plan.home, env)
     writePrivateFile(file, systemdUnit(plan))
     for (const cmd of [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", SYSTEMD_UNIT], ["systemctl", "--user", "restart", SYSTEMD_UNIT]]) {
-      const result = run(cmd)
+      const result = exec(cmd)
       if (result.code !== 0) throw new ServiceError(`${cmd.join(" ")} failed: ${result.out}`)
     }
     return { kind: "systemd", file, startsAtLogin: true }
   }
   if (servePid(plan.dataDir) === null) startProcess(plan)
   return { kind: "process", file: null, startsAtLogin: false }
+}
+
+// Restarts a running local vault service (used by `mehen up --restart` and
+// `mehen update` after swapping the binary).
+export function restartService(
+  kind: ServiceKind,
+  dataDir: string,
+  home: string,
+  env: Record<string, string | undefined>,
+  plan?: ServicePlan,
+): { ok: boolean; detail: string } {
+  if (kind === "launchd") {
+    const domain = `gui/${process.getuid?.() ?? 0}`
+    const target = `${domain}/${LAUNCHD_LABEL}`
+    const kicked = run(["launchctl", "kickstart", "-k", target], env)
+    if (kicked.code === 0) return { ok: true, detail: `restarted ${LAUNCHD_LABEL}` }
+    const file = launchdPath(home)
+    if (existsSync(file)) {
+      run(["launchctl", "bootout", target], env)
+      const loaded = run(["launchctl", "bootstrap", domain, file], env)
+      if (loaded.code === 0) return { ok: true, detail: `reloaded ${LAUNCHD_LABEL}` }
+      return { ok: false, detail: `launchctl could not restart ${LAUNCHD_LABEL}: ${loaded.out}` }
+    }
+    return { ok: false, detail: `launchctl kickstart failed: ${kicked.out}` }
+  }
+  if (kind === "systemd") {
+    const restarted = run(["systemctl", "--user", "restart", SYSTEMD_UNIT], env)
+    if (restarted.code === 0) return { ok: true, detail: `restarted ${SYSTEMD_UNIT}` }
+    return { ok: false, detail: `systemctl --user restart ${SYSTEMD_UNIT} failed: ${restarted.out}` }
+  }
+  const pid = servePid(dataDir)
+  if (pid !== null) {
+    try {
+      process.kill(pid, "SIGTERM")
+    } catch {}
+    for (let i = 0; i < 50 && servePid(dataDir) === pid; i++) Bun.sleepSync(100)
+    if (servePid(dataDir) === pid) return { ok: false, detail: `the vault (pid ${pid}) did not stop within 5 seconds` }
+  }
+  if (!plan) return { ok: false, detail: "process-mode vault stopped; run `mehen up` to start it again" }
+  startProcess(plan)
+  return { ok: true, detail: "restarted local vault process" }
+}
+
+export function serviceStatus(kind: ServiceKind, dataDir: string, home: string, env: Record<string, string | undefined>): ServiceStatus {
+  if (kind === "launchd") {
+    const file = launchdPath(home)
+    const target = `gui/${process.getuid?.() ?? 0}/${LAUNCHD_LABEL}`
+    const info = run(["launchctl", "print", target], env)
+    const pidMatch = info.code === 0 ? info.out.match(/\bpid\s*=\s*(\d+)/) : null
+    return { kind, running: info.code === 0 && pidMatch !== null, pid: pidMatch ? Number(pidMatch[1]) : null, unitFile: existsSync(file) ? file : null, startsAtLogin: true }
+  }
+  if (kind === "systemd") {
+    const file = systemdPath(home, env)
+    const active = run(["systemctl", "--user", "is-active", SYSTEMD_UNIT], env)
+    const show = run(["systemctl", "--user", "show", "-p", "MainPID", "--value", SYSTEMD_UNIT], env)
+    const pid = show.code === 0 && /^\d+$/.test(show.out) && Number(show.out) > 0 ? Number(show.out) : null
+    return { kind, running: active.code === 0 && active.out === "active", pid, unitFile: existsSync(file) ? file : null, startsAtLogin: true }
+  }
+  const pid = servePid(dataDir)
+  return { kind, running: pid !== null, pid, unitFile: null, startsAtLogin: false }
+}
+
+export function serviceLogs(kind: ServiceKind, dataDir: string, lines = 50, env?: Record<string, string | undefined>): { source: string; text: string } {
+  const capped = Math.max(1, Math.min(2000, Math.floor(lines)))
+  if (kind === "systemd") {
+    const journal = run(["journalctl", "--user", "-u", SYSTEMD_UNIT, "-n", String(capped), "--no-pager"], env)
+    if (journal.code === 0 && journal.out.length > 0) return { source: `journalctl --user -u ${SYSTEMD_UNIT}`, text: journal.out }
+  }
+  const logFile = join(dataDir, "serve.log")
+  if (!existsSync(logFile)) return { source: logFile, text: "" }
+  const content = readFileSync(logFile, "utf8")
+  const split = content.replace(/\r?\n$/, "").split("\n")
+  return { source: logFile, text: split.slice(-capped).join("\n") }
+}
+
+function isRootOwnedPrivatePath(path: string): boolean {
+  let current: string = sep
+  for (const part of path.split(sep).filter(Boolean)) {
+    current = join(current, part)
+    let info
+    try {
+      info = lstatSync(current)
+    } catch {
+      return false
+    }
+    if (info.isSymbolicLink() || info.uid !== 0 || (info.mode & 0o022) !== 0) return false
+  }
+  return true
+}
+
+// Resolves `secret-tool` strictly from root-owned, non-group/world-writable
+// system directories (never caller PATH), matching apps/local/src/custody.ts.
+export function findTrustedSecretTool(dirs: readonly string[] = TRUSTED_SECRET_TOOL_DIRS): string | null {
+  for (const dir of dirs) {
+    const candidate = join(dir, "secret-tool")
+    try {
+      const real = realpathSync(candidate)
+      if (!isRootOwnedPrivatePath(real)) continue
+      const st = lstatSync(real)
+      if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0) continue
+      accessSync(real, constants.X_OK)
+      return real
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+// Clears the Linux Secret Service keyring entry created by apps/local custody
+// (`service mehen-local vault <dataDir>`). MUST only be called when the vault
+// data directory is already gone (to clear an orphaned keyring entry), NEVER
+// while the encrypted vault data still exists on disk.
+export function clearLinuxKeyring(
+  dataDir: string,
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
+  resolveTool: () => string | null = findTrustedSecretTool,
+): { cleared: boolean; attempted: boolean; reason?: string } {
+  if (platform !== "linux") return { cleared: false, attempted: false }
+  const tool = resolveTool()
+  if (!tool) return { cleared: false, attempted: false, reason: "trusted secret-tool not found" }
+  const filtered = cleanEnv(env)
+  const res = spawnSync(tool, ["clear", "service", "mehen-local", "vault", dataDir], {
+    encoding: "utf8",
+    timeout: SERVICE_CMD_TIMEOUT_MS,
+    ...(filtered ? { env: filtered } : {}),
+  })
+  if (res.status === 0) return { cleared: true, attempted: true }
+  return { cleared: false, attempted: true, reason: `${res.stdout ?? ""}${res.stderr ?? ""}`.trim() || `exit ${res.status ?? 1}` }
 }
 
 // Stops the service and removes what installService wrote, and says what it
@@ -293,7 +511,7 @@ export function installService(plan: ServicePlan, env: Record<string, string | u
 // answered keeps the service file (and, in the caller, local-vault.json)
 // and says what to do.
 export function removeService(kind: ServiceKind, dataDir: string, home: string, env: Record<string, string | undefined>, options: Waiting = {}): string[] {
-  const time = budget(options)
+  const time = budget(options, env)
   const seconds = `${Math.round((options.waitMs ?? STOP_WAIT_MS) / 1000)} seconds`
   if (kind === "launchd") {
     const target = `gui/${process.getuid?.() ?? 0}/${LAUNCHD_LABEL}`
@@ -325,9 +543,10 @@ export function removeService(kind: ServiceKind, dataDir: string, home: string, 
     return [`could not confirm that ${SYSTEMD_UNIT} stopped: systemctl said ${now.detail}; check \`systemctl --user status ${SYSTEMD_UNIT}\``]
   }
   const ask = (cmd: string[]) => time.run(cmd)
-  const first = serveState(dataDir, ask)
+  const useProc = options.runner === undefined && process.platform === "linux"
+  const first = serveState(dataDir, ask, useProc)
   if (first.state === "there") process.kill(first.pid, "SIGTERM")
-  const now = first.state === "there" ? settle(() => serveState(dataDir, ask), time) : first
+  const now = first.state === "there" ? settle(() => serveState(dataDir, ask, useProc), time) : first
   if (now.state === "there") return [`the vault (pid ${now.pid}) did not stop within ${seconds}; end it yourself`]
   if (now.state === "unknown") return [`could not confirm that the vault (pid ${now.pid}) stopped: ${now.detail}; check \`ps -p ${now.pid}\``]
   rmSync(join(dataDir, PID_FILE), { force: true })

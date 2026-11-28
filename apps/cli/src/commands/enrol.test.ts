@@ -796,12 +796,12 @@ describe("mehen enrol on a fresh HOME (G0 F-1)", () => {
     })
   }
 
-  test("an unsafe ~/.config (group-writable, or a symbolic link) is refused key_insecure naming it: nothing is created and nothing is sent", async () => {
+  test("an unsafe ~/.config (world-writable, or a symbolic link) is refused key_insecure naming it: nothing is created and nothing is sent", async () => {
     const user = await realpath(dir.path)
     const config = join(user, ".config")
     const fresh = { HOME: user, MEHEN_VAULT_URL: vault.url }
     await mkdir(config, { mode: 0o700 })
-    await chmod(config, 0o775)
+    await chmod(config, 0o777)
     const before = vault.seen.length
     try {
       const refused = await runJv([...ENROL, "--json"], fresh)

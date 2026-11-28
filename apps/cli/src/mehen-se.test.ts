@@ -7,6 +7,7 @@ import { createProof, importDeviceKey, parseProof, verifyProof, bodyHash } from 
 import { ENCLAVE_KEY_FILE, ENCLAVE_KEY_SCOPE_FILE, ENCLAVE_PUBLIC_KEY_FILE, chooseBackend, createDeviceKey, loadDeviceKey, loadOrCreateDeviceKey } from "./device-key.ts"
 import { CliError } from "./errors.ts"
 import { derToRaw, ensureHelper, extractHelper, extractedHelperName, findHelper, helperAvailable, helperOverride, readyHelper } from "./mehen-se.ts"
+import { safeTempBase } from "./testing/run-mehen.ts"
 
 describe("derToRaw", () => {
   test("converts a real DER ECDSA signature to r||s that WebCrypto verifies", async () => {
@@ -55,7 +56,7 @@ describe("helperOverride", () => {
 
 describe("findHelper", () => {
   test("MEHEN_SE_PATH must be executable, and nothing else is tried when it is set", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "mehen-se-find-"))
+    const dir = await mkdtemp(join(safeTempBase(), "mehen-se-find-"))
     const fake = join(dir, "mehen-se")
     await Bun.write(fake, "#!/bin/sh\nexit 0\n")
     expect(findHelper({ MEHEN_SE_PATH: fake }, dir)).toBeNull()
@@ -65,7 +66,7 @@ describe("findHelper", () => {
   })
 
   test("the 0.2.0 discovery is retired: a helper at <home>/bin/mehen-se or beside the binary is never run", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "mehen-se-find-"))
+    const dir = await mkdtemp(join(safeTempBase(), "mehen-se-find-"))
     await Bun.write(join(dir, "bin", "mehen-se"), "#!/bin/sh\nexit 0\n")
     await chmod(join(dir, "bin", "mehen-se"), 0o755)
     expect(findHelper({}, dir)).toBeNull()
@@ -101,7 +102,7 @@ async function writeExecutable(path: string, text: string): Promise<void> {
 
 describe("extracting the embedded helper", () => {
   test("extracts to <home>/bin/mehen-se-<hash16>, 0755 in a 0700 directory, and reuses it", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     const source = join(home, "embedded-source")
     await writeFile(source, "helper bytes v1")
     const name = extractedHelperName(new TextEncoder().encode("helper bytes v1"))
@@ -126,7 +127,7 @@ describe("extracting the embedded helper", () => {
   })
 
   test("a new helper replaces a changed file, and only plain stale helpers of this user are removed", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     const source = join(home, "embedded-source")
     await writeFile(source, "helper bytes v1")
     const old = await extractHelper(source, home)
@@ -146,7 +147,7 @@ describe("extracting the embedded helper", () => {
   })
 
   test("two extractors end with one correct file", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     const source = join(home, "embedded-source")
     await writeFile(source, "x".repeat(200_000))
     const paths = await Promise.all(Array.from({ length: 6 }, () => extractHelper(source, home)))
@@ -157,7 +158,7 @@ describe("extracting the embedded helper", () => {
   })
 
   test("a linked <home>/bin is refused", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     await mkdir(join(home, "elsewhere"))
     await symlink(join(home, "elsewhere"), join(home, "bin"))
     await writeFile(join(home, "embedded-source"), "helper")
@@ -168,7 +169,7 @@ describe("extracting the embedded helper", () => {
   })
 
   test("the extracted helper is found and a legacy <home>/bin/mehen-se beside it is not; MEHEN_SE_PATH beats both", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     await writeExecutable(join(home, "bin", "mehen-se"), "#!/bin/sh\nexit 0\n")
     await writeFile(join(home, "embedded-source"), "#!/bin/sh\nexit 0\n# embedded\n")
     const extracted = await extractHelper(join(home, "embedded-source"), home)
@@ -180,7 +181,7 @@ describe("extracting the embedded helper", () => {
   })
 
   test("without an embedded helper, ensureHelper extracts nothing and finds nothing but MEHEN_SE_PATH", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     expect(await ensureHelper({}, home)).toBeNull()
     expect(await readdir(home)).toEqual([])
     await writeExecutable(join(home, "bin", "mehen-se"), "#!/bin/sh\nexit 0\n")
@@ -197,7 +198,7 @@ describe("extracting the embedded helper", () => {
 // replaced, and signs proofs the vault verifies.
 describe("an existing enclave-backed slot without MEHEN_SE_PATH", () => {
   test("finds the extracted helper under the root, reuses its key and signs proofs the vault verifies; a helper inside the slot is never run", async () => {
-    const root = await mkdtemp(join(tmpdir(), "mehen-se-root-"))
+    const root = await mkdtemp(join(safeTempBase(), "mehen-se-root-"))
     await chmod(root, 0o700)
     const dir = join(root, "workspaces", "vault.example", "tn_existing0001")
     await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -242,7 +243,7 @@ describe.skipIf(skipReason !== null)("Secure Enclave backend (mehen-se)", () => 
   let usable = false
 
   beforeAll(async () => {
-    work = await mkdtemp(join(tmpdir(), "mehen-se-build-"))
+    work = await mkdtemp(join(safeTempBase(), "mehen-se-build-"))
     const native = join(import.meta.dir, "..", "native", "mehen-se")
     await copyFile(join(native, "mehen-se.swift"), join(work, "mehen-se.swift"))
     await copyFile(join(native, "build.sh"), join(work, "build.sh"))
@@ -309,7 +310,7 @@ describe("readyHelper, the observing lookup", () => {
   }
 
   test("absent, stale or not executable is null and leaves every file as it was; the exact extracted bytes, executable, are found", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     try {
       const source = join(home, "embedded-source")
       await writeFile(source, "helper bytes v2")
@@ -346,7 +347,7 @@ describe("readyHelper, the observing lookup", () => {
   })
 
   test("an observing enclave key load makes nothing on disk and names the command that prepares the helper", async () => {
-    const home = await mkdtemp(join(tmpdir(), "mehen-se-home-"))
+    const home = await mkdtemp(join(safeTempBase(), "mehen-se-home-"))
     try {
       const slot = join(home, "workspaces", "app.mehen.dev", "tn_observe00000001")
       await mkdir(slot, { recursive: true, mode: 0o700 })

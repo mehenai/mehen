@@ -10,7 +10,7 @@ import { type InstallState, OWNERLESS_GRACE_MS, freshInstallState, installation,
 import { sha256, type ReleaseManifest } from "./release-client.ts"
 import { type UpdateOptions, type UpdateStep, healInForeground, homebrewOutdated, preDispatchHeal, scheduleBackgroundUpdate, update } from "./update.ts"
 import { brewPrefix } from "./testing/brew-prefix.ts"
-import { runJv } from "./testing/run-mehen.ts"
+import { runJv, safeTempBase } from "./testing/run-mehen.ts"
 import { VERSION } from "./version.ts"
 import { CliError } from "./errors.ts"
 
@@ -59,7 +59,7 @@ function setRelease(bytes: Uint8Array<ArrayBuffer>, version = "1.2.3", commit = 
 }
 
 beforeEach(async () => {
-  root = realpathSync(await mkdtemp(join(tmpdir(), "mehen-update-")))
+  root = realpathSync(await mkdtemp(join(safeTempBase(), "mehen-update-")))
   await chmod(root, 0o700)
   binary = join(root, "mehen")
   await writeFile(binary, old, { mode: 0o755 })
@@ -404,8 +404,8 @@ describe("the lock", () => {
 // old bytes or the new ones, and a state that describes them; the next run
 // finishes or undoes the journal, offline included.
 describe("kill after every step", () => {
-  const steps: UpdateStep[] = ["locked", "recovered", "fetched", "staged", "smoked", "previous", "journal", "renamed", "record", "receipt", "retire-helper", "skills", "done"]
-  const afterRename = new Set<UpdateStep>(["renamed", "record", "receipt", "retire-helper", "skills", "done"])
+  const steps: UpdateStep[] = ["locked", "recovered", "fetched", "staged", "smoked", "previous", "journal", "renamed", "record", "receipt", "retire-helper", "extract-helper", "restart-local-vault", "skills", "done"]
+  const afterRename = new Set<UpdateStep>(["renamed", "record", "receipt", "retire-helper", "extract-helper", "restart-local-vault", "skills", "done"])
   for (const killAt of steps) test(`killed at ${killAt}`, async () => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "testing/update-child.ts"), JSON.stringify({ binary, killAt, env: env(), current: "1.0.0" })], { stdout: "pipe", stderr: "pipe" })
     await child.exited
@@ -1033,6 +1033,23 @@ describe("the foreground heal", () => {
     // Nothing newer: no heal to report.
     expect(await healInForeground(installedEnv)).toEqual({ from: VERSION, to: "9.9.9" })
     expect(await healInForeground({ ...installedEnv, MEHEN_NO_AUTO_UPDATE: "1" })).toBeNull()
+  })
+
+  test("post-update journal runs extract-helper and restart-local-vault steps cleanly", async () => {
+    let extractedBinary: string | null = null
+    let restarted = false
+    const report = await run({
+      by: "manual",
+      extractHelper: async (b) => {
+        extractedBinary = b
+      },
+      restartLocalVault: async () => {
+        restarted = true
+      },
+    })
+    expect(report.updated).toBe(true)
+    expect(extractedBinary as string | null).toBe(binary)
+    expect(restarted).toBe(true)
   })
 })
 

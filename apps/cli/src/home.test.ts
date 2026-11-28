@@ -175,17 +175,28 @@ describe("the first command on a fresh HOME creates the config root", () => {
     expect(mode(join(user, ".config"))).toBe(0o755)
   })
 
-  test("a group-writable ~/.config is refused key_insecure naming it, and nothing is created under it", async () => {
+  test("a world-writable ~/.config is refused key_insecure with chmod go-w guidance, and a Linux UPG 0775 ~/.config is accepted", async () => {
     const user = realpathSync(home.path)
     mkdirSync(join(user, ".config"), { mode: 0o700 })
-    chmodSync(join(user, ".config"), 0o775)
+    chmodSync(join(user, ".config"), 0o777)
     const root = join(user, ".config", "mehen")
     try {
       const refused = refusal(() => ensureSafeRoot(root))
       expect(refused.code).toBe("key_insecure")
       expect(refused.message).toContain(`${join(user, ".config")} is writable by other users`)
+      expect(refused.next?.say).toContain(`chmod go-w ${join(user, ".config")}`)
       await expect(withSlotLocks([pendingLockPath(root, ORIGIN, "acme")], async () => undefined)).rejects.toMatchObject({ code: "key_insecure" })
       expect(existsSync(root)).toBe(false)
+      // Standard Linux UPG 0775 (umask 0002) is accepted on Linux when the group is the user's private group.
+      chmodSync(join(user, ".config"), 0o775)
+      if (process.platform === "linux") {
+        const { isPrivateUserGroup } = await import("./agent-profiles.ts")
+        const st = lstatSync(join(user, ".config"))
+        if (isPrivateUserGroup(st.uid, st.gid)) {
+          ensureSafeRoot(root)
+          expect(mode(root)).toBe(0o700)
+        }
+      }
     } finally {
       chmodSync(join(user, ".config"), 0o700)
     }
@@ -213,5 +224,24 @@ describe("the first command on a fresh HOME creates the config root", () => {
     } finally {
       chmodSync(join(user, ".config"), 0o700)
     }
+  })
+
+  test("checkPrivateUserGroup accepts sole-member UPG and refuses shared groups or extra passwd primary-gid users", async () => {
+    const { checkPrivateUserGroup, isAncestorModeSafe } = await import("./agent-profiles.ts")
+    const groupSole = "sam:x:1000:\nusers:x:100:sam,alex\n"
+    const passwdSole = "root:x:0:0:root:/root:/bin/bash\nsam:x:1000:1000::/home/sam:/bin/bash\n"
+    expect(checkPrivateUserGroup(1000, 1000, "sam", 1000, groupSole, passwdSole)).toBe(true)
+    // Group with supplementary member -> rejected
+    expect(checkPrivateUserGroup(1000, 1000, "sam", 1000, "sam:x:1000:alex\n", passwdSole)).toBe(false)
+    // Duplicate GID line in /etc/group with another name or extra member -> rejected (no early break)
+    expect(checkPrivateUserGroup(1000, 1000, "sam", 1000, "sam:x:1000:\nsam-extra:x:1000:alex\n", passwdSole)).toBe(false)
+    expect(checkPrivateUserGroup(1000, 1000, "sam", 1000, "sam:x:1000:\nsam:x:1000:alex\n", passwdSole)).toBe(false)
+    // Shared primary gid in /etc/passwd -> rejected
+    expect(checkPrivateUserGroup(1000, 1000, "sam", 1000, groupSole, `${passwdSole}alex:x:1001:1000::/home/alex:/bin/bash\n`)).toBe(false)
+    // Group name differs from username (e.g. staff/users) -> rejected
+    expect(checkPrivateUserGroup(1000, 100, "sam", 100, "users:x:100:\n", passwdSole)).toBe(false)
+    // World-writable is never safe on any platform, and darwin never uses UPG
+    expect(isAncestorModeSafe({ uid: 1000, gid: 1000, mode: 0o777 }, 1000, "linux")).toBe(false)
+    expect(isAncestorModeSafe({ uid: 1000, gid: 1000, mode: 0o775 }, 1000, "darwin")).toBe(false)
   })
 })

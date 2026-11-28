@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { realpathSync } from "node:fs"
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { canonicalJson } from "../../packages/protocol/src/canonical-json.ts"
@@ -87,7 +87,7 @@ for (const shell of shells) {
   test(`${shell}: installs; a second run over the verified install is already-installed and downloads nothing; quiet prints only the receipt`, async () => {
     const first = await run(shell, { MEHEN_VERSION: "1.2.3" })
     expect(first.code).toBe(0)
-    expect(first.stdout).toContain("Next: mehen up")
+    expect(first.stdout).toContain(`Next: ${join(bin(), "mehen")} up`)
     expect(first.stdout).toContain("PATH:")
     expect(await readFile(join(bin(), "mehen"))).toEqual(Buffer.from(raw))
     expect(await readFile(join(bin(), ".mehen.sha256"), "utf8")).toBe(`${hash(raw)}\n`)
@@ -528,23 +528,33 @@ describe("PATH persistence", () => {
       expect(receipt((await run(shell, { SHELL: "/bin/zsh", ZDOTDIR: zdot })).stdout).rc.written).toEqual([join(zdot, ".zshenv")])
     })
 
-    test(`${shell}: bash writes ~/.bashrc and the first existing login file, creating only ~/.profile`, async () => {
-      const cases: [string[], string][] = [[[".bash_profile", ".profile"], ".bash_profile"], [[".bash_login", ".profile"], ".bash_login"], [[".profile"], ".profile"], [[], ".profile"]]
-      for (const [present, chosen] of cases) {
+    test(`${shell}: bash writes ~/.bashrc, the first existing login file, and existing ~/.profile (creating ~/.profile when absent)`, async () => {
+      const cases: [string[], string[]][] = [
+        [[".bash_profile", ".profile"], [".bashrc", ".bash_profile", ".profile"]],
+        [[".bash_login", ".profile"], [".bashrc", ".bash_login", ".profile"]],
+        [[".profile"], [".bashrc", ".profile"]],
+        [[], [".bashrc", ".profile"]],
+      ]
+      for (const [present, expected] of cases) {
         for (const name of [".bashrc", ".bash_profile", ".bash_login", ".profile"]) await rm(join(root, name), { force: true })
         await rm(bin(), { recursive: true, force: true })
         for (const name of present) await writeFile(join(root, name), "# mine")
         const r = receipt((await run(shell, { SHELL: "/bin/bash" })).stdout)
-        expect(r.rc.written).toEqual([join(root, ".bashrc"), join(root, chosen)])
+        expect(r.rc.written).toEqual(expected.map((name) => join(root, name)))
         // An existing file keeps its content; the line goes on its own line.
-        if (present.includes(chosen)) expect(await readFile(join(root, chosen), "utf8")).toBe(`# mine\n${line()}\n`)
+        for (const name of present) expect(await readFile(join(root, name), "utf8")).toBe(`# mine\n${line()}\n`)
         for (const other of [".bash_profile", ".bash_login"]) if (!present.includes(other)) expect(await Bun.file(join(root, other)).exists()).toBe(false)
       }
     })
 
-    test(`${shell}: fish and plain sh get one advice line and no rc file`, async () => {
+    test(`${shell}: fish auto-configures ~/.config/fish/conf.d/mehen.fish; plain sh gets one advice line and no rc file`, async () => {
+      const fishFile = join(root, ".config/fish/conf.d/mehen.fish")
       const fish = receipt((await run(shell, { SHELL: "/usr/bin/fish" })).stdout)
-      expect(fish.rc).toEqual({ written: [], unchanged: [], skipped: [], advice: `fish: fish_add_path '${bin()}'` })
+      expect(fish.rc).toEqual({ written: [fishFile], unchanged: [], skipped: [], advice: null })
+      expect(await readFile(fishFile, "utf8")).toContain(`fish_add_path -g '${bin()}'`)
+      const fishAgain = receipt((await run(shell, { SHELL: "/usr/bin/fish" })).stdout)
+      expect(fishAgain.rc).toEqual({ written: [], unchanged: [fishFile], skipped: [], advice: null })
+      await rm(join(root, ".config"), { recursive: true, force: true })
       await rm(bin(), { recursive: true, force: true })
       const sh = receipt((await run(shell, { SHELL: "/bin/sh" })).stdout)
       expect(sh.rc).toMatchObject({ written: [], skipped: [], advice: `add . '${join(bin(), ".mehen.env")}' to your shell's start-up file` })
@@ -624,13 +634,13 @@ describe("PATH persistence", () => {
       }
     })
 
-    test(`${shell}: never overwrites a foreign rc or env file: a symlinked rc, a group-writable HOME and a foreign env file are skipped`, async () => {
+    test(`${shell}: never overwrites a foreign rc or env file: a symlinked rc, a world-writable HOME and a foreign env file are skipped`, async () => {
       await writeFile(join(root, "target"), "# not yours")
       await symlink(join(root, "target"), join(root, ".zshenv"))
       expect(receipt((await run(shell, { SHELL: "/bin/zsh" })).stdout).rc.skipped).toEqual([{ path: join(root, ".zshenv"), reason: "symlink" }])
       expect(await readFile(join(root, "target"), "utf8")).toBe("# not yours")
       await rm(join(root, ".zshenv"))
-      await chmod(root, 0o770)
+      await chmod(root, 0o777)
       try {
         expect(receipt((await run(shell, { SHELL: "/bin/zsh" })).stdout).rc.skipped).toEqual([{ path: join(root, ".zshenv"), reason: "unsafe ancestor" }])
       } finally {
@@ -801,4 +811,155 @@ describe("the manifest's signature, checked before any hash in it", () => {
     expect(result.code).toBe(2)
     expect(result.stderr).toContain("openssl is required to check the release signature")
   })
+})
+
+describe("hardening, --insecure-skip-sig, --up and --uninstall", () => {
+  for (const shell of shells) {
+    test(`${shell}: creates ~/.local and ~/.local/bin with mode 0755 even under umask 0002`, async () => {
+      const targetDir = join(root, ".local/bin")
+      const proc = Bun.spawn([Bun.which(shell)!, "-c", `umask 0002; exec '${Bun.which(shell)}' '${resolve(import.meta.dir, "install.sh")}'`], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root, SHELL: "/bin/sh", MEHEN_DL_BASE: `http://127.0.0.1:${server.port}`, MEHEN_INSTALL_TEST_RELEASE_KEY: `rk-test ${testSpki}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      expect(await proc.exited).toBe(0)
+      expect((await stat(join(root, ".local"))).mode & 0o777).toBe(0o755)
+      expect((await stat(targetDir)).mode & 0o777).toBe(0o755)
+      expect((await stat(join(targetDir, ".mehen.sha256"))).mode & 0o777).toBe(0o644)
+    })
+
+    test(`${shell}: rejects https userinfo and multiline base, ignores ambient MEHEN_INSECURE_SKIP_SIG, and supports explicit --insecure-skip-sig`, async () => {
+      for (const bogus of ["http://localhost:80@evil.com/dl", "http://127.0.0.1:80@evil.com/dl", "https://user@example.com/dl", "https://mehen.dev/dl\nhttp://evil.example"]) {
+        const res = await run(shell, { MEHEN_DL_BASE: bogus })
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain("Download base must use https")
+      }
+      // Ambient MEHEN_INSECURE_SKIP_SIG=1 must NOT disable signature verification.
+      mode = "other-key"
+      const envSkip = await run(shell, { MEHEN_INSECURE_SKIP_SIG: "1" })
+      expect(envSkip.code).toBe(2)
+      expect(envSkip.stderr).toContain("signature does not verify")
+
+      // Explicit --insecure-skip-sig permits unknown-key and unsigned manifests with a warning.
+      const flagSkip = await run(shell, {}, ["--insecure-skip-sig"])
+      expect(flagSkip.code).toBe(0)
+      expect(flagSkip.stderr).toContain("skipping release manifest signature verification (--insecure-skip-sig)")
+      await rm(bin(), { recursive: true, force: true })
+      mode = "unsigned"
+      const unsignedSkip = await run(shell, {}, ["--insecure-skip-sig"])
+      expect(unsignedSkip.code).toBe(0)
+      expect(unsignedSkip.stderr).toContain("skipping release manifest signature verification (--insecure-skip-sig)")
+    })
+
+    test(`${shell}: --uninstall removes rc line with single-quote install dir and skips unsafe ZDOTDIR; fish accepts Linux UPG 0775 ~/.config`, async () => {
+      // Single-quote in install_dir puts backslashes ('\'') in rc_line: ENVIRON avoids awk -v unescaping.
+      const quotedDir = join(root, "o'brien bin")
+      await writeFile(join(root, ".bashrc"), "# keep\n")
+      expect((await run(shell, { SHELL: "/bin/bash", MEHEN_INSTALL_DIR: quotedDir })).code).toBe(0)
+      expect(await readFile(join(root, ".bashrc"), "utf8")).toContain("# mehen")
+      const un = await run(shell, { SHELL: "/bin/bash", MEHEN_INSTALL_DIR: quotedDir }, ["--uninstall"])
+      expect(un.code).toBe(0)
+      expect(await readFile(join(root, ".bashrc"), "utf8")).toBe("# keep\n")
+      expect(un.stdout).toContain("ONLY after backing up credentials and deleting ~/.local/share/mehen/vault")
+
+      // Unsafe world-writable ZDOTDIR is skipped by --uninstall (never creates temp files there).
+      const badZdot = join(root, "shared-zdot")
+      await mkdir(badZdot, { mode: 0o700 })
+      const zfile = join(badZdot, ".zshenv")
+      const zline = `[ -f '${join(bin(), ".mehen.env")}' ] && . '${join(bin(), ".mehen.env")}' # mehen`
+      await writeFile(zfile, `# keep\n${zline}\n`)
+      await chmod(badZdot, 0o777)
+      try {
+        expect((await run(shell, { SHELL: "/bin/zsh", ZDOTDIR: badZdot }, ["--uninstall"])).code).toBe(0)
+        expect(await readFile(zfile, "utf8")).toBe(`# keep\n${zline}\n`)
+      } finally {
+        await chmod(badZdot, 0o700)
+      }
+
+      // Linux UPG 0775 ~/.config works for fish auto-configuration.
+      if (process.platform === "linux") {
+        const cfg = join(root, ".config")
+        await mkdir(cfg, { recursive: true, mode: 0o700 })
+        await chmod(cfg, 0o775)
+        const fishRes = await run(shell, { SHELL: "/usr/bin/fish" })
+        expect(fishRes.code).toBe(0)
+        expect(receipt(fishRes.stdout).rc.written).toEqual([join(cfg, "fish/conf.d/mehen.fish")])
+      }
+    })
+
+    test(`${shell}: refuses sudo into user HOME unless --dir is explicit`, async () => {
+      const tools = join(root, "tools")
+      await mkdir(tools)
+      await writeFile(join(tools, "id"), "#!/bin/sh\necho 0\n")
+      await chmod(join(tools, "id"), 0o755)
+      const proc = Bun.spawn([Bun.which(shell)!, resolve(import.meta.dir, "install.sh")], {
+        env: { PATH: `${tools}:${process.env.PATH}`, HOME: root, SUDO_USER: "sam", SHELL: "/bin/sh", MEHEN_DL_BASE: `http://127.0.0.1:${server.port}`, MEHEN_INSTALL_TEST_RELEASE_KEY: `rk-test ${testSpki}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const stderr = await new Response(proc.stderr).text()
+      expect(await proc.exited).toBe(2)
+      expect(stderr).toContain("Refusing to run as root under sudo")
+      // Explicit --dir succeeds.
+      const explicit = Bun.spawn([Bun.which(shell)!, resolve(import.meta.dir, "install.sh"), "--dir", bin()], {
+        env: { PATH: `${tools}:${process.env.PATH}`, HOME: root, SUDO_USER: "sam", SHELL: "/bin/sh", MEHEN_DL_BASE: `http://127.0.0.1:${server.port}`, MEHEN_INSTALL_TEST_RELEASE_KEY: `rk-test ${testSpki}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      expect(await explicit.exited).toBe(0)
+    })
+
+    test(`${shell}: post-unpack smoke test rejects broken binary before replacing existing install`, async () => {
+      expect((await run(shell)).code).toBe(0)
+      const good = new Uint8Array(raw)
+      raw = new TextEncoder().encode("#!/bin/sh\nexit 132\n")
+      gz = Bun.gzipSync(raw)
+      const broken = await run(shell, { MEHEN_FORCE: "1" })
+      expect(broken.code).toBe(2)
+      expect(broken.stderr).toContain("failed smoke test")
+      expect(await readFile(join(bin(), "mehen"))).toEqual(Buffer.from(good))
+      expect(await left()).toEqual([])
+    })
+
+    test(`${shell}: --version checks installed binary version instead of silently returning already-installed`, async () => {
+      raw = new TextEncoder().encode('#!/bin/sh\nif [ "$1" = version ]; then echo \'{"version":"1.2.3"}\'; fi\n')
+      gz = Bun.gzipSync(raw)
+      expect((await run(shell)).code).toBe(0)
+      const same = await run(shell, {}, ["--version", "1.2.3"])
+      expect(same.code).toBe(0)
+      expect(receipt(same.stdout).result).toBe("already-installed")
+      const mismatch = await run(shell, {}, ["--version", "1.2.4"])
+      expect(mismatch.code).toBe(2)
+      expect(mismatch.stderr).toContain("mehen 1.2.3 is already installed")
+      expect(mismatch.stderr).toContain("not 1.2.4")
+    })
+
+    test(`${shell}: --up runs mehen up after install and propagates exit code without rollback`, async () => {
+      const marker = join(root, "up-ran")
+      raw = new TextEncoder().encode(`#!/bin/sh\nif [ "$1" = up ]; then echo ran > '${marker}'; exit 4; fi\necho '{"version":"1.2.3"}'\n`)
+      gz = Bun.gzipSync(raw)
+      const res = await run(shell, {}, ["--up"])
+      expect(res.code).toBe(4)
+      expect(await readFile(marker, "utf8")).toBe("ran\n")
+      expect(await Bun.file(join(bin(), "mehen")).exists()).toBe(true)
+      expect(await left()).toEqual([])
+    })
+
+    test(`${shell}: --uninstall removes binary, env file, shell rc lines and fish conf cleanly`, async () => {
+      await writeFile(join(root, ".bashrc"), "# keep me\n")
+      expect((await run(shell, { SHELL: "/bin/bash" })).code).toBe(0)
+      expect((await run(shell, { SHELL: "/usr/bin/fish" })).code).toBe(0)
+      const fishFile = join(root, ".config/fish/conf.d/mehen.fish")
+      expect(await Bun.file(fishFile).exists()).toBe(true)
+      const res = await run(shell, { SHELL: "/bin/bash" }, ["--uninstall"])
+      expect(res.code).toBe(0)
+      expect(receipt(res.stdout).result).toBe("uninstalled")
+      expect(await Bun.file(join(bin(), "mehen")).exists()).toBe(false)
+      expect(await Bun.file(join(bin(), ".mehen.sha256")).exists()).toBe(false)
+      expect(await Bun.file(join(bin(), ".mehen.env")).exists()).toBe(false)
+      expect(await Bun.file(fishFile).exists()).toBe(false)
+      expect(await readFile(join(root, ".bashrc"), "utf8")).toBe("# keep me\n")
+      expect(await left()).toEqual([])
+    })
+  }
 })
