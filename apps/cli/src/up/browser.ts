@@ -28,6 +28,7 @@ export function openerFor(
 ): string[] | null {
   if (env.MEHEN_BROWSER === "none") return null
   if (env.MEHEN_BROWSER) return [env.MEHEN_BROWSER]
+  if (env.SSH_CONNECTION || env.SSH_CLIENT) return null
   if (platform === "darwin") return ["open"]
   if (platform === "win32") return ["rundll32", "url.dll,FileProtocolHandler"]
   if (isWsl(env, platform)) {

@@ -20,7 +20,9 @@ description = "The command hook tests prove that keys typed into commands are ca
 paths = [
   '''^apps/cli/src/hook/codex\.test\.ts$''',
   '''^apps/cli/src/hook/cursor\.test\.ts$''',
+  '''^apps/cli/src/hook/gemini\.test\.ts$''',
   '''^apps/cli/src/hook/hook\.test\.ts$''',
+  '''^apps/cli/src/hook/windsurf\.test\.ts$''',
 ]
 
 [[allowlists]]

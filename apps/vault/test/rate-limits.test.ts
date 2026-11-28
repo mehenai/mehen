@@ -37,17 +37,17 @@ function steps(env: Env, path: string, headers: Record<string, string> = {}): { 
 }
 
 describe("rate limits", () => {
-  it("key device and workload calls by the workspace and device their proof claims, behind the per-address limit", async () => {
+  it("key device and workload calls by the address, workspace and device their proof claims, behind the per-address limit", async () => {
     const { env } = await platformEnv()
     const { limiters } = countingLimiters()
     const bound = { ...env, ...limiters }
-    expect(steps(bound, "/v1/me", { "Mehen-Proof": await deviceProof("/v1/me") })).toEqual([{ name: "DEVICE_IP_RATE_LIMITER", key: "203.0.113.7" }, { name: "DEVICE_RATE_LIMITER", key: "tn_Alpha123456:dev_one" }])
-    expect(steps(bound, "/v1/relay", { "Mehen-Proof": await deviceProof("/v1/relay", { workload: "wl_abcdefgh" }) })).toEqual([{ name: "DEVICE_IP_RATE_LIMITER", key: "203.0.113.7" }, { name: "DEVICE_RATE_LIMITER", key: "tn_Alpha123456:dev_one" }])
+    expect(steps(bound, "/v1/me", { "Mehen-Proof": await deviceProof("/v1/me") })).toEqual([{ name: "DEVICE_IP_RATE_LIMITER", key: "203.0.113.7" }, { name: "DEVICE_RATE_LIMITER", key: "203.0.113.7:tn_Alpha123456:dev_one" }])
+    expect(steps(bound, "/v1/relay", { "Mehen-Proof": await deviceProof("/v1/relay", { workload: "wl_abcdefgh" }) })).toEqual([{ name: "DEVICE_IP_RATE_LIMITER", key: "203.0.113.7" }, { name: "DEVICE_RATE_LIMITER", key: "203.0.113.7:tn_Alpha123456:dev_one" }])
     // Fill's own hourly buckets (areas/browser-workspace.ts) come after these.
-    expect(steps(bound, "/v1/fill", { "Mehen-Proof": await deviceProof("/v1/fill", { method: "POST", workload: "wl_abcdefgh" }) })).toEqual([{ name: "DEVICE_IP_RATE_LIMITER", key: "203.0.113.7" }, { name: "DEVICE_RATE_LIMITER", key: "tn_Alpha123456:dev_one" }])
+    expect(steps(bound, "/v1/fill", { "Mehen-Proof": await deviceProof("/v1/fill", { method: "POST", workload: "wl_abcdefgh" }) })).toEqual([{ name: "DEVICE_IP_RATE_LIMITER", key: "203.0.113.7" }, { name: "DEVICE_RATE_LIMITER", key: "203.0.113.7:tn_Alpha123456:dev_one" }])
   })
 
-  it("keep today's limits for sign-in, enrolment, the seal key, unauthenticated routes and proofs that do not parse", async () => {
+  it("keep today's limits for sign-in, enrolment, the seal key, unauthenticated routes and proofs that do not parse, while exempting GET/HEAD /healthz", async () => {
     const { env } = await platformEnv()
     const { limiters } = countingLimiters()
     const bound = { ...env, ...limiters }
@@ -62,7 +62,7 @@ describe("rate limits", () => {
     expect(steps(bound, "/v1/me", { "Mehen-Proof": enrolling })).toEqual(address("RATE_LIMITER"))
     expect(steps(bound, "/v1/me", { "Mehen-Proof": "not.a.proof" })).toEqual(address("RATE_LIMITER"))
     expect(steps(bound, "/v1/me")).toEqual(address("RATE_LIMITER"))
-    expect(steps(bound, "/healthz")).toEqual(address("RATE_LIMITER"))
+    expect(steps(bound, "/healthz")).toEqual([])
     expect(steps(bound, "/api/w/alex/items", { "Mehen-Proof": proof })).toEqual(address("RATE_LIMITER"))
   })
 
@@ -108,7 +108,18 @@ describe("rate limits", () => {
     expect(await call("dev_random_after")).toEqual({ status: 429, body: { error: "rate_limited", message: "Too many requests; slow down." } })
     for (let i = 0; i < 200; i++) expect(await call("dev_genuine")).toEqual({ status: 200, body: { device: "dev_genuine" } })
     expect(spent.get("203.0.113.7")).toBe(122)
-    expect(counted.filter((c) => c.name === "DEVICE_RATE_LIMITER" && c.key === "tn_Alpha123456:dev_genuine")).toHaveLength(200)
+    expect(counted.filter((c) => c.name === "DEVICE_RATE_LIMITER" && c.key === "203.0.113.7:tn_Alpha123456:dev_genuine")).toHaveLength(200)
+  })
+
+  it("isolates pre-auth device buckets by client address so forged proofs from another IP cannot starve a genuine device", async () => {
+    const { env } = await platformEnv((call) => (parseProof(String(call.auth.proof)).claims.dev === "dev_genuine" ? { ok: true, value: { ok: true } } : { ok: false, error: { vaultError: { error: "proof_invalid", message: "The Mehen-Proof does not verify." }, status: 401 } }))
+    const { limiters } = countingLimiters((name, key) => name === "DEVICE_RATE_LIMITER" && key === "198.51.100.99:tn_Alpha123456:dev_genuine")
+    const bound = { ...env, ...limiters }
+    const proof = await deviceProof("/v1/me", { device: "dev_genuine" })
+    const attacker = await answerOf(await fetchPlatformRequest(bound, new Request(`${ORIGIN}/v1/me`, { headers: { "cf-connecting-ip": "198.51.100.99", "Mehen-Proof": proof } })))
+    expect(attacker).toEqual(RATE_LIMITED)
+    const victim = await answerOf(await fetchPlatformRequest(bound, new Request(`${ORIGIN}/v1/me`, { headers: { "cf-connecting-ip": "203.0.113.7", "Mehen-Proof": proof } })))
+    expect(victim).toEqual({ status: 200, body: { ok: true } })
   })
 
   it("charge a call with no proof once, up front, a genuine call never, and a refused proof after the fact", async () => {
@@ -142,7 +153,7 @@ describe("rate limits", () => {
     const bound = { ...env, ...limiters }
     const signed = async (): Promise<Record<string, string>> => ({ "Mehen-Proof": await deviceProof("/v1/me") })
     const cases: [RateLimiterBinding, string, () => Promise<Record<string, string>>][] = [
-      ["RATE_LIMITER", "/healthz", async () => ({})],
+      ["RATE_LIMITER", "/v1/seal-key", async () => ({})],
       ["AUTH_RATE_LIMITER", "/api/auth/signin", async () => ({})],
       ["PLATFORM_IP_RATE_LIMITER", "/v1/platform", async () => ({})],
       ["DEVICE_IP_RATE_LIMITER", "/v1/me", signed],
@@ -157,9 +168,10 @@ describe("rate limits", () => {
         expect(errors).toHaveBeenCalledWith(JSON.stringify({ at: "rate_limit", error: "limiter_unbound", binding }))
         expect((await fetchPlatformRequest(bound, await request())).status, binding).not.toBe(429)
       }
-      // A missing device limiter leaves unsigned traffic, which never meets it, alone.
+      // /healthz is exempt from RATE_LIMITER and device limiters so readiness probes never fail closed.
       const healthz = new Request(`${ORIGIN}/healthz`, { headers: { "cf-connecting-ip": "203.0.113.7" } })
       expect((await fetchPlatformRequest(without(bound, "DEVICE_RATE_LIMITER"), healthz)).status).toBe(200)
+      expect((await fetchPlatformRequest(without(bound, "RATE_LIMITER"), healthz)).status).toBe(200)
     } finally {
       errors.mockRestore()
     }

@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { base64UrlEncode, randomBytes } from "@mehen/protocol/bytes"
 import { type DeviceJwk, bodyHash, createProof, importDeviceKey, parseProof, verifyProof } from "@mehen/protocol/proof"
 import { assertPrivateFile, ensureConfigDir } from "./config.ts"
-import { ENCLAVE_KEY_FILE, ENCLAVE_KEY_SCOPE_FILE, ENCLAVE_PUBLIC_KEY_FILE, SOFTWARE_KEY_FILE, SOFTWARE_KEY_SCOPE_FILE, chooseBackend, createDeviceKey, loadDeviceKey, loadOrCreateDeviceKey, publicJwk, readKeyScope, removeDeviceKey, writeKeyScope } from "./device-key.ts"
+import { ENCLAVE_KEY_FILE, ENCLAVE_KEY_SCOPE_FILE, ENCLAVE_PUBLIC_KEY_FILE, SOFTWARE_KEY_FILE, SOFTWARE_KEY_SCOPE_FILE, chooseBackend, createDeviceKey, loadDeviceKey, loadOrCreateDeviceKey, loadSigningKey, publicJwk, readKeyScope, removeDeviceKey, writeKeyScope } from "./device-key.ts"
 import { ENCLAVE_BLOCKED_SAY } from "./mehen-se.ts"
 import { CliError } from "./errors.ts"
 import { fakeHelper } from "./testing/fake-mehen-se.ts"
@@ -331,5 +331,30 @@ describe("the enclave helper comes from the resolved root", () => {
     // MEHEN_SE_PATH is the only override, and then nothing else is tried.
     const created = await loadOrCreateDeviceKey(slot, "secure-enclave", { ...env, MEHEN_SE_PATH: await fakeHelper(dir.path) }, VAULT)
     expect(created.created).toBe(true)
+  })
+})
+
+describe("loadSigningKey descriptor safety (O_NOFOLLOW + fstat)", () => {
+  test("reads a valid 0600 key via fd and refuses missing, symlinked, directory, or wide-mode key files", async () => {
+    await expect(loadSigningKey(dir.path, "software", {})).rejects.toMatchObject({ code: "unauthenticated" })
+
+    const created = await createDeviceKey(dir.path, "software", {})
+    const loaded = await loadSigningKey(dir.path, "software", {})
+    expect(loaded.jwk).toEqual(created.jwk)
+    expect(await signsFor(loaded.key, created.jwk)).toBe(true)
+
+    const keyFile = join(dir.path, SOFTWARE_KEY_FILE)
+    await chmod(keyFile, 0o644)
+    await expect(loadSigningKey(dir.path, "software", {})).rejects.toMatchObject({ code: "key_insecure", message: expect.stringContaining("mode is 644") })
+    await chmod(keyFile, 0o600)
+
+    const realTarget = join(dir.path, "elsewhere-key.json")
+    await rename(keyFile, realTarget)
+    await symlink(realTarget, keyFile)
+    await expect(loadSigningKey(dir.path, "software", {})).rejects.toMatchObject({ code: "key_insecure", message: expect.stringContaining("symbolic link") })
+
+    await rm(keyFile)
+    await mkdir(keyFile, { mode: 0o700 })
+    await expect(loadSigningKey(dir.path, "software", {})).rejects.toMatchObject({ code: "key_insecure", message: expect.stringContaining("not a regular file") })
   })
 })

@@ -34,30 +34,32 @@ describe("the workspace home", () => {
     expect([...HOME_READS]).toEqual(["", "/inbox", "/devices", "/items", "/projects"])
   })
 
-  it("gives an owner four steps, done from the owner's own reads, and drops the card once all are done", async () => {
+  it("gives an owner three steps, keeps completed steps visible with progress, and drops the card once all are done", async () => {
     const f = await workJourney()
     const fresh = await home(f, f.alex, "alex")
-    expect(steps(fresh)).toEqual([["Connect an agent", false], ["Add a credential", false], ["Invite a colleague", false], ["Create a project", false]])
-    expect(fresh).toContain("Four short steps. This card goes away when they are done.")
+    expect(steps(fresh)).toEqual([["Connect an agent", false], ["Add or migrate your first credential", false], ["Invite your team or create a project", false]])
+    expect(fresh).toContain("Three short steps. This card goes away when they are done.")
     expect(fresh).toContain("Follow https://docs.mehen.dev/setup.md to connect this machine to Mehen workspace alex at https://vault.test.")
     expect(fresh).toContain('data-region="get-started" data-workspace="' + f.personal.id + '"')
+    expect(fresh).toContain('data-region="home-posture"')
+    expect(fresh).toContain('data-region="origin-badge"')
+    expect(fresh.indexOf('data-region="get-started"')).toBeLessThan(fresh.indexOf('data-region="home-needs"'))
     expect(fresh).not.toMatch(/Recently|\/overview|\/audit\?limit/)
-    // In Northwind the project exists; then a machine, a credential and an invitation.
-    expect(steps(await home(f, f.alex))).toEqual([["Connect an agent", false], ["Add a credential", false], ["Invite a colleague", false], ["Create a project", true]])
+    // In Northwind the project already exists, so step 3 is done; then enrol a machine and add a credential.
+    expect(steps(await home(f, f.alex))).toEqual([["Connect an agent", false], ["Add or migrate your first credential", false], ["Invite your team or create a project", true]])
     await f.machine(f.alex, f.work)
-    await f.credential(f.alex, f.work, "home-key", { kind: "workspace" })
-    // The owner's own machine is enrolled: the card no longer offers to connect one.
+    // Completed steps stay visible with their Done tick and progress bar until all steps finish.
     const connected = await home(f, f.alex)
-    expect(steps(connected)).toEqual([["Add a credential", true], ["Invite a colleague", false], ["Create a project", true]])
-    expect(connected).toContain("Three short steps.")
-    expect(connected).not.toContain("to connect this machine")
-    await f.invite(f.alex, f.work, { role: "member", email: "sam@northwind.example", teams: [], shares: [], expiresAt: new Date(Date.now() + 86_400_000).toISOString() })
+    expect(steps(connected)).toEqual([["Connect an agent", true], ["Add or migrate your first credential", false], ["Invite your team or create a project", true]])
+    expect(connected).toContain("2 of 3 done")
+    expect(connected).toContain('data-pct="67"')
+    await f.credential(f.alex, f.work, "home-key", { kind: "workspace" })
     const done = await home(f, f.alex)
     expect(done).not.toContain('data-region="get-started"')
-    expect(done).toMatch(/<b>1<\/b><span>Credentials<\/span>/)
-    expect(done).toMatch(/<b>1<\/b><span>Machines<\/span><span class="stat-note">1 yours<\/span>/)
-    expect(done).toMatch(/<b>1<\/b><span>Projects<\/span>/)
-    expect(done).toMatch(/<b>1<\/b><span>People<\/span>/)
+    expect(done).toMatch(/<span>Credentials<\/span><\/span><b class="kpi-value">1<\/b>/)
+    expect(done).toMatch(/<span>Machines<\/span><\/span><b class="kpi-value">1<\/b><span class="stat-note">1 yours<\/span>/)
+    expect(done).toMatch(/<span>Projects<\/span><\/span><b class="kpi-value">1<\/b>/)
+    expect(done).toMatch(/<span>People<\/span><\/span><b class="kpi-value">1<\/b>/)
   })
 
   it("gives a member two steps and a guest one with who admits its machine, and no People count to a guest", async () => {
@@ -65,19 +67,19 @@ describe("the workspace home", () => {
     const { mia, tom } = await people(f)
     await f.credential(f.alex, f.work, "alex-own", { kind: "member", member: await f.member(f.alex, f.work) })
     const member = await home(f, mia)
-    expect(steps(member)).toEqual([["Connect an agent", false], ["Add a credential", false]])
+    expect(steps(member)).toEqual([["Connect an agent", false], ["Add or migrate your first credential", false]])
     expect(member).toContain("Two short steps.")
-    expect(member).toMatch(/<b>3<\/b><span>People<\/span>/)
+    expect(member).toMatch(/<span>People<\/span><\/span><b class="kpi-value">3<\/b>/)
     const guest = await home(f, tom)
     expect(steps(guest)).toEqual([["Connect an agent", false]])
     expect(guest).toContain("One step.")
     expect(guest).toContain("An owner, an admin or a manager of the shared project admits a guest&#39;s machine before it can use anything.")
-    expect(guest).not.toMatch(/<\/b><span>People<\/span>/)
+    expect(guest).not.toMatch(/<span>People<\/span><\/span><b class="kpi-value">/)
     // Another member's machine never marks the viewer's own step done.
     await f.machine(f.alex, f.work)
     expect(steps(await home(f, mia))[0]).toEqual(["Connect an agent", false])
     await f.machine(mia, f.work)
-    expect(steps(await home(f, mia))).toEqual([["Add a credential", false]])
+    expect(steps(await home(f, mia))).toEqual([["Connect an agent", true], ["Add or migrate your first credential", false]])
   })
 
   it("shows this workspace's rows first with See all, and never another workspace's", async () => {

@@ -18,12 +18,23 @@ import type { Generated } from "./generate.ts"
 import { type LinkContext, htmlHref, resolveLink, rewriteLinks, twinHref } from "./links.ts"
 import { COVERS_LABEL, type Covers, type SourcePage, loadPages } from "./pages.ts"
 import { type CliReference, EXIT_CODES, type ErrorEntry, type McpReference, type ProvidersReference, cliMarkdown, errorsMarkdown, exitProse, mcpMarkdown, platformMarkdown, providersMarkdown, splitEntries } from "./reference.ts"
-import { type NavPage, type SiteConfig, navOrder, renderPage, twinPath, withQuestion } from "./template.ts"
+import { type NavPage, type SiteConfig, metaRow, navOrder, renderPage, twinPath, withQuestion } from "./template.ts"
 
 const DOCS_ROOT = path.resolve(import.meta.dir, "..")
 const REPO_ROOT = path.resolve(DOCS_ROOT, "../..")
 
-export type SiteIndexPage = { url: string; md: string; title: string; question: string; section: string; covers: Covers | null; agentOnly: boolean; headings: DocHeading[] }
+export type SiteIndexPage = {
+  url: string
+  md: string
+  title: string
+  question: string
+  section: string
+  covers: Covers | null
+  agentOnly: boolean
+  bytes: number
+  estTokens: number
+  headings: DocHeading[]
+}
 export type SiteIndex = { site: string; cli: string; commit: string; pages: SiteIndexPage[] }
 
 export type BuiltPage = { source: SourcePage; nav: NavPage; markdown: string; twin: string; html: string; headings: DocHeading[] }
@@ -43,9 +54,24 @@ export type BuildOptions = {
 
 export type BuildResult = { site: SiteConfig; pages: BuiltPage[]; index: SiteIndex; search: SearchEntry[]; files: string[] }
 
+// Curated one-shot core context bundle for AI agents (/llms-core.txt, ~72 KB / ~18k tokens).
+export const LLMS_CORE_URLS: readonly string[] = [
+  "/",
+  "/start",
+  "/skill",
+  "/concepts",
+  "/start/local-or-cloud",
+  "/start/team",
+  "/guides/unattended-agents",
+  "/security",
+]
+
+// Heavy or specialised pages grouped under ## Optional in /llms.txt.
+const LLMS_OPTIONAL_URLS = new Set(["/changelog", "/reference/platform"])
+
 // The files a page may link to that are not pages.
 function servedFiles(pages: readonly SourcePage[], generated: boolean): Set<string> {
-  const files = ["/llms.txt", "/llms-full.txt", "/index.json", "/search-index.json", "/sitemap.xml", "/robots.txt", "/search"]
+  const files = ["/llms.txt", "/llms-core.txt", "/llms-full.txt", "/index.json", "/search-index.json", "/sitemap.xml", "/robots.txt", "/search"]
   if (generated) files.push("/reference/cli.json", "/reference/errors.json", "/reference/mcp.json", "/reference/providers.json", "/reference/platform.json")
   return new Set([...files, ...pages.map((p) => twinPath(p.url))])
 }
@@ -115,10 +141,10 @@ export function demoteHeadings(markdown: string): string {
 }
 
 // The home page: the category line under the title, the two ways to start
-// side by side, the three steps as cards and the sections as tiles. Built
-// from the renderer's own output, split at its h2s, so the markdown twin
-// stays plain markdown.
-export function homeBody(body: Html, category: string, covers: string | null = null): Html {
+// side by side, the role entry cards, the three steps as cards and the
+// sections as tiles. Built from the renderer's own output, split at its h2s,
+// so the markdown twin stays plain markdown.
+export function homeBody(body: Html, category: string, covers: string | null = null, url: string | null = "/"): Html {
   const value = body.value
   const starts = [...value.matchAll(/<h2 id="([^"]+)">/g)].map((m) => ({ at: m.index as number, id: m[1] as string }))
   const intro = value.slice(0, starts[0]?.at ?? value.length)
@@ -126,8 +152,9 @@ export function homeBody(body: Html, category: string, covers: string | null = n
     const n = starts.findIndex((s) => s.id === id)
     return n < 0 ? "" : value.slice((starts[n] as { at: number }).at, starts[n + 1]?.at ?? value.length)
   }
-  const used = new Set(["run-it-on-your-machine", "paste-this-to-your-agent", "how-it-works", "where-to-go"])
-  const sub = html`<p class="sub">${category}</p>${covers ? html`<p class="covers">Covers: ${covers}</p>` : ""}`.value
+  const used = new Set(["run-it-on-your-machine", "paste-this-to-your-agent", "choose-your-path", "how-it-works", "where-to-go"])
+  const sub = html`<p class="sub">${category}</p>${metaRow(covers, url)}`.value
+  const choose = part("choose-your-path").replace("<ul>", '<ul class="role-cards">').replaceAll("</a>: ", "</a>")
   const how = part("how-it-works")
   const howCards = how.split(/(?=<h3 id=)/)
   const where = part("where-to-go").replace("<ul>", '<ul class="tiles">').replaceAll("</a>: ", "</a>")
@@ -135,6 +162,7 @@ export function homeBody(body: Html, category: string, covers: string | null = n
   return new Html(
     `<div class="home-head">${intro.replace("</h1>", `</h1>${sub}`)}</div>` +
       `<div class="paths"><section class="card">${part("run-it-on-your-machine")}</section><section class="card">${part("paste-this-to-your-agent")}</section></div>` +
+      (choose ? `<section class="home-choose">${choose}</section>` : "") +
       (how ? `<section class="home-how">${howCards[0]}<div class="steps">${howCards.slice(1).map((c) => `<div class="card">${c}</div>`).join("")}</div></section>` : "") +
       (where ? `<section class="home-where">${where}</section>` : "") +
       rest,
@@ -145,6 +173,10 @@ const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">
 
 function textOf(fragment: string): string {
   return fragment
+    .replace(/<div class="doc-code-head">[\s\S]*?<\/div>/g, " ")
+    .replace(/<div class="doc-meta-row">[\s\S]*?<\/div>/g, " ")
+    .replace(/<details class="toc-inline">[\s\S]*?<\/details>/g, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/g, " ")
     .replace(/<button[^>]*>[\s\S]*?<\/button>/g, " ")
     .replace(/<a class="doc-anchor"[^>]*>#<\/a>/g, "")
     .replace(/<[^>]+>/g, " ")
@@ -155,10 +187,19 @@ function textOf(fragment: string): string {
 
 const SEARCH_TEXT_CHARS = 320
 
-// One entry per h2 and h3: the text from the heading to the next h2 or h3.
-export function searchEntries(url: string, title: string, body: string, headings: readonly DocHeading[]): SearchEntry[] {
+// One page-level entry (title + question + intro prose) plus one entry per h2
+// and h3: the text from the heading to the next h2 or h3.
+export function searchEntries(url: string, title: string, body: string, headings: readonly DocHeading[], question = ""): SearchEntry[] {
   const out: SearchEntry[] = []
   const starts = [...body.matchAll(/<h([23]) id="([^"]+)">/g)].map((m) => ({ at: m.index as number, id: m[2] as string }))
+  const h1End = body.indexOf("</h1>")
+  const introStart = h1End >= 0 ? h1End + "</h1>".length : 0
+  const introEnd = starts[0]?.at ?? body.length
+  const introProse = textOf(body.slice(introStart, introEnd))
+  const introText = question && !introProse.includes(question) ? `${question} ${introProse}`.trim() : introProse
+  if (introText !== "" || title !== "") {
+    out.push({ u: url === "/" ? "/" : url, t: title, h: "", x: introText.slice(0, SEARCH_TEXT_CHARS) })
+  }
   starts.forEach((start, n) => {
     const end = starts[n + 1]?.at ?? body.length
     const section = body.slice(start.at, end)
@@ -171,22 +212,64 @@ export function searchEntries(url: string, title: string, body: string, headings
 
 function llmsTxt(site: SiteConfig, built: readonly BuiltPage[], generated: boolean): string {
   const line = (p: NavPage) => `- [${p.title}](${site.siteOrigin}${twinPath(p.url)}): ${p.question}`
-  const out = [`# ${site.name}`, "", `> ${site.category} ${site.promise}`, "", `Every page is also markdown: add \`.md\` to its address (the home page is \`/index.md\`), or send \`Accept: text/markdown\`.`, ""]
+  const out = [
+    `# ${site.name}`,
+    "",
+    `> ${site.category} ${site.promise}`,
+    "",
+    `Start with [${site.siteOrigin}/llms-core.txt](${site.siteOrigin}/llms-core.txt) for a compact core context bundle, or read \`/setup.md\` and \`/skill.md\` under For agents below. Every page is also markdown: add \`.md\` to its address (the home page is \`/index.md\`), or send \`Accept: text/markdown\`. Search as JSON via \`GET /search?q=<query>\` with \`Accept: application/json\`.`,
+    "",
+  ]
+  const agents = built.filter((b) => b.nav.agentOnly || b.nav.url === "/setup").map((b) => line(b.nav))
+  out.push("## For agents", "")
+  out.push(`- [Curated core docs](${site.siteOrigin}/llms-core.txt): essential overview, quick start, agent skill, concepts, local vs cloud, teams, safe YOLO mandates and security pages in one compact bundle`)
+  out.push(...agents)
+  out.push(`- [The page index](${site.siteOrigin}/index.json): every page with its question, headings, byte size and estimated tokens, as JSON`)
+  if (generated) {
+    out.push(`- [CLI reference (JSON)](${site.siteOrigin}/reference/cli.json): every command, flag and exit code, as JSON`)
+    out.push(`- [Every error code (JSON)](${site.siteOrigin}/reference/errors.json): code, HTTP status, exit code, default next step, what it means and what to do, as JSON`)
+    out.push(`- [MCP tools (JSON)](${site.siteOrigin}/reference/mcp.json): every MCP tool, its arguments and result fields, as JSON`)
+    out.push(`- [Providers and templates (JSON)](${site.siteOrigin}/reference/providers.json): every provider template and OAuth provider, as JSON`)
+    out.push(`- [Platform API (JSON)](${site.siteOrigin}/reference/platform.json): platform endpoints and types, as JSON`)
+  }
+  out.push("")
   for (const section of site.sections) {
-    const pages = built.filter((b) => b.nav.section === section.id && !b.nav.agentOnly)
+    const pages = built.filter((b) => b.nav.section === section.id && !b.nav.agentOnly && b.nav.url !== "/setup" && !LLMS_OPTIONAL_URLS.has(b.nav.url))
     if (pages.length === 0) continue
     out.push(`## ${section.title}`, "", ...pages.map((b) => line(b.nav)), "")
   }
-  const agents = built.filter((b) => b.nav.agentOnly || b.nav.url === "/setup").map((b) => line(b.nav))
-  out.push("## For agents", "", ...agents)
-  out.push(`- [Every page in one file](${site.siteOrigin}/llms-full.txt): the markdown of every page above, in this order`)
-  out.push(`- [The page index](${site.siteOrigin}/index.json): every page with its question and headings, as JSON`)
-  if (generated) out.push(`- [Every error code](${site.siteOrigin}/reference/errors.json): code, HTTP status, exit code, default next step, what it means and what to do, as JSON`)
+  const optional = built.filter((b) => LLMS_OPTIONAL_URLS.has(b.nav.url)).map((b) => line(b.nav))
+  out.push("## Optional", "", ...optional)
+  out.push(`- [Every page in one file](${site.siteOrigin}/llms-full.txt): the markdown of every page above, including the full references and changelog`)
   return `${out.join("\n")}\n`
 }
 
+function llmsBundle(site: SiteConfig, pages: readonly BuiltPage[]): string {
+  return pages
+    .map((b) => {
+      const pageUrl = `${site.siteOrigin}${b.nav.url === "/" ? "/" : b.nav.url}`
+      const mdUrl = `${site.siteOrigin}${twinPath(b.nav.url)}`
+      return `---\nURL: ${pageUrl}\nMarkdown: ${mdUrl}\n---\n\n${b.twin.trimEnd()}\n`
+    })
+    .join("\n")
+}
+
+function llmsCoreTxt(site: SiteConfig, built: readonly BuiltPage[]): string {
+  const byUrl = new Map(built.map((b) => [b.nav.url, b]))
+  const selected = LLMS_CORE_URLS.map((u) => byUrl.get(u)).filter((b): b is BuiltPage => b !== undefined)
+  const header = [
+    `# ${site.name} core docs`,
+    "",
+    `> ${site.category} ${site.promise}`,
+    "",
+    `Curated one-shot context bundle (${selected.length} core pages). For agent self-setup see ${site.siteOrigin}/setup.md; for the full agent manual see ${site.siteOrigin}/guide.md; for harness and guard hook details see ${site.siteOrigin}/guides/harnesses.md and ${site.siteOrigin}/guides/guard.md. For the complete index and JSON references see ${site.siteOrigin}/llms.txt, or ${site.siteOrigin}/llms-full.txt for every page.`,
+    "",
+  ].join("\n")
+  return `${header}\n${llmsBundle(site, selected)}`
+}
+
 function llmsFullTxt(site: SiteConfig, built: readonly BuiltPage[]): string {
-  return built.map((b) => `# ${b.nav.title}\n\nURL: ${site.siteOrigin}${b.nav.url === "/" ? "/" : b.nav.url}\n\n${b.twin.trimEnd()}\n`).join("\n\n")
+  return llmsBundle(site, built)
 }
 
 function sitemap(site: SiteConfig, built: readonly BuiltPage[]): string {
@@ -254,19 +337,33 @@ export async function buildSite(options: BuildOptions): Promise<BuildResult> {
       return target
     }
     const rendered = renderMarkdown(own, { href: (href) => { const t = resolve(href); return t === null ? null : htmlHref(t) }, path: () => null })
-    const body = source.url === "/" ? homeBody(rendered.body, site.category, covers) : withQuestion(rendered.body, source.meta.question, rendered.headings, covers)
+    const body = source.url === "/" ? homeBody(rendered.body, site.category, covers, source.url) : withQuestion(rendered.body, source.meta.question, rendered.headings, covers, source.url)
     const twin = source.meta.bytes !== null ? markdown : rewriteLinks(markdown, (href) => { const t = resolveLink(href, ctx); return t === null ? href : twinHref(t, site.siteOrigin) })
     const page = renderPage({ site, nav, page: navEntry, title: source.meta.title, description: source.meta.question, body, headings: rendered.headings, version: options.version, sprite, query: "", home: source.url === "/" })
     built.push({ source, nav: navEntry, markdown, twin, html: page, headings: rendered.headings })
   }
   if (problems.length) throw new Error(problems.join("\n"))
 
-  const search = built.flatMap((b) => searchEntries(b.nav.url, b.nav.title, b.html.slice(b.html.indexOf('<main id="content"'), b.html.indexOf("</main>")), b.headings))
+  const search = built.flatMap((b) => searchEntries(b.nav.url, b.nav.title, b.html.slice(b.html.indexOf('<main id="content"'), b.html.indexOf("</main>")), b.headings, b.nav.question))
   const index: SiteIndex = {
     site: site.siteOrigin,
     cli: options.version,
     commit: options.commit,
-    pages: built.map((b) => ({ url: b.nav.url, md: twinPath(b.nav.url), title: b.nav.title, question: b.nav.question, section: b.nav.section, covers: b.source.meta.covers, agentOnly: b.nav.agentOnly, headings: b.headings })),
+    pages: built.map((b) => {
+      const bytes = Buffer.byteLength(b.twin, "utf8")
+      return {
+        url: b.nav.url,
+        md: twinPath(b.nav.url),
+        title: b.nav.title,
+        question: b.nav.question,
+        section: b.nav.section,
+        covers: b.source.meta.covers,
+        agentOnly: b.nav.agentOnly,
+        bytes,
+        estTokens: Math.ceil(bytes / 4),
+        headings: b.headings,
+      }
+    }),
   }
 
   await mkdir(options.outDir, { recursive: true })
@@ -283,6 +380,7 @@ export async function buildSite(options: BuildOptions): Promise<BuildResult> {
   await write("404.html", renderPage({ ...shell, title: "Page not found", description: "There is no page at this address.", body: notFoundBody(site, nav), query: "" }))
   await write("search.html", renderPage({ ...shell, title: "Search", description: "Search the Mehen docs.", body: new Html(SEARCH_RESULTS_MARK), query: SEARCH_QUERY_MARK }))
   await write("llms.txt", llmsTxt(site, built, options.generated !== null))
+  await write("llms-core.txt", llmsCoreTxt(site, built))
   await write("llms-full.txt", llmsFullTxt(site, built))
   await write("index.json", `${JSON.stringify(index, null, 2)}\n`)
   await write("search-index.json", `${JSON.stringify(search)}\n`)

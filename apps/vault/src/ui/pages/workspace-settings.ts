@@ -13,7 +13,7 @@
 import { type BackupRecipientView, type BackupStatus, backupIsStale } from "@mehen/protocol/backup"
 import { APPROVAL_DIALS, type WorkspaceApprovalsView, type WorkspaceRole, type WorkspaceSettingsView } from "@mehen/protocol/workspace"
 import { APPROVAL_DIAL_CHOICES, APPROVAL_DIAL_FROZEN, APPROVAL_DIAL_LABEL, APPROVAL_DIAL_LEAD, APPROVAL_DIAL_READ_ONLY, APPROVAL_DIAL_SAVE, APPROVAL_DIAL_TITLE, APPROVAL_DIAL_WORK_LIMITS, APPROVAL_DIAL_WORK_LIMITS_LABEL } from "../approval-dial-words.ts"
-import { cardText, kv, notice, pageHead, pill, timeTag } from "../components.ts"
+import { cardText, copyBox, kv, notice, pageHead, pill, timeTag } from "../components.ts"
 import { type Html, html } from "../html.ts"
 import { icon } from "../icons.ts"
 import type { PageInput } from "../layout.ts"
@@ -100,16 +100,24 @@ function workLimits(): Html {
     <ul class="plain small">${APPROVAL_DIAL_WORK_LIMITS.map((line) => html`<li>${line}</li>`)}</ul></div>`
 }
 
+function autonomyBridge(shell: WorkspaceShell): Html {
+  const mandatesLink = shell.pages.includes("machines")
+    ? html`<a href="${workspaceHref(shell.identity.workspace.slug, "/mandates")}">Mandates</a>`
+    : html`Mandates`
+  return html`<p class="small muted" data-region="approvals-bridge">Ask on writes holds mutating requests for your passkey; Let it work allows routine writes on reviewed templates across this workspace. For scoped autonomous runs with daily caps and hours on one machine, configure ${mandatesLink}.</p>`
+}
+
 // How often Mehen asks: both levels, the stored one chosen, and a level the
 // caller may not move to now shown but not offered. Whoever may move it
 // neither way reads the level and who can change it, or, while frozen, that
 // it can only ask more often. The line under the
 // choices says what a change signs; the client fills it.
-function approvalsCard(approvals: WorkspaceApprovalsView, frozen: boolean): Html {
+function approvalsCard(shell: WorkspaceShell, approvals: WorkspaceApprovalsView, frozen: boolean): Html {
   const current = APPROVAL_DIAL_CHOICES[approvals.level]
   if (!approvals.askLess && !approvals.askMore) {
     return html`<section class="card" id="approvals" data-region="approvals"><h2>${APPROVAL_DIAL_TITLE}</h2>
       <div class="stack"><p data-region="approvals-level">This workspace is set to <b>${current.name}</b>: ${current.words}</p>
+      ${autonomyBridge(shell)}
       ${workLimits()}
       <p class="small muted" data-region="${frozen ? "approvals-frozen" : "approvals-read-only"}">${frozen ? APPROVAL_DIAL_FROZEN : APPROVAL_DIAL_READ_ONLY}</p></div>
     </section>`
@@ -118,6 +126,7 @@ function approvalsCard(approvals: WorkspaceApprovalsView, frozen: boolean): Html
   const offered = (index: number) => index === at || (index > at ? approvals.askLess : approvals.askMore)
   return html`<section class="card" id="approvals" data-region="approvals" data-level="${approvals.level}"><h2>${APPROVAL_DIAL_TITLE}</h2>
     <div class="stack"><p class="small muted">${APPROVAL_DIAL_LEAD}</p>
+    ${autonomyBridge(shell)}
     <fieldset class="field" data-region="approvals-levels"><legend class="label">${APPROVAL_DIAL_LABEL}</legend>
       ${APPROVAL_DIALS.map((level, index) => html`<label class="tick"><input type="radio" name="approvals-level" data-input="approvals-level" value="${level}"${level === approvals.level ? html` checked` : ""}${offered(index) ? "" : html` disabled`}><span><b>${APPROVAL_DIAL_CHOICES[level].name}</b> <span class="muted small">${APPROVAL_DIAL_CHOICES[level].words}</span></span></label>`)}
     </fieldset>
@@ -153,7 +162,17 @@ function backupCard(backups: BackupStatus): Html {
       <div class="actions"><button type="submit" class="btn widen">${icon("passkey")}<span>Add with passkey</span></button></div>
     </form>` : ""
   return html`<section class="card" id="backups" data-region="backups"><h2>Backups</h2>
-    <div class="stack"><p class="small muted">${BACKUP_WORDS}</p>${list}${add}</div>
+    <div class="stack"><p class="small muted">${BACKUP_WORDS}</p>${list}${add}
+      <details class="fold" data-region="backup-quickstart"><summary>${icon("chevronRight")}<span>Quickstart: generate a backup key and export</span></summary>
+        <div class="stack backup-steps">
+          <p class="small muted">1. On a trusted machine no agent reaches, generate an <code>age</code> key pair and keep the private key offline:</p>
+          ${copyBox("mehen backup keygen")}
+          <p class="small muted">2. Register the public <code>age1...</code> recipient above with your passkey (activates after 24 hours).</p>
+          <p class="small muted">3. Once active, download an encrypted export here or from any enrolled machine:</p>
+          ${copyBox("mehen backup export --to ./mehen-backups")}
+        </div>
+      </details>
+    </div>
   </section>`
 }
 
@@ -174,7 +193,7 @@ export function workspaceSettingsPage(shell: WorkspaceShell, data: WorkspaceSett
       ${settings.frozen ? frozenCard(shell, rights.unfreeze) : ""}
       ${factsCard(shell, rights.rename)}
       ${rights.rename ? renameCard(shell) : ""}
-      ${settings.approvals ? approvalsCard(settings.approvals, settings.frozen) : ""}
+      ${settings.approvals ? approvalsCard(shell, settings.approvals, settings.frozen) : ""}
       ${data.backups ? backupCard(data.backups) : ""}
       ${!settings.frozen && rights.freeze ? freezeCard() : ""}`,
   }

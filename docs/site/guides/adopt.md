@@ -10,6 +10,14 @@ order: 96
 
 You have enrolled your first machine, and it has `.env` files in a dozen repos, a `.local-secrets` folder and a few services with keys in their env files. `mehen adopt` brings them into the vault in one batch, which you approve with one passkey. A batch holds up to 500 credentials; more than that are split into a few batches, each approved with a passkey of its own. For a single key, [Move existing keys in](existing-keys.md) is quicker.
 
+> [!TIP]
+> **Five-line TL;DR:**
+> 1. **One `.env` file?** Run `mehen adopt file .env` and follow the commands it prints.
+> 2. **Whole machine?** Run `mehen adopt scan` -> `mehen adopt plan` -> `mehen backup snapshot` -> `mehen adopt submit`.
+> 3. **Safe by default:** originals stay byte for byte untouched until you approve in the browser and later run `mehen adopt retire --yes`.
+> 4. **Zero leaks:** values are sealed on your machine and never printed to your terminal or agent.
+> 5. **Keep a portable backup:** back up with an `age` key ([Back up a machine before adopting](backup.md)) before retiring originals.
+
 ## What adopt does, and what it never does
 
 - **It never rewrites or deletes an original.** Every `.env`, settings file, login file and service unit stays byte for byte as it was. You decide later when to remove them: `mehen adopt retire --yes`, run by you, moves the proven ones to a quarantine folder and nothing else ([8. Retire](#8-retire-when-you-are-sure)).

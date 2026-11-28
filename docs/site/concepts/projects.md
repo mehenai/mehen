@@ -111,6 +111,16 @@ Use `mehen run` with HTTP clients that honour its proxy and CA settings: Bun, No
 
 ## Placeholders
 
+```diagram placeholder-run
+Child process (mehen run -- <cmd>)
+  gets OPENAI_API_KEY=sk-proj-jvph... (per-run placeholder) + HTTPS_PROXY + per-run CA
+  --> Local Relay (127.0.0.1)
+        |-> Bound host (api.openai.com) -> Mehen Vault swaps placeholder in declared header -> Bound API (real key)
+        |-> Other hosts                 -> Opaque tunnel (placeholder never swapped, worthless string)
+        |-> Fenced host (other env)     -> Refused (environment_refused)
+        |-> Misplaced placeholder       -> Refused (surface_refused tripwire)
+```
+
 A **placeholder** stands in for a secret where a program insists on having "the key" in its environment but only ever sends it over HTTP. Its format is the real secret's well-known prefix (so SDK key-shape checks pass), then `jvph`, then 24 random letters and digits: `sk-proj-jvph` followed by 24 characters. Placeholders are random per run.
 
 - Only the vault swaps a placeholder, and only in run mode: in the item's declared header or query parameter, on a host both the placeholder and the item are bound to, and outside any host fenced to another environment.

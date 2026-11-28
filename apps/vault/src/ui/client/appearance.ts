@@ -16,6 +16,21 @@ export const APPEARANCES: { value: Appearance; label: string }[] = [
   { value: "system", label: "Follow the system" },
 ]
 
+export const APPEARANCE_CYCLE: readonly Appearance[] = ["light", "dark", "system"]
+
+export function nextAppearance(current: Appearance): Appearance {
+  const index = APPEARANCE_CYCLE.indexOf(current)
+  return APPEARANCE_CYCLE[(index + 1) % APPEARANCE_CYCLE.length] ?? DEFAULT_APPEARANCE
+}
+
+export function appearanceLabel(choice: Appearance): string {
+  return choice === "dark" ? "Dark" : choice === "system" ? "System" : "Light"
+}
+
+export function appearanceToggleLabel(choice: Appearance): string {
+  return `Appearance: ${appearanceLabel(choice)}. Switch to ${appearanceLabel(nextAppearance(choice))}.`
+}
+
 // The browser bar's colour for a choice: the page ground of the scheme in
 // force. theme.ts names the dark one too.
 export const THEME_COLOURS = { light: "#f3ead8", dark: "#0f1626" } as const

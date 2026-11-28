@@ -5,10 +5,23 @@
 # this checkout holds instead, add --build.
 #
 # With an existing reverse proxy (Tailscale serve, host Caddy, Nginx):
-#   MEHEN_SERVE_ORIGIN=https://vault.example.com docker compose up -d
+#   MEHEN_SERVE_ORIGIN=https://vault.example.com \
+#   MEHEN_SERVE_TRUSTED_PROXIES=loopback,172.28.0.0/24 \
+#   docker compose up -d
+#   (Set MEHEN_SERVE_TRUSTED_PROXIES to your reverse proxy's source IP/CIDR
+#    so per-IP rate limits see each client's real IP via X-Forwarded-For.)
 #
 # With bundled automatic HTTPS via Caddy (ports 80 and 443 open to this host):
 #   MEHEN_SERVE_ORIGIN=https://vault.example.com docker compose --profile caddy up -d
+#
+# Recommended key custody for containers (wraps keys.sealed.json with AES-256-GCM
+# instead of keeping plaintext keys.json beside SQLite in /data/vault):
+#   1. Create a 0400 32-byte KEK file owned by uid 10001 (mehen):
+#        openssl rand 32 > ./mehen_kek && chmod 0400 ./mehen_kek && chown 10001:10001 ./mehen_kek
+#   2. Uncomment the `secrets:` sections below and set:
+#        MEHEN_SERVE_KEK_FILE: /run/secrets/mehen_kek
+#        MEHEN_CUSTODY: strict
+#      (Or pass `--kek-file /run/secrets/mehen_kek --custody strict`.)
 #
 # Read the one-time sign-up code once running:
 #   docker compose exec mehen cat /data/vault/bootstrap
@@ -20,18 +33,36 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    pids_limit: 256
+    mem_limit: 512m
     environment:
       MEHEN_SERVE_ORIGIN: ${MEHEN_SERVE_ORIGIN:?Set MEHEN_SERVE_ORIGIN to the https origin, e.g. https://vault.example.com}
       MEHEN_SERVE_HOST: 0.0.0.0
       MEHEN_SERVE_PORT: 7787
       MEHEN_SERVE_DATA: /data/vault
+      # Trust the internal bridge subnet (172.28.0.0/24) so bundled Caddy's
+      # X-Forwarded-For preserves real client IPs for per-IP rate limiting.
+      MEHEN_SERVE_TRUSTED_PROXIES: ${MEHEN_SERVE_TRUSTED_PROXIES:-172.28.0.0/24}
+      # Uncomment with Docker Secrets below to enable kek-file custody:
+      # MEHEN_SERVE_KEK_FILE: /run/secrets/mehen_kek
+      # MEHEN_CUSTODY: strict
     ports:
       - "127.0.0.1:7787:7787"
     volumes:
       - mehen-data:/data
+    # secrets:
+    #   - source: mehen_kek
+    #     target: /run/secrets/mehen_kek
+    #     uid: "10001"
+    #     gid: "10001"
+    #     mode: 0400
+    networks:
+      - mehen-net
     read_only: true
     tmpfs:
-      - /tmp:mode=1777,noexec,nosuid
+      - /tmp:mode=1777,noexec,nosuid,nodev,size=64m
     cap_drop:
       - ALL
     security_opt:
@@ -58,6 +89,30 @@ services:
     volumes:
       - caddy-data:/data
       - caddy-config:/config
+    networks:
+      - mehen-net
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,noexec,nosuid,nodev,size=32m
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+
+networks:
+  mehen-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+# secrets:
+#   mehen_kek:
+#     file: ./mehen_kek
 
 volumes:
   mehen-data:

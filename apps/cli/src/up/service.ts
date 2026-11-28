@@ -4,6 +4,7 @@
 // a dev run from source), a detached process that lives until restart.
 
 import { spawn, spawnSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, sep } from "node:path"
 
@@ -252,11 +253,32 @@ export function serviceKind(
   return "process"
 }
 
+const PROCESS_ENV_ALLOWLIST = new Set(["PATH", "HOME", "USER", "TMPDIR", "DBUS_SESSION_BUS_ADDRESS", "MEHEN_HOME", "MEHEN_NO_AUTO_UPDATE", "MEHEN_SERVICE", "MEHEN_SERVE_KEK_FILE", "MEHEN_CUSTODY"])
+
+// Minimal environment for a detached `mehen serve` process: never inherits
+// ambient shell credentials from the caller into `/proc/<pid>/environ`.
+export function processEnvironment(parentEnv: Record<string, string | undefined>, planEnv?: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(parentEnv)) {
+    if (value === undefined) continue
+    if (PROCESS_ENV_ALLOWLIST.has(key) || key.startsWith("XDG_")) out[key] = value
+  }
+  if (planEnv) {
+    for (const [key, value] of Object.entries(planEnv)) out[key] = value
+  }
+  return out
+}
+
 function writePrivateFile(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temp = `${path}.tmp-${process.pid}`
-  writeFileSync(temp, text, { mode: 0o600 })
-  renameSync(temp, path)
+  const temp = `${path}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`
+  try {
+    writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
 }
 
 function rotateLogIfLarge(logFile: string): void {
@@ -273,7 +295,11 @@ function startProcess(plan: ServicePlan): void {
   rotateLogIfLarge(plan.logFile)
   const log = openSync(plan.logFile, "a", 0o600)
   try {
-    const child = spawn(plan.command[0] as string, plan.command.slice(1), { detached: true, stdio: ["ignore", log, log], env: { ...process.env, ...plan.environment } })
+    const child = spawn(plan.command[0] as string, plan.command.slice(1), {
+      detached: true,
+      stdio: ["ignore", log, log],
+      env: processEnvironment(process.env, plan.environment),
+    })
     child.unref()
     writePrivateFile(join(plan.dataDir, PID_FILE), String(child.pid))
   } finally {

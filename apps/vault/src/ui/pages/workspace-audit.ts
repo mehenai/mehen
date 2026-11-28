@@ -39,9 +39,21 @@ function minimalSlug(event: WorkspaceAuditEvent): string | null {
   }
 }
 
-export function auditOutcome(action: string): "allowed" | "pending" | "refused" {
+export function auditOutcome(action: string, detail?: string): "allowed" | "pending" | "refused" {
+  if (detail !== undefined && detail !== "") {
+    try {
+      const parsed = JSON.parse(detail) as { outcome?: unknown } | null
+      const outcome = typeof parsed?.outcome === "string" ? parsed.outcome.toLowerCase() : ""
+      if (outcome !== "") {
+        if (outcome.startsWith("refused") || /(?:^|[:._-])(deny|denied|refuse|refused|reject|rejected|fail|failed|mismatch|scrubbed|trip|tripwire|block|blocked|cancel|cancelled|expire|expired|stop|stopped|aborted|error)(?:$|[:._-])/.test(outcome)) return "refused"
+        if (/(?:^|[:._-])(pending|request|requested|propose|proposed)(?:$|[:._-])/.test(outcome)) return "pending"
+      }
+    } catch {
+      // Unstructured detail falls back to classifying by action name.
+    }
+  }
   const lower = action.toLowerCase()
-  if (/(?:^|[._-])(deny|denied|refuse|refused|reject|rejected|fail|failed|mismatch|revoke|revoked|freeze|frozen|block|blocked|cancel|cancelled|expire|expired|stop|stopped|trip|tripwire|not_sent|aborted|broken|needs_reauth|miss_limit)(?:$|[._-])/.test(lower)) return "refused"
+  if (/(?:^|[._-])(deny|denied|refuse|refused|reject|rejected|fail|failed|mismatch|revoke|revoked|freeze|frozen|block|blocked|cancel|cancelled|expire|expired|stop|stopped|trip|tripwire|echo|leftover|not_sent|aborted|broken|needs_reauth|miss_limit)(?:$|[._-])/.test(lower)) return "refused"
   if (/(?:^|[._-])(request|requested|propose|proposed|pending)(?:$|[._-])/.test(lower) || /^(?:intake|adoption|oauth\.connect)[._]create$/.test(lower)) return "pending"
   return "allowed"
 }
@@ -51,7 +63,7 @@ function eventRow(event: WorkspaceAuditEvent, words: AuditActorContext, ws: stri
   const minimal = slug !== null
   const target = minimal ? slug : event.target
   const line = auditLine({ actor: event.actor, action: event.action, target, detail: event.detail }, words)
-  const outcome = auditOutcome(event.action)
+  const outcome = auditOutcome(event.action, event.detail)
   const actorLabel = spellCardText(line.actor)
   const search = spellCardText(`${line.actor} ${event.actor} ${event.action} ${target ?? ""} ${event.detail}`).toLowerCase()
   return html`<li class="audit-row" data-row data-event="${String(event.seq)}" data-at="${event.at}" data-actor="${event.actor}" data-actor-label="${actorLabel}" data-action-name="${event.action}" data-outcome="${outcome}" data-target="${target ?? ""}" data-detail="${event.detail}" data-prev="${event.prev}" data-hash="${event.hash}" data-search="${search}"${minimal ? html` data-minimal="1"` : ""}>

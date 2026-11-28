@@ -114,9 +114,17 @@ const CUSTODY_MEANS: Record<string, { status: DoctorStatus; detail: (origin: str
     status: "ok",
     detail: (origin) => `The local vault at ${origin} keeps its key sealed by this Mac's Secure Enclave: a copy of its data directory opens on no other machine, though a program running as you can still have the enclave open it.`,
   },
+  keychain: {
+    status: "ok",
+    detail: (origin) => `The local vault at ${origin} keeps its key in this Mac's login Keychain, encrypted and out of its data directory, though a program running as you can still read it while unlocked.`,
+  },
   keyring: {
     status: "ok",
     detail: (origin) => `The local vault at ${origin} keeps its key in your login keyring, encrypted and out of its data directory, though any program in your session can read it while the keyring is unlocked.`,
+  },
+  "kek-file": {
+    status: "ok",
+    detail: (origin) => `The local vault at ${origin} keeps its key wrapped by an external key-encryption-key file outside its data directory.`,
   },
   file: {
     status: "warn",
@@ -247,7 +255,15 @@ async function migrationCheck(env: Env): Promise<{ check: DoctorCheck | null; mi
   return { check: { check: "migration", status: "ok", detail: state.layout === 2 ? `${root} uses the workspaces layout.` : existsSync(root) ? `${root} holds nothing to migrate.` : `${root} does not exist yet; the first \`mehen enrol\` creates it.` }, migration, ready: true, journal }
 }
 
-const GUARD_NAMES: Record<GuardAgent, string> = { "claude-code": "Claude Code", pi: "pi", cursor: "Cursor", codex: "Codex" }
+const GUARD_NAMES: Record<GuardAgent, string> = {
+  "claude-code": "Claude Code",
+  pi: "pi",
+  cursor: "Cursor",
+  codex: "Codex",
+  opencode: "OpenCode",
+  gemini: "Gemini CLI",
+  windsurf: "Windsurf",
+}
 
 // One row per agent set up here that can run the guard hooks: what a dry
 // run of `mehen guard install` would change says whether mehen's hooks are
@@ -266,13 +282,24 @@ export function guardRows(results: GuardResult[], level: GuardLevel): DoctorChec
     return { check: "guard", status: "warn", detail: `${name}: ${r.reason ?? "the guard hooks could not be checked."}` }
   })
   if (rows.length) return rows
-  return [{ check: "guard", status: "ok", detail: "No agent that runs the guard hooks (Claude Code, pi, Cursor, Codex) is set up here." }]
+  return [{ check: "guard", status: "ok", detail: `No agent that runs the guard hooks (${Object.values(GUARD_NAMES).join(", ")}) is set up here.` }]
 }
 
 async function guardChecks(env: Env, root: string | null, binary: string | null): Promise<DoctorCheck[]> {
   if (binary === null) return [skipped("guard", "mehen runs from source; the guard hooks name an installed mehen.")]
   try {
-    const results = await installGuards({ home: resolve(env.HOME || homedir()), binary, vaultDirs: vaultDirs(env), ...(root ? { ownedFile: join(root, "guard-installed.json") } : {}), codexHome: env.CODEX_HOME || undefined, remove: false, dryRun: true })
+    const results = await installGuards({
+      home: resolve(env.HOME || homedir()),
+      binary,
+      vaultDirs: vaultDirs(env),
+      ...(root ? { ownedFile: join(root, "guard-installed.json") } : {}),
+      codexHome: env.CODEX_HOME || undefined,
+      claudeConfigDir: env.CLAUDE_CONFIG_DIR || undefined,
+      piAgentDir: env.PI_CODING_AGENT_DIR || undefined,
+      xdgConfigHome: env.XDG_CONFIG_HOME || undefined,
+      remove: false,
+      dryRun: true,
+    })
     return guardRows(results, guardLevel(env))
   } catch (error) {
     return [{ check: "guard", status: "warn", detail: `The guard hooks could not be checked: ${error instanceof Error ? error.message : String(error)}` }]
@@ -538,7 +565,7 @@ export async function doctorAll(env: Env, options: DoctorAllOptions = {}): Promi
     }
     machine.push(updateDoctorCheck(cli, holder, install.files.lock, Date.now(), { state: install.files.state, stateError, lockError, guard: lockError === null && (await lockGuardPresent(install)) }))
   }
-  machine.push(...(await skillCopies(resolve(env.HOME || homedir()), env.PATH ?? "")).map(skillCheck))
+  machine.push(...(await skillCopies(resolve(env.HOME || homedir()), env.PATH ?? "", process.platform, env)).map(skillCheck))
   machine.push(...(await guardChecks(env, root, selfLaunchPath(env))))
   const local = root !== null && ready ? await localVaultCheck(root, fetcher, options.keyring ?? keyringHost(env)) : null
   if (local) machine.push(local)

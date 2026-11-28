@@ -17,6 +17,7 @@ import { all, el, find, markerNode, must, spelledNodes } from "./dom.ts"
 import { GROUP_WORDS, type PaletteEntry, type PaletteMatch, type PaletteScope, type PaletteSources, type PaletteTile, VAULT_SCOPE, buildEntries, filterEntries, timeLeftWords, titlePieces, workspacePaletteAsks } from "./palette-logic.ts"
 import type { ShellState } from "./shell-logic.ts"
 import { paletteKeyWords } from "./shortcut-keys.ts"
+import { cycleBrowserAppearance } from "./theme-control.ts"
 
 function platformName(): string {
   const data = (navigator as Navigator & { userAgentData?: { platform?: unknown } }).userAgentData
@@ -106,6 +107,7 @@ function itemNode(tiles: HTMLElement, match: PaletteMatch, id: string, now: numb
   if (!isVaultPath(entry.href)) return null
   const a = el("a", "palette-item") as HTMLAnchorElement
   a.href = entry.href
+  if (entry.command !== undefined) a.dataset.command = entry.command
   a.id = id
   a.setAttribute("role", "option")
   a.setAttribute("aria-selected", "false")
@@ -245,9 +247,21 @@ export function initPalette(shell: ShellState | null = null): PaletteHandle | nu
     input.focus()
   }
 
+  const runCommand = (command: string | undefined): boolean => {
+    if (command === "theme-toggle") {
+      cycleBrowserAppearance()
+      return true
+    }
+    return false
+  }
+
   const go = (newTab: boolean) => {
     const current = shown[selected]
     if (!current) return
+    if (runCommand(current.dataset.command)) {
+      close()
+      return
+    }
     const href = current.getAttribute("href") ?? ""
     if (!isVaultPath(href)) return
     if (newTab) window.open(href, "_blank", "noopener")
@@ -304,6 +318,11 @@ export function initPalette(shell: ShellState | null = null): PaletteHandle | nu
   list.addEventListener("click", (event) => {
     const item = (event.target as Element | null)?.closest<HTMLAnchorElement>("a.palette-item")
     if (!item) return
+    if (runCommand(item.dataset.command)) {
+      event.preventDefault()
+      close()
+      return
+    }
     if (!isVaultPath(item.getAttribute("href") ?? "")) event.preventDefault()
     else close()
   })

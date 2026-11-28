@@ -16,8 +16,10 @@ import type { Env } from "../env.ts"
 import { VaultError } from "../http.ts"
 import { invokeVault } from "../vault/client.ts"
 import { PITR_WINDOW_MS, RestoreStagedSchema, utcDate, type DumpRefused, type DumpResult, type RestoreStaged } from "../vault/areas/vault-backup.ts"
+import { drainWorkspaceNotice } from "./account-events.ts"
 import { redeliverAccountSecurity } from "./account-security.ts"
 import { sha256Text } from "./session.ts"
+import type { WorkspaceOutboxClient } from "./workspace-client.ts"
 
 // 96 runs a day: up to 4,800 workspaces dumped daily.
 export const VAULT_BACKUP_BATCH = 50
@@ -106,7 +108,7 @@ function failure(error: unknown): string {
   return error instanceof VaultError ? `${error.code}: ${error.message}` : "error"
 }
 
-export async function backUpWorkspaceVaults(env: Env, client: VaultBackupClient = vaultBackupClient(env), now = Date.now()): Promise<void> {
+export async function backUpWorkspaceVaults(env: Env, client: VaultBackupClient = vaultBackupClient(env), now = Date.now(), notices: WorkspaceOutboxClient | null = null): Promise<void> {
   const date = utcDate(now)
   const due = await env.DB.prepare(`SELECT w.id FROM workspaces w LEFT JOIN vault_backup_runs r ON r.tenant=w.id AND r.date=?
     WHERE w.status='active' AND (r.outcome IS NULL OR (r.outcome='failed' AND r.error NOT LIKE 'too_large:%')) ORDER BY r.attempted_at IS NOT NULL, (SELECT MAX(o.date) FROM vault_backup_runs o WHERE o.tenant=w.id AND o.outcome='ok'), r.attempted_at, w.id LIMIT ?`).bind(date, VAULT_BACKUP_BATCH).all<{ id: string }>()
@@ -125,6 +127,7 @@ export async function backUpWorkspaceVaults(env: Env, client: VaultBackupClient 
       await env.DB.prepare(`INSERT INTO vault_backup_runs(tenant,date,outcome,bytes,sha256,root_version,error,attempts,attempted_at) VALUES (?,?,'ok',?,?,?,NULL,1,?)
         ON CONFLICT(tenant,date) DO UPDATE SET outcome='ok',bytes=excluded.bytes,sha256=excluded.sha256,root_version=excluded.root_version,error=NULL,attempts=attempts+1,attempted_at=excluded.attempted_at WHERE outcome!='ok'`)
         .bind(id, date, result.bytes, result.sha256, result.rootVersion, now).run()
+      if (notices) await drainWorkspaceNotice(env, id, notices)
     } catch (error) {
       console.error(JSON.stringify({ at: "vault.backup.failed", tenant: id, error: error instanceof VaultError ? error.code : "error" }))
       await failed(failure(error))

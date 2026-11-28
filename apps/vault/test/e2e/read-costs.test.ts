@@ -170,9 +170,10 @@ it("counts what each read costs a full workspace", async () => {
   // nudges too (routes/ui.ts), one bounded query over daily counts, and with
   // MANDATES on the mandates list for its strip of machines carrying on
   // without asking, one bounded query that stops at 100 mandates
-  // (areas/mandates-workspace.ts).
+  // (areas/mandates-workspace.ts), and /backup/recipients for the home's
+  // Security posture backup pill and local onboarding checklist.
   expect(Object.fromEntries(Object.entries(costs).map(([read, c]) => [read, [c.invocations, c.accessStates, c.credentialReads, c.projectReads]]))).toEqual({
-    inbox: [1, 1, 1, 1], needsYou: [1, 0, 0, 0], me: [1, 1, 1, 1], devices: [1, 0, 0, 0], items: [1, 0, 0, 0], projects: [1, 0, 0, 0], home: [10, 0, 0, 0], credentials: [3, 0, 0, 0],
+    inbox: [1, 1, 1, 1], needsYou: [1, 0, 0, 0], me: [1, 1, 1, 1], devices: [1, 0, 0, 0], items: [1, 0, 0, 0], projects: [1, 0, 0, 0], home: [11, 0, 0, 0], credentials: [3, 0, 0, 0],
   })
   // A page and the reads it dispatches look its session, its workspace and
   // its identity check up once each (page-reads.ts).

@@ -240,3 +240,51 @@ it("enrolment reconcile tells the sources of up to 200 settled rows a run that a
   expect(left).not.toContain("enr_unreached")
   expect(left).toHaveLength(222)
 })
+
+it("workspace maintenance prunes vault_backup_runs older than 400 days and avoids waking idle workspace DOs on repeated 15-min runs", async () => {
+  const f = await createWorkspaceFixture()
+  const now = Date.parse("2026-11-28T03:00:00.000Z")
+  const oldDate = "2025-10-01"
+  const recentDate = "2026-11-27"
+  const todayDate = "2026-11-28"
+  const sha = "a".repeat(64)
+  await f.env.DB.batch([
+    f.env.DB.prepare("INSERT INTO vault_backup_runs(tenant,date,outcome,bytes,sha256,root_version,attempts,attempted_at) VALUES (?,?,'ok',100,?,1,1,?)").bind(f.workspaces.personal, oldDate, sha, now - 450 * 86_400_000),
+    f.env.DB.prepare("INSERT INTO vault_backup_runs(tenant,date,outcome,bytes,sha256,root_version,attempts,attempted_at) VALUES (?,?,'ok',100,?,1,1,?)").bind(f.workspaces.personal, recentDate, sha, now - 86_400_000),
+    // Mark today's daily backups already done for every active workspace in the fixture.
+    f.env.DB.prepare("INSERT INTO vault_backup_runs(tenant,date,outcome,bytes,sha256,root_version,attempts,attempted_at) VALUES (?,?,'ok',100,?,1,1,?)").bind(f.workspaces.personal, todayDate, sha, now - 1000),
+    f.env.DB.prepare("INSERT INTO vault_backup_runs(tenant,date,outcome,bytes,sha256,root_version,attempts,attempted_at) VALUES (?,?,'ok',100,?,1,1,?)").bind(f.workspaces.work, todayDate, sha, now - 1000),
+  ])
+  const invokedOps: string[] = []
+  const trackedVault = new Proxy(f.env.TENANT_VAULT, {
+    get(target, prop) {
+      if (prop === "getByName") {
+        return (name: string) => {
+          const stub = target.getByName(name)
+          return new Proxy(stub, {
+            get(s, key) {
+              if (key === "invoke") {
+                return (inv: { op: string }) => {
+                  invokedOps.push(`${name}:${inv.op}`)
+                  return s.invoke(inv as never)
+                }
+              }
+              return Reflect.get(s, key, s)
+            },
+          })
+        }
+      }
+      return Reflect.get(target, prop, target)
+    },
+  })
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined)
+  try {
+    await maintainWorkspaceDirectory({ ...f.env, TENANT_VAULT: trackedVault }, now)
+  } finally {
+    errors.mockRestore()
+  }
+  const remaining = await f.env.DB.prepare("SELECT date FROM vault_backup_runs WHERE tenant=? ORDER BY date").bind(f.workspaces.personal).all<{ date: string }>()
+  expect(remaining.results.map(r => r.date)).toEqual([recentDate, todayDate])
+  // No unconditional 15-minute workspace.notices.drain storm when backups already ran today.
+  expect(invokedOps.filter(op => op.endsWith(":workspace.notices.drain"))).toEqual([])
+})

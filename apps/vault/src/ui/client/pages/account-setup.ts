@@ -179,6 +179,11 @@ function showStep(step: Step): void {
     item.classList.toggle("done", at >= 0 && (i < at || step === "signup-waiting"))
     item.classList.toggle("current", at >= 0 && i === at && step !== "signup-waiting")
   })
+  const firstAt = step === "signup-passkey" ? 0 : step === "signup-recovery" ? 1 : -1
+  all('[data-region="signup-first-steps"] .step').forEach((item, i) => {
+    item.classList.toggle("done", firstAt >= 0 && i < firstAt)
+    item.classList.toggle("current", firstAt >= 0 && i === firstAt)
+  })
 }
 
 export { INVITE_KEY }

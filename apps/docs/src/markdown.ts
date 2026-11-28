@@ -5,10 +5,63 @@
 // becomes markup except through these rules and the escaping `html`
 // template: raw HTML in the source shows as text.
 
+import { renderDiagram } from "./diagrams.ts"
 import { Html, type HtmlValue, html, safeHref } from "./html.ts"
 
-// The app's copy icon (the vault's icons.ts), inlined: the only icon here.
+// The app's copy icon (the vault's icons.ts), inlined.
 const COPY_ICON = new Html('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>')
+
+type CalloutKind = "note" | "tip" | "important" | "warning" | "caution"
+
+const CALLOUT_META: Record<CalloutKind, { title: string; icon: Html }> = {
+  note: {
+    title: "Note",
+    icon: new Html('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>'),
+  },
+  tip: {
+    title: "Tip",
+    icon: new Html('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2h6c0-.8.4-1.5 1-2A7 7 0 0 0 12 2Z"/></svg>'),
+  },
+  important: {
+    title: "Important",
+    icon: new Html('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l3 6 6.5 1-4.7 4.6 1.1 6.4L12 17l-5.9 3 1.1-6.4L2.5 9 9 8l3-6Z"/></svg>'),
+  },
+  warning: {
+    title: "Warning",
+    icon: new Html('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>'),
+  },
+  caution: {
+    title: "Caution",
+    icon: new Html('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7.9 2 16.1 2 22 7.9 22 16.1 16.1 22 7.9 22 2 16.1 2 7.9 7.9 2"/><path d="M12 8v4M12 16h.01"/></svg>'),
+  },
+}
+
+const CALLOUT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i
+
+const LANG_LABELS: Record<string, string> = {
+  sh: "Terminal",
+  bash: "Terminal",
+  shell: "Terminal",
+  zsh: "Terminal",
+  prompt: "Paste to your agent",
+  toml: "TOML",
+  json: "JSON",
+  ts: "TypeScript",
+  typescript: "TypeScript",
+  js: "JavaScript",
+  ini: "systemd",
+  yaml: "YAML",
+  yml: "YAML",
+  http: "HTTP",
+  sql: "SQL",
+  diff: "Diff",
+  text: "Output",
+}
+
+function langLabel(lang: string): string {
+  if (lang === "") return ""
+  return LANG_LABELS[lang.toLowerCase()] ?? lang
+}
 
 export type DocHeading = { level: number; id: string; text: string }
 
@@ -28,8 +81,10 @@ type Block =
   | { type: "heading"; level: number; text: string }
   | { type: "paragraph"; lines: string[] }
   | { type: "code"; lang: string; text: string }
+  | { type: "diagram"; id: string; text: string }
   | { type: "rule" }
   | { type: "quote"; blocks: Block[] }
+  | { type: "callout"; kind: CalloutKind; blocks: Block[] }
   | { type: "list"; ordered: boolean; start: number; loose: boolean; items: Block[][] }
   | { type: "table"; align: Align[]; head: string[]; rows: string[][] }
 
@@ -162,7 +217,13 @@ function parseBlocks(lines: string[]): Block[] {
         i++
       }
       i++
-      blocks.push({ type: "code", lang: (fence[3] as string).trim().split(/\s+/)[0] ?? "", text: body.join("\n") })
+      const info = (fence[3] as string).trim().split(/\s+/).filter(Boolean)
+      const text = body.join("\n")
+      if (info[0] === "diagram" && info[1]) {
+        blocks.push({ type: "diagram", id: info[1], text })
+      } else {
+        blocks.push({ type: "code", lang: info[0] ?? "", text })
+      }
       continue
     }
     const heading = HEADING.exec(line)
@@ -197,7 +258,15 @@ function parseBlocks(lines: string[]): Block[] {
         inner.push(q[1] as string)
         i++
       }
-      blocks.push({ type: "quote", blocks: parseBlocks(inner) })
+      const alert = CALLOUT_MARKER.exec((inner[0] ?? "").trim())
+      if (alert) {
+        const kind = (alert[1] as string).toLowerCase() as CalloutKind
+        const tail = (alert[2] ?? "").trim()
+        const rest = tail ? [tail, ...inner.slice(1)] : inner.slice(1)
+        blocks.push({ type: "callout", kind, blocks: parseBlocks(rest) })
+      } else {
+        blocks.push({ type: "quote", blocks: parseBlocks(inner) })
+      }
       continue
     }
     if (LIST.test(line)) {
@@ -416,12 +485,25 @@ function renderBlock(block: Block, ctx: Context): Html {
     }
     case "paragraph":
       return ctx.tight ? paragraphText(block.lines, ctx) : html`<p>${paragraphText(block.lines, ctx)}</p>`
-    case "code":
-      return html`<div class="doc-code"><pre><code${block.lang ? html` data-lang="${block.lang}"` : ""}>${block.text}</code></pre><button type="button" class="btn secondary sm" data-copy aria-label="Copy">${COPY_ICON}<span>Copy</span></button></div>`
+    case "code": {
+      const lang = block.lang
+      const badge = langLabel(lang)
+      const copyLabel = lang.toLowerCase() === "prompt" ? "Copy prompt" : "Copy"
+      return html`<div class="doc-code"${lang ? html` data-lang="${lang}"` : ""}><div class="doc-code-head"><span class="doc-code-lang"${badge === "" ? html` aria-hidden="true"` : ""}>${badge}</span><button type="button" class="btn secondary sm" data-copy aria-label="${copyLabel}">${COPY_ICON}<span>${copyLabel}</span></button></div><pre><code${lang ? html` data-lang="${lang}"` : ""}>${block.text}</code></pre></div>`
+    }
+    case "diagram": {
+      const svg = renderDiagram(block.id)
+      if (svg !== null) return svg
+      return html`<div class="doc-code"><div class="doc-code-head"><span class="doc-code-lang" aria-hidden="true"></span><button type="button" class="btn secondary sm" data-copy aria-label="Copy">${COPY_ICON}<span>Copy</span></button></div><pre><code>${block.text}</code></pre></div>`
+    }
     case "rule":
       return html`<hr>`
     case "quote":
       return html`<blockquote>${renderBlocks(block.blocks, { ...ctx, breaks: true, tight: false })}</blockquote>`
+    case "callout": {
+      const meta = CALLOUT_META[block.kind]
+      return html`<aside class="callout callout-${block.kind}"><p class="callout-title">${meta.icon}<span>${meta.title}</span></p>${renderBlocks(block.blocks, { ...ctx, breaks: false, tight: false })}</aside>`
+    }
     case "list": {
       const items = block.items.map((item) => html`<li>${renderBlocks(item, { ...ctx, tight: !block.loose })}</li>`)
       if (!block.ordered) return html`<ul>${items}</ul>`

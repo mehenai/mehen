@@ -52,6 +52,13 @@ export function reviewRowBoot(row: ApprovalGroupRow): ReviewRowBoot {
   return { approval: a.approval, view: "detail", section: approvalGroupSection(row), pending: reviewPending(row), newer: (row.newerSameShape ?? null) !== null, digest: a.digest, subject: approvalSubjectOf(a), binding: row.binding, headers: a.request.headers }
 }
 
+function methodToneAttr(method: string): Html {
+  const upper = method.toUpperCase()
+  if (upper === "GET" || upper === "HEAD" || upper === "OPTIONS") return html` data-method-tone="read"`
+  if (upper === "DELETE") return html` data-method-tone="delete"`
+  return html``
+}
+
 // The request line: the method, then the host and path apart, as the
 // agent asked; a URL that does not parse is shown whole.
 function requestLine(method: string, url: string): Html {
@@ -62,7 +69,7 @@ function requestLine(method: string, url: string): Html {
   } catch {
     where = html`<code class="url">${cardText(url)}</code>`
   }
-  return html`<p class="request-line" data-region="request-line"><span class="method">${cardText(method)}</span> ${where}</p>`
+  return html`<p class="request-line" data-region="request-line"><span class="method"${methodToneAttr(method)}>${cardText(method)}</span> ${where}</p>`
 }
 
 // The single page's request block, folded under Show request: open on a
@@ -70,7 +77,7 @@ function requestLine(method: string, url: string): Html {
 function requestBlock(row: DetailRow, open: boolean): Html {
   const r = row.approval.request
   return html`<details class="review-request" data-region="review-request"${open ? html` open` : ""}><summary>Show request</summary>
-    <p class="request-line"><span class="method">${cardText(r.method)}</span> <code class="url">${cardText(r.url)}</code></p>
+    <p class="request-line"><span class="method"${methodToneAttr(r.method)}>${cardText(r.method)}</span> <code class="url">${cardText(r.url)}</code></p>
     <dl class="kv small"><dt>Content type</dt><dd>${r.contentType !== null ? html`<code>${cardText(r.contentType)}</code>` : html`<span class="muted">none</span>`}</dd></dl>
     <p class="small muted">${REQUEST_BODY_HEADING}</p>
     ${r.body !== null ? html`<pre class="request-body" tabindex="0">${cardText(r.body)}</pre>` : html`<p class="muted small">No body.</p>`}

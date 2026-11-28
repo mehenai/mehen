@@ -103,10 +103,10 @@ test("from nothing to an enrolled machine, with two touches in the browser", asy
   expect(links[0]).toStartWith(`${origin}/local/v1/start?t=`)
   expect(seen.map((l) => JSON.stringify(l)).join("\n")).not.toMatch(/signup#/)
   expect(links[1]).toStartWith(`${origin}/w/home/e/`)
-  // This machine is enrolled, so the home no longer offers to connect one.
+  // This machine is enrolled, so the home marks "Connect an agent" done and omits its setup prompt.
   const homePage = await person.page("/w/home/")
   expect(homePage).not.toContain("to connect this machine")
-  expect(homePage).not.toMatch(/get-started-title"><a href="[^"]*">Connect an agent/)
+  expect(homePage).toMatch(/<li class="get-started-item done">[\s\S]*?<a href="[^"]*">Connect an agent<\/a> <span class="pill ok">Done<\/span>/)
 }, 90_000)
 
 test("after mehen up, the local vault is the default, and mehen doctor names it", async () => {

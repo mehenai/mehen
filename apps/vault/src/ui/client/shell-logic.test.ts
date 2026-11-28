@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { STALE_TAB_STATUS, VaultFailure, api, setCallGuard, workspaceApi, workspaceRead } from "./api.ts"
+import { appearanceLabel, appearanceToggleLabel, nextAppearance } from "./appearance.ts"
 import { type PaletteScope, buildEntries, filterEntries, workspacePaletteAsks } from "./palette-logic.ts"
 import { SHELL_CHANNEL, ShellState, WORKSPACE_HEADER, parseShellMessage, readShellIdentity, staleRefusal, workspaceWords, type ShellIdentity } from "./shell-logic.ts"
 import { type ShellChannel, type ShellHost, initShell } from "./shell.ts"
@@ -144,11 +145,13 @@ describe("the palette and shortcuts on a workspace page", () => {
     projects: null,
   } as unknown as Parameters<typeof buildEntries>[0]
 
-  it("link only under /w/<slug> and only to served pages; the docs stay the account's", () => {
+  it("link only under /w/<slug> and only to served pages; appearance and docs stay account-wide", () => {
     const home = buildEntries(sources, 0, scope(["home"]))
-    expect(home.map((e) => e.href)).toEqual(["/docs"])
+    expect(home.map((e) => e.href)).toEqual(["/account#appearance", "/docs"])
     const more = buildEntries(sources, 0, scope(["home", "credentials", "asks", "machines"]))
-    expect(more.map((e) => e.href)).toEqual(["/w/alex/a/apr_1", "/w/alex/items/gmail", "/w/alex/credentials", "/w/alex/devices", "/docs"])
+    expect(more.map((e) => e.href)).toEqual(["/w/alex/a/apr_1", "/w/alex/items/gmail", "/w/alex/credentials", "/w/alex/devices", "/account#appearance", "/docs"])
+    const appearance = home.find((e) => e.title === "Switch appearance")
+    expect(appearance?.command).toBe("theme-toggle")
   })
 
   it("list a workspace's /pending asks from their detail views, and leave its stop views to Needs you", () => {
@@ -171,9 +174,9 @@ describe("the palette and shortcuts on a workspace page", () => {
     expect(entries.filter((e) => e.group === "needs").map((e) => [e.href, e.action, e.sub])).toEqual([["/w/alex/b/adp_1", "Review", "An agent on office · 212 credentials"]])
   })
 
-  it("name each workspace page as its rail does, and reach People and Connect an agent", () => {
+  it("name each workspace page as its rail does, and reach People, Connect an agent and Switch appearance", () => {
     const actions = buildEntries({ pending: null, items: null, devices: null, projects: null }, 0, scope(["home", "people", "connect-agent", "audit"])).filter((e) => e.group === "actions")
-    expect(actions.map((e) => [e.title, e.href])).toEqual([["People", "/w/alex/people"], ["Connect an agent", "/w/alex/connect-agent"], ["Activity", "/w/alex/audit"], ["Docs", "/docs"]])
+    expect(actions.map((e) => [e.title, e.href])).toEqual([["People", "/w/alex/people"], ["Connect an agent", "/w/alex/connect-agent"], ["Activity", "/w/alex/audit"], ["Switch appearance", "/account#appearance"], ["Docs", "/docs"]])
   })
 
   it("open a machine's own page in a workspace, and the list on the legacy vault", () => {
@@ -183,8 +186,20 @@ describe("the palette and shortcuts on a workspace page", () => {
     expect(href()).toEqual(["/devices"])
   })
 
-  it("leave the legacy palette as it was", () => {
-    expect(buildEntries(sources, 0).map((e) => e.href)).toEqual(["/a/apr_1", "/items/gmail", "/credentials", "/devices", "/projects", "/connect", "/settings", "/audit", "/docs"])
+  it("keep the legacy palette plus Switch appearance", () => {
+    expect(buildEntries(sources, 0).map((e) => e.href)).toEqual(["/a/apr_1", "/items/gmail", "/credentials", "/devices", "/projects", "/connect", "/settings", "/audit", "/account#appearance", "/docs"])
+  })
+
+  it("cycles appearance cleanly between light, dark and system", () => {
+    expect(nextAppearance("light")).toBe("dark")
+    expect(nextAppearance("dark")).toBe("system")
+    expect(nextAppearance("system")).toBe("light")
+    expect(appearanceLabel("light")).toBe("Light")
+    expect(appearanceLabel("dark")).toBe("Dark")
+    expect(appearanceLabel("system")).toBe("System")
+    expect(appearanceToggleLabel("light")).toBe("Appearance: Light. Switch to Dark.")
+    expect(appearanceToggleLabel("dark")).toBe("Appearance: Dark. Switch to System.")
+    expect(appearanceToggleLabel("system")).toBe("Appearance: System. Switch to Light.")
   })
 
   it("go only to the workspace's served pages", () => {

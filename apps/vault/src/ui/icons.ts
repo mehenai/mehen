@@ -117,6 +117,20 @@ export function icon(name: IconName, cls?: string): Html {
   return html`<svg class="i${cls ? ` ${cls}` : ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${new Html(UI_ICONS[name])}</svg>`
 }
 
+// Appearance-cycle glyphs (sun, moon, auto) kept outside UI_ICONS so the
+// shared interface glyph table stays fixed while CSS selects the active one
+// from html[data-theme] on frame 1 with zero FOUC.
+export const THEME_ICONS = {
+  light: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+  dark: '<path d="M20.2 14.5A8 8 0 1 1 9.5 3.8a6.5 6.5 0 0 0 10.7 10.7z"/>',
+  system: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>',
+} as const
+
+export function themeIcon(cls?: string): Html {
+  const extra = cls ? ` ${cls}` : ""
+  return html`<svg class="i theme-icon theme-icon-light${extra}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${new Html(THEME_ICONS.light)}</svg><svg class="i theme-icon theme-icon-dark${extra}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${new Html(THEME_ICONS.dark)}</svg><svg class="i theme-icon theme-icon-system${extra}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${new Html(THEME_ICONS.system)}</svg>`
+}
+
 export type BrandSlug =
   | "gmail"
   | "google"

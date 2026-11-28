@@ -468,8 +468,32 @@ describe("an export from the vault, offline: open, check, restore --env and comp
     expect(allowed.stderr).toContain("mehen: warning:")
   })
 
-  test("an export restores with --env alone, and a snapshot never with --env", async () => {
-    expect((await runJv(["backup", "restore", exportPath, "--identity", "-", "--verify-only"], keyMachine, f.identity)).code).toBe(EXIT.usage)
+  test("restore --verify-only on an export decrypts and schema-verifies without writing plaintext files or printing secrets", async () => {
+    const before = await readdir(f.root)
+    const ok = await runJv(["backup", "restore", exportPath, "--identity", "-", "--verify-only"], keyMachine, f.identity)
+    expect(ok.code).toBe(EXIT.ok)
+    expect(ok.stdout).toBe("restorable: 3 credentials, 1 project from acme, 2026-11-01 (bkx_test0001)\n")
+    for (const value of [SECRET_VALUE, DB_ODD, "second line", "quoted"]) expect(ok.stdout + ok.stderr).not.toContain(value)
+    expect(await readdir(f.root)).toEqual(before)
+
+    const okJson = await runJv(["backup", "restore", exportPath, "--identity", "-", "--verify-only", "--json"], keyMachine, f.identity)
+    expect(okJson.code).toBe(EXIT.ok)
+    const parsed = JSON.parse(okJson.stdout) as { id: string; mode: string; items: number; projects: { slug: string; files: { env: string; variables: number; missing: { variable: string }[] }[] }[]; skipped: unknown[] }
+    expect(parsed).toMatchObject({ id: "bkx_test0001", mode: "verify-only", items: 3, skipped: [] })
+    expect(parsed.projects[0]?.files.map((x) => [x.env, x.variables, x.missing.map((m) => m.variable)])).toEqual([["dev", 4, ["GMAIL_TOKEN"]], ["prod", 1, ["STRIPE_KEY"]]])
+    expect(okJson.stdout).not.toContain(SECRET_VALUE)
+    expect(await readdir(f.root)).toEqual(before)
+
+    const other = await newAgeIdentity()
+    const wrongKey = await runJv(["backup", "restore", exportPath, "--identity", "-", "--verify-only"], keyMachine, other.identity)
+    expect(wrongKey.code).toBe(EXIT.error)
+    expect(wrongKey.stderr).toContain("does not open")
+  })
+
+  test("an export restores with --env or --verify-only alone, and a snapshot never with --env", async () => {
+    expect((await runJv(["backup", "restore", exportPath, "--identity", "-", "--verify-only", "--env", join(f.root, "e")], keyMachine, f.identity)).code).toBe(EXIT.usage)
+    expect((await runJv(["backup", "restore", exportPath, "--identity", "-", "--to", join(f.root, "e")], keyMachine, f.identity)).code).toBe(EXIT.usage)
+    expect((await runJv(["backup", "restore", exportPath, "--identity", "-", "--in-place"], keyMachine, f.identity)).code).toBe(EXIT.usage)
     expect((await runJv(["backup", "restore", exportPath, "--identity", "-", "--env", join(f.root, "e"), "--to", "x"], keyMachine, f.identity)).code).toBe(EXIT.usage)
     expect((await runJv(["backup", "restore", archive, "--identity", "-", "--env", join(f.root, "e")], keyMachine, f.identity)).stderr).toContain("not to a mehen-backup/v1 export")
     expect((await runJv(["backup", "compare", archive, "--identity", "-", "--map", "x"], keyMachine, f.identity)).code).toBe(EXIT.usage)

@@ -109,20 +109,18 @@ describe("releaseTrust", () => {
     }
   })
 
-  test("MEHEN_RELEASE_KEYS is honoured for a loopback http base, even in a release build", () => {
-    expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, loopback, "release")).toEqual([trusted.key])
-    expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, "http://localhost:9/dl", "release")).toEqual([trusted.key])
-  })
-
   test("MEHEN_RELEASE_KEYS is honoured for a build that is not a release build", () => {
     expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, publicBase, "dev")).toEqual([trusted.key])
     expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, publicBase, null)).toEqual([trusted.key])
+    expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, loopback, "dev")).toEqual([trusted.key])
+    expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, loopback, null)).toEqual([trusted.key])
   })
 
-  test("a release build against a non-loopback base ignores MEHEN_RELEASE_KEYS and trusts only the compiled set", () => {
-    for (const base of [publicBase, "https://mirror.example/dl", "https://127.0.0.1:8443/dl"]) {
+  test("a release build unconditionally ignores MEHEN_RELEASE_KEYS, including against loopback http bases", () => {
+    for (const base of [publicBase, "https://mirror.example/dl", "https://127.0.0.1:8443/dl", loopback, "http://localhost:9/dl", "http://[::1]:8787/dl"]) {
       expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, base, "release")).toEqual(RELEASE_KEYS)
       expect(releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, base, "release")).not.toContainEqual(trusted.key)
+      expect(() => releaseTrust({ MEHEN_RELEASE_KEYS: keys() }, base, "release", [])).toThrow("No trusted release key is compiled into this build")
     }
   })
 

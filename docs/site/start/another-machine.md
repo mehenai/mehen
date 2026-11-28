@@ -12,6 +12,12 @@ The vault can live on a machine you own that is not the one your agents run on: 
 
 You need that machine to run macOS, or Linux with glibc, and a way to put TLS in front of it: Tailscale serve, Caddy or another reverse proxy. A passkey works only in a secure context, so a vault other machines reach must be https.
 
+```diagram custody-topologies
+1. This machine (Free, Apache 2.0):   mehen up -> localhost:7787 (Enclave / Keyring / 0600 file)
+2. Another machine (Free, Apache 2.0): mehen serve --origin https://<host> (Tailscale / Caddy / Docker)
+3. Mehen Cloud (Early access, Teams): https://app.mehen.dev (Email invites, roles, teams, phone approvals)
+```
+
 ## 1. Install and start the vault
 
 On the vault's machine:

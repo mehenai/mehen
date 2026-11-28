@@ -101,4 +101,6 @@ export type Env = {
   SEAL_PRIVATE_JWK: string
   // One-time code that lets the first account sign up. Remove after use.
   BOOTSTRAP_CODE?: string
+  // Local vault root-key custody reported by apps/local (unset in Mehen Cloud).
+  LOCAL_CUSTODY?: "secure-enclave" | "keyring" | "keychain" | "kek-file" | "file"
 }

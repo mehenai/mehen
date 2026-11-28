@@ -37,10 +37,20 @@ describe("directory account event outbox",() => {
     c.mirror = async workspace => { if (workspace === f.workspaces.work) throw new Error("unavailable"); seen.add(`${workspace}:evt_test`) }
     await mirrorAccountEvents(f.env,c)
     expect(await f.env.DB.prepare("SELECT mirrored_to FROM account_events WHERE id='evt_test'").first()).toEqual({ mirrored_to: JSON.stringify([f.workspaces.personal]) })
+    expect(await f.env.DB.prepare("SELECT mirror_pending FROM account_events WHERE id='evt_test'").first()).toEqual({ mirror_pending: 1 })
     await mirrorAccountEvents(f.env,client(seen,calls),Date.now()+60001)
     expect(calls).toEqual([f.workspaces.work])
     expect(seen.size).toBe(2)
+    expect(await f.env.DB.prepare("SELECT mirror_pending FROM account_events WHERE id='evt_test'").first()).toEqual({ mirror_pending: 0 })
     expect(await ownAccountEvents(f.env,"acc_guest")).toEqual([])
+  })
+  it("marks zero-target account events as mirror_pending=0 immediately so the mirror sweep skips them",async () => {
+    await f.env.DB.prepare("UPDATE memberships SET state='left' WHERE account=?").bind(f.account).run()
+    await accountBatch(f.env,[accountEvent(f.env,f.account,"account.rename",{ name: "Alex" },Date.now(),"evt_empty")])
+    expect(await f.env.DB.prepare("SELECT targets,mirror_pending FROM account_events WHERE id='evt_empty'").first()).toEqual({ targets: "[]",mirror_pending: 0 })
+    const calls: string[] = []
+    await mirrorAccountEvents(f.env,client(new Set(),calls))
+    expect(calls).toEqual([])
   })
   it("an event failure rolls back the same-batch account change",async () => {
     await f.env.DB.prepare("CREATE TRIGGER reject_event BEFORE INSERT ON account_events BEGIN SELECT RAISE(ABORT,'audit failure'); END").run()

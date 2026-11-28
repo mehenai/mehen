@@ -1,10 +1,12 @@
+import { deflateSync, gzipSync } from "node:zlib"
 import { afterEach, describe, expect, it } from "vitest"
 import { runInDurableObject } from "cloudflare:test"
 import { env } from "cloudflare:workers"
 import { type ApprovalSubject, ITEM_HEADER, type RelayRequestInput, UPSTREAM_HEADER } from "@mehen/protocol/api"
 import { LEASE_ONLY_HOST, base64UrlEncode, leaseOnlyBinding, newPlaceholder, utf8 } from "@mehen/protocol"
 import { VaultError } from "../src/http.ts"
-import { type RelayMaterial, forwardRelay } from "../src/relay/forward.ts"
+import { RELAY_UPSTREAM_TIMEOUT_MS, type RelayMaterial, forwardRelay } from "../src/relay/forward.ts"
+import { assertRelayBodySupported } from "../src/routes/relay.ts"
 import { setRelayServices } from "../src/relay/services.ts"
 import { setUpstreamFetch } from "../src/relay/upstream.ts"
 import { authoriseRelay, decodedRequestBody } from "../src/vault/areas/relay.ts"
@@ -535,6 +537,19 @@ describe("relay.authorise, item mode", () => {
       await expect(authorise(ctx, request({ item: "missing-item" }))).rejects.toMatchObject({ code: "not_found" })
       await expect(authorise(ctx, request({ run: "run_x" }))).rejects.toMatchObject({ code: "bad_request" })
       await expect(authorise(ctx, request({ method: "GET", body: base64UrlEncode(utf8("x")) }))).rejects.toMatchObject({ code: "bad_request" })
+      await expect(authorise(ctx, request({ method: "HEAD", headers: [["Content-Type", "application/json"]], body: base64UrlEncode(utf8("{}")) }))).rejects.toMatchObject({ code: "bad_request" })
+    })
+  })
+
+  it("refuses GET requests with a body cleanly on workerd where Fetch forbids GET bodies, without auditing relay.allow", async () => {
+    await inVault(async (ctx, sql) => {
+      await items.putItem(ctx, apiKeyItem(), SYSTEM)
+      const jsonBody = base64UrlEncode(utf8(JSON.stringify({ query: { match_all: {} } })))
+      await expect(authorise(ctx, request({ method: "GET", headers: [["Content-Type", "application/json; charset=utf-8"]], body: jsonBody }))).rejects.toMatchObject({ code: "bad_request" })
+      await expect(authorise(ctx, request({ method: "GET", headers: [["Content-Type", "application/x-ndjson"]], body: base64UrlEncode(utf8('{"index":"logs"}\n{}\n')) }))).rejects.toMatchObject({ code: "bad_request" })
+      await expect(authorise(ctx, request({ method: "GET", headers: [["Content-Type", "text/plain"]], body: base64UrlEncode(utf8("hello")) }))).rejects.toMatchObject({ code: "bad_request" })
+      await expect(authorise(ctx, request({ method: "HEAD", headers: [["Content-Type", "application/json"]], body: jsonBody }))).rejects.toMatchObject({ code: "bad_request" })
+      expect(audits(sql, "relay.allow")).toHaveLength(0)
     })
   })
 
@@ -612,6 +627,33 @@ describe("relay.authorise, run mode", () => {
       const material = await authorise(ctx, request({ item: undefined, run: "run_1", headers: [["Authorization", `Bearer ${placeholder}`]] }))
       expect(header(material, "authorization")).toBe(`Bearer ${KEY}`)
       expect(material.items).toEqual(["openai-personal"])
+    })
+  })
+
+  it("allows Stripe-style Basic Auth placeholder swap on Bearer templates without tripping, while refusing non-empty passwords and non-Bearer templates", async () => {
+    runOf(["api.stripe.com"])
+    await inVault(async (ctx, sql) => {
+      await items.putItem(ctx, apiKeyItem({ slug: "openai-personal", binding: { hosts: ["api.stripe.com"] } }), SYSTEM)
+      const basicEmptyPass = `Basic ${btoa(`${placeholder}:`)}`
+      const material = await authorise(ctx, request({ item: undefined, run: "run_1", url: "https://api.stripe.com/v1/customers", headers: [["Authorization", basicEmptyPass]] }))
+      expect(header(material, "authorization")).toBe(`Bearer ${KEY}`)
+      expect(audits(sql, "relay.tripwire")).toHaveLength(0)
+
+      // Basic Auth with a non-empty password still refuses and records a tripwire.
+      const basicWithPass = `Basic ${btoa(`${placeholder}:extra`)}`
+      await expect(authorise(ctx, request({ item: undefined, run: "run_1", url: "https://api.stripe.com/v1/customers", headers: [["Authorization", basicWithPass]] }))).rejects.toMatchObject({ code: "surface_refused" })
+      expect(audits(sql, "relay.tripwire")).toHaveLength(1)
+
+      // A placeholder in a POST JSON body still trips.
+      await expect(
+        authorise(ctx, request({ item: undefined, run: "run_1", method: "POST", url: "https://api.stripe.com/v1/customers", headers: [["Authorization", basicEmptyPass], ["Content-Type", "application/json"]], body: base64UrlEncode(utf8(JSON.stringify({ leak: placeholder }))) })),
+      ).rejects.toMatchObject({ code: "surface_refused" })
+      expect(audits(sql, "relay.tripwire")).toHaveLength(2)
+
+      // A non-Bearer header injection does NOT accept Basic Auth.
+      await items.putItem(ctx, apiKeyItem({ slug: "openai-personal", binding: { hosts: ["api.stripe.com"] }, injection: { in: "header", name: "X-Api-Key", format: "{key}" } }), SYSTEM, { replace: true })
+      await expect(authorise(ctx, request({ item: undefined, run: "run_1", url: "https://api.stripe.com/v1/customers", headers: [["Authorization", basicEmptyPass]] }))).rejects.toMatchObject({ code: "surface_refused" })
+      expect(audits(sql, "relay.tripwire")).toHaveLength(3)
     })
   })
 
@@ -764,6 +806,79 @@ describe("relay upstream forwarding", () => {
     expect((write as VaultError).message).not.toContain("retry later")
     expect((write as VaultError).message).toContain("may have reached")
     expect((write as VaultError).extra.retryAfter).toBeUndefined()
+  })
+
+  it("defaults upstream timeout to 120s and respects caller AbortSignal", async () => {
+    expect(RELAY_UPSTREAM_TIMEOUT_MS).toBe(120_000)
+    setUpstreamFetch(
+      async (req) =>
+        new Promise<Response>((_resolve, reject) => {
+          req.signal.addEventListener("abort", () => reject(new Error("caller-aborted")), { once: true })
+        }),
+    )
+    const ac = new AbortController()
+    const pending = forwardRelay(material, null, { signal: ac.signal, timeoutMs: 60_000 })
+    ac.abort(new Error("cancelled"))
+    await expect(pending).rejects.toMatchObject({ code: "upstream_failed" })
+  })
+
+  it("explicitly decompresses raw x-gzip and deflate responses on workerd before redacting echoed secrets, handles 0-byte chunked bodies, and fails closed on corrupt payloads", async () => {
+    for (const [coding, compressed] of [
+      ["x-gzip", gzipSync(`leaked ${secret} here`)],
+      ["deflate", deflateSync(`leaked ${secret} here`)],
+    ] as const) {
+      const echoed: string[][] = []
+      setUpstreamFetch(async () => new Response(compressed, { status: 200, headers: { "content-encoding": coding, "content-type": "text/plain" } }))
+      const res = await forwardRelay(material, null, { onEcho: (items) => echoed.push(items) })
+      expect(res.headers.get("content-encoding")).toBeNull()
+      expect(await res.text(), coding).toBe("leaked [redacted:echo-item] here")
+      expect(echoed, coding).toEqual([["echo-item"]])
+
+      // Content-Length: 0 with a compressed body (e.g. CL: 0 + TE: chunked on workerd)
+      // must STILL decompress and redact rather than bypassing lazyDecompressionStream.
+      const echoedZeroCl: string[][] = []
+      setUpstreamFetch(async () => new Response(compressed, { status: 200, headers: { "content-encoding": coding, "content-length": "0", "content-type": "text/plain" } }))
+      const zeroCl = await forwardRelay(material, null, { onEcho: (items) => echoedZeroCl.push(items) })
+      expect(zeroCl.headers.get("content-encoding")).toBeNull()
+      expect(await zeroCl.text(), `${coding} cl0 compressed`).toBe("leaked [redacted:echo-item] here")
+      expect(echoedZeroCl, `${coding} cl0 compressed`).toEqual([["echo-item"]])
+
+      // Genuinely empty Content-Length: 0 response with Content-Encoding still closes cleanly.
+      setUpstreamFetch(async () => new Response(new Uint8Array(0), { status: 200, headers: { "content-encoding": coding, "content-length": "0" } }))
+      const emptyZeroCl = await forwardRelay(material, null)
+      expect(await emptyZeroCl.text(), `${coding} cl0 empty`).toBe("")
+
+      // 0-byte chunked stream with Content-Encoding: x-gzip / deflate must not throw Z_BUF_ERROR.
+      setUpstreamFetch(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.close()
+              },
+            }),
+            { status: 200, headers: { "content-encoding": coding } },
+          ),
+      )
+      const empty = await forwardRelay(material, null)
+      expect(await empty.text(), `${coding} empty`).toBe("")
+
+      // Uncompressed / corrupt bytes claiming x-gzip or deflate fail closed instead of leaking raw bytes.
+      setUpstreamFetch(async () => new Response(`not-valid-compressed ${secret}`, { status: 200, headers: { "content-encoding": coding } }))
+      const corrupt = await forwardRelay(material, null)
+      await expect(corrupt.text(), `${coding} corrupt`).rejects.toThrow()
+    }
+  })
+
+  it("refuses GET with non-empty body before forwarding on workerd as 400 bad_request and never reaches upstreamFetch or returns 502 upstream_failed", async () => {
+    expect(() => assertRelayBodySupported("GET", utf8('{"query":{}}'))).toThrow(/not supported by this vault runtime/)
+    let called = false
+    setUpstreamFetch(async () => {
+      called = true
+      return new Response("ok")
+    })
+    await expect(forwardRelay(material, utf8('{"query":{}}'))).rejects.toThrow(TypeError)
+    expect(called).toBe(false)
   })
 })
 

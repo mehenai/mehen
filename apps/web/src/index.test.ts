@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { resolve } from "node:path"
+import { SEMANTIC_PAIRS, WEB_PAIRS, verifyContrast } from "../scripts/check.ts"
 import worker, { type Env, prefersMarkdown } from "./index.ts"
 
 const keys: string[] = []
@@ -256,4 +257,78 @@ test("the hero grid's tracks start at zero, so the install line cannot widen the
   const heroRules = [...css.matchAll(/\.hero-in \{[^}]*grid-template-columns: ([^;]+);/g)].map((m) => m[1] as string)
   expect(heroRules.length).toBeGreaterThan(0)
   for (const columns of heroRules) for (const track of columns.split(/\s+(?![^(]*\))/)) expect(track, columns).toMatch(/^minmax\(0, /)
+})
+
+test("blocking theme.js loads before style.css on both pages and serves with strict CSP", async () => {
+  const themeRes = await request("/theme.js")
+  expect(themeRes.status).toBe(200)
+  expect(themeRes.headers.get("content-security-policy")).toContain("script-src 'self'")
+  expect(themeRes.headers.get("content-security-policy")).toContain("style-src 'self'")
+  const themeJs = await themeRes.text()
+  expect(themeJs).toContain('"mehen-theme"')
+
+  for (const page of ["index.html", "404.html"]) {
+    const html = await Bun.file(resolve(import.meta.dir, "../public", page)).text()
+    const themeIdx = html.indexOf('<script src="/theme.js"></script>')
+    const cssIdx = html.indexOf('<link rel="stylesheet" href="/style.css">')
+    expect(themeIdx, page).toBeGreaterThan(0)
+    expect(themeIdx, page).toBeLessThan(cssIdx)
+    expect(html, page).toContain('id="theme-toggle"')
+    expect(html, page).toContain('class="nav-menu"')
+    // Strict CSP: zero inline scripts, zero style="", zero on*= event handlers.
+    expect(html, page).not.toMatch(/\sstyle\s*=/i)
+    expect(html, page).not.toMatch(/\son[a-z]+\s*=/i)
+    for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      expect(m[1], page).toMatch(/\bsrc="\/[^"]+"/)
+      expect((m[2] ?? "").trim(), page).toBe("")
+    }
+  }
+})
+
+test("the 4-scenario interactive playground exposes accessible tabs, panels and controls", async () => {
+  const html = await (await request("/")).text()
+  expect(html).toContain('id="playground"')
+  for (const id of ["pg-tab-1", "pg-tab-2", "pg-tab-3", "pg-tab-4"]) {
+    expect(html, id).toContain(`id="${id}"`)
+  }
+  for (const id of ["pg-panel-1", "pg-panel-2", "pg-panel-3", "pg-panel-4"]) {
+    expect(html, id).toContain(`id="${id}"`)
+  }
+  for (const control of ["pg-view-agent", "pg-view-upstream", "pg-attack-run", "pg-yolo-routine", "pg-yolo-delete", "pg-yolo-pause", "pg-ring-arc", "pg-apr-approve", "pg-apr-decline"]) {
+    expect(html, control).toContain(`id="${control}"`)
+  }
+  // Hero approval card uses real buttons, not fake static spans.
+  expect(html).toContain('<button class="btn btn-ink btn-sm passkey-btn" type="button" id="hero-approve">')
+  expect(html).toContain('<button class="btn btn-quiet btn-sm" type="button" id="hero-decline">')
+  expect(html).toContain('pathLength="100"')
+})
+
+test("the 5-tab OS-aware install picker, updated agents, comparison and diagram are present", async () => {
+  const html = await (await request("/")).text()
+  for (const id of ["inst-tab-agent", "inst-tab-script", "inst-tab-brew", "inst-tab-npx", "inst-tab-docker"]) {
+    expect(html, id).toContain(`id="${id}"`)
+  }
+  expect(html).toContain("brew install mehenai/tap/mehen")
+  expect(html).toContain("npx @mehenai/cli up")
+  expect(html).toContain("ghcr.io/mehenai/mehen")
+  for (const agent of ["Antigravity", "Windsurf", "Cline", "Zed"]) {
+    expect(html, agent).toContain(`<li>${agent}</li>`)
+  }
+  expect(html).toContain('class="arch-diagram"')
+  expect(html).toContain('class="compare-grid"')
+  expect(html).toContain('class="deploy-grid"')
+  expect(html).toContain("Free forever")
+  expect(html).toContain("Use both together:")
+})
+
+test("all Papyrus (light) and Lapis (dark) token pairs pass WCAG AA contrast", async () => {
+  const webCss = await Bun.file(resolve(import.meta.dir, "../public/style.css")).text()
+  const webResult = verifyContrast(webCss, WEB_PAIRS, "style.css")
+  expect(webResult.failures).toEqual([])
+  expect(webResult.checked).toBeGreaterThanOrEqual(60)
+
+  const semanticCss = await Bun.file(resolve(import.meta.dir, "../../../packages/brand/tokens/semantic.css")).text()
+  const brandResult = verifyContrast(semanticCss, SEMANTIC_PAIRS, "semantic.css")
+  expect(brandResult.failures).toEqual([])
+  expect(brandResult.checked).toBeGreaterThanOrEqual(24)
 })

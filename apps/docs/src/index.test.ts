@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { resolve } from "node:path"
-import worker, { type Env, wantsMarkdown } from "./index.ts"
+import worker, { type Env, wantsJson, wantsMarkdown } from "./index.ts"
 
 const PUBLIC = resolve(import.meta.dir, "../public")
 
@@ -250,4 +250,92 @@ test("the disclosure page names the contact and promises no response time, bount
   expect(home).toContain('<a href="/security/disclosure">Report a security problem</a>')
   expect(home).toContain('<a href="/security/disclosure">Security</a>')
   expect(await (await request("/llms.txt")).text()).toContain("[Reporting a vulnerability](https://docs.mehen.dev/security/disclosure.md)")
+})
+
+test("trailing-slash markdown negotiation, Link discovery headers and JSON /search", async () => {
+  const slashed = await request("/start/", { headers: { Accept: "text/markdown" } })
+  expect(slashed.status).toBe(200)
+  expect(slashed.headers.get("content-type")).toBe("text/markdown; charset=utf-8")
+  expect(slashed.headers.get("content-location")).toBe("/start.md")
+  expect(slashed.headers.get("vary")).toBe("Accept")
+  expect(await slashed.text()).toBe(await publicText("start.md"))
+
+  const startHtml = await request("/start")
+  expect(startHtml.headers.get("link")).toBe('</start.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"; type="text/plain"')
+  const homeHtml = await request("/")
+  expect(homeHtml.headers.get("link")).toBe('</index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"; type="text/plain"')
+
+  const jsonSearch = await request("/search?q=yolo", { headers: { Accept: "application/json" } })
+  expect(jsonSearch.status).toBe(200)
+  expect(jsonSearch.headers.get("content-type")).toBe("application/json")
+  expect(jsonSearch.headers.get("cache-control")).toBe("no-store")
+  expect(jsonSearch.headers.get("vary")).toBe("Accept")
+  expectSecurityHeaders(jsonSearch)
+  const payload = (await jsonSearch.json()) as { query: string; hits: { u: string; t: string; h: string; snippet: string }[] }
+  expect(payload.query).toBe("yolo")
+  expect(payload.hits.length).toBeGreaterThan(0)
+  expect(payload.hits.some((h) => h.u.startsWith("/guides/unattended-agents"))).toBe(true)
+
+  expect(wantsJson("application/json")).toBe(true)
+  expect(wantsJson("application/json, text/html;q=0.5")).toBe(true)
+  expect(wantsJson("text/html, application/json;q=0.5")).toBe(false)
+  expect(wantsJson("application/json;q=0")).toBe(false)
+  expect(wantsJson(null)).toBe(false)
+})
+
+test("/llms-core.txt, upgraded /llms.txt, clean /llms-full.txt and /index.json token budgets", async () => {
+  const coreRes = await request("/llms-core.txt")
+  expect(coreRes.status).toBe(200)
+  expect(coreRes.headers.get("content-type")).toBe("text/plain; charset=utf-8")
+  expectSecurityHeaders(coreRes)
+  const core = await coreRes.text()
+  expect(core).toContain("# Mehen core docs")
+  expect(core).toContain("URL: https://docs.mehen.dev/start")
+  expect(core).toContain("URL: https://docs.mehen.dev/guides/unattended-agents")
+  expect(core).not.toContain("URL: https://docs.mehen.dev/changelog")
+  const coreBytes = Buffer.byteLength(core, "utf8")
+  expect(coreBytes).toBeGreaterThan(40_000)
+  expect(coreBytes).toBeLessThan(90_000)
+
+  const llms = await (await request("/llms.txt")).text()
+  expect(llms).toContain("https://docs.mehen.dev/llms-core.txt")
+  for (const ref of ["cli", "errors", "mcp", "providers", "platform"]) {
+    expect(llms).toContain(`https://docs.mehen.dev/reference/${ref}.json`)
+  }
+  const optAt = llms.indexOf("\n## Optional\n")
+  expect(optAt).toBeGreaterThan(-1)
+  expect(llms.indexOf("](https://docs.mehen.dev/changelog.md)")).toBeGreaterThan(optAt)
+  expect(llms.indexOf("](https://docs.mehen.dev/reference/platform.md)")).toBeGreaterThan(optAt)
+
+  const full = await (await request("/llms-full.txt")).text()
+  expect(full).not.toContain("# Run Mehen on your machine\n\nURL:")
+
+  const idx = JSON.parse(await publicText("index.json")) as { pages: { url: string; bytes: number; estTokens: number }[] }
+  for (const page of idx.pages) {
+    expect(page.bytes).toBeGreaterThan(0)
+    expect(page.estTokens).toBe(Math.ceil(page.bytes / 4))
+  }
+})
+
+test("built HTML pages carry role cards, callouts, Copy as Markdown and all five inline SVG diagrams", async () => {
+  const home = await publicText("index.html")
+  expect(home).toContain('<ul class="role-cards">')
+  expect(home).toContain('data-copy-md data-md-url="/index.md"')
+  expect(home).toContain('<figure class="doc-diagram" data-diagram="how-mehen-works">')
+
+  const start = await publicText("start.html")
+  expect(start).toContain('<aside class="callout callout-tip">')
+  expect(start).toContain('<aside class="callout callout-note">')
+
+  for (const [file, id] of [
+    ["concepts.html", "how-mehen-works"],
+    ["guides/projects.html", "placeholder-run"],
+    ["start/local-or-cloud.html", "custody-topologies"],
+    ["guides/unattended-agents.html", "autonomy-ladder"],
+    ["guides/guard.html", "guard-layers"],
+  ] as const) {
+    const text = await publicText(file)
+    expect(text, `${file} -> ${id}`).toContain(`<figure class="doc-diagram" data-diagram="${id}">`)
+    expect(text, `${file} inline style`).not.toContain("style=")
+  }
 })

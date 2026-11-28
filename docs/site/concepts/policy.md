@@ -70,6 +70,14 @@ The three policy lines (`without a human`, `needs approval`, `refused`) for a bu
 
 ## Standing rules
 
+```diagram autonomy-ladder
+1. Policy (Ask on writes) -> 2. Standing rule (1 shape, 1-30d) -> 3. Task grant (<=200 routine calls)
+  -> 4. Posture (Routine or Trusted own machines) -> 5. Mandate (Safe YOLO: caps, hours, Pause/Freeze)
+--------------------------------------------------------------------------------------------------------
+THE UNBREAKABLE FLOOR (held at every level):
+Unbound hosts | Policy denies | Live keys | Protected envs (prod) | Credential/webhook/access/money ops | 120/min trip
+```
+
 A **standing rule** (`rul_...`) lets one shape of request through without asking, for 1, 7 or 30 days: one credential, the key that asked (a machine's own or one workload's), one method, one host, one path or a pattern with `*` in place of an id, the same query parameter names and, for GraphQL, the same mutation fields. An agent proposes it with `mehen policy propose` (MCP `vault_policy`), or a person chooses **Approve and allow this from now on** on an approval page; either way a person's passkey turns it on, and a manager of the credential's home co-signs when that person does not manage it. [Standing rules](../guides/standing-rules.md) is the whole procedure.
 
 Where standing rules are on, a member's **My rules** page (`/w/<slug>/rules`, in the workspace navigation) lists every live rule on their own machines or that they approved or co-signed, each with **Stop** and **Extend**, as the credential's and machine's pages show them.

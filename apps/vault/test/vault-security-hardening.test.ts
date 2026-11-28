@@ -1,12 +1,14 @@
 // Regression tests for vault backend, relay, OAuth, backup, platform API, HSTS
 // and ops script security hardening.
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createExecutionContext, runInDurableObject } from "cloudflare:test"
 import { env } from "cloudflare:workers"
-import { createProof, getOAuthProvider, webCryptoSigner } from "@mehen/protocol"
+import { base64UrlEncode, createProof, getOAuthProvider, webCryptoSigner } from "@mehen/protocol"
 import { UPSTREAM_HEADER } from "@mehen/protocol/api"
 import { WORKSPACE_GENERATION } from "../src/directory/workspace-cutover.ts"
+import { setOidcFetchForTest, verifyGoogleToken } from "../src/directory/oidc.ts"
+import { accountSessionView } from "../src/directory/workspace-account-admin.ts"
 import type { Env } from "../src/env.ts"
 import { strictTransportSecurity, withSecurityHeaders } from "../src/http.ts"
 import worker from "../src/index.ts"
@@ -14,6 +16,9 @@ import { type RelayMaterial, forwardRelay } from "../src/relay/forward.ts"
 import { setUpstreamFetch } from "../src/relay/upstream.ts"
 import { MAX_OAUTH_RESPONSE_BYTES, probeIdentity, tokenRequest } from "../src/vault/areas/oauth.ts"
 import { MAX_STORED_DUMP_BYTES, stageDumpRestore } from "../src/vault/areas/vault-backup.ts"
+import { tenantKnown } from "../src/vault/client.ts"
+import { parseRootKeys } from "../src/vault/keys.ts"
+import { MAX_ALARM_ATTEMPTS } from "../src/vault/tenant-vault.ts"
 import type { ItemRecord } from "../src/vault/services.ts"
 import { originFromConfig, parseArgs as parseBreakGlassArgs, runBreakGlass, type BreakGlassIo } from "../scripts/break-glass.ts"
 import { parseJsonc, parseOperatorSettingArgs, settingCeilingFromConfig } from "../scripts/operator.ts"
@@ -21,6 +26,8 @@ import { newDeviceKey, publicJwk } from "./devices.ts"
 import { ORIGIN, fetchWorkspaceWorker, freshTenant } from "./helpers.ts"
 import { answerOf, fetchPlatformRequest, platformEnv, platformFetch, registerPlatform } from "./platform-fixtures.ts"
 import { accessFixture, accountAuth, inAccess, workspaceInvoke } from "./access-test-support.ts"
+import { createWorkspaceFixture } from "./workspace-fixtures.ts"
+import { fakeGoogle } from "./oidc-google.ts"
 
 afterEach(() => {
   setUpstreamFetch(null)
@@ -499,5 +506,130 @@ describe("ops scripts JSONC parsing, break-glass origin and security.txt overrid
     expect(text).toContain("Contact: mailto:sec@acme.example\n")
     expect(text).toContain("Policy: https://acme.example/security\n")
     expect(text).toContain("Canonical: https://vault.acme.example/.well-known/security.txt\n")
+  })
+})
+
+describe("Wave 2A Cloud cost, scale and reliability hardening", () => {
+  it("tenantKnown caches positive hits for 60s per DB handle and leaves misses uncached", async () => {
+    const f = await createWorkspaceFixture()
+    let d1Reads = 0
+    const db = new Proxy(f.env.DB, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (query: string) => {
+            d1Reads++
+            return target.prepare(query)
+          }
+        }
+        const value = Reflect.get(target, prop, target) as unknown
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value
+      },
+    })
+    const testEnv: Env = { ...f.env, DB: db }
+    const unknown = freshTenant()
+    expect(await tenantKnown(testEnv, unknown)).toBe(false)
+    expect(d1Reads).toBe(1)
+    // Miss is NOT cached: creating the workspace makes the very next check succeed.
+    await f.env.DB.prepare("INSERT INTO workspaces(id,slug,name,status,created_by,created_at) VALUES (?,?,?,'active',?,?)")
+      .bind(unknown, `ws-${unknown.slice(3).toLowerCase()}`, "Created", f.account, Date.now())
+      .run()
+    expect(await tenantKnown(testEnv, unknown)).toBe(true)
+    expect(d1Reads).toBe(2)
+    // Positive hit IS cached within 60s: no additional D1 read.
+    expect(await tenantKnown(testEnv, unknown)).toBe(true)
+    expect(d1Reads).toBe(2)
+  })
+
+  it("memoizes parseRootKeys by raw key string", async () => {
+    const raw1 = JSON.stringify({ "1": base64UrlEncode(crypto.getRandomValues(new Uint8Array(32))) })
+    const raw2 = JSON.stringify({ "1": base64UrlEncode(crypto.getRandomValues(new Uint8Array(32))) })
+    const first = await parseRootKeys(raw1)
+    const second = await parseRootKeys(raw1)
+    const third = await parseRootKeys(raw2)
+    expect(second).toBe(first)
+    expect(third).not.toBe(first)
+  })
+
+  it("routes default OIDC JWKS fetch through upstreamFetch", async () => {
+    const google = await fakeGoogle()
+    const seenUrls: string[] = []
+    setOidcFetchForTest(null)
+    setUpstreamFetch(async (req) => {
+      seenUrls.push(req.url)
+      return google.fetcher(req.url, { redirect: req.redirect })
+    })
+    const token = await google.sign(google.claims())
+    const verified = await verifyGoogleToken(token, { clientId: "test-google-client", nonce: "test-nonce", now: Date.now() })
+    expect(verified.subject).toBe("google-alex")
+    expect(seenUrls).toHaveLength(1)
+    expect(seenUrls[0]).toContain("googleapis.com")
+  })
+
+  it("caps TenantVault alarm retries at MAX_ALARM_ATTEMPTS and dead-letters the job", async () => {
+    expect(MAX_ALARM_ATTEMPTS).toBe(24)
+    const tenant = freshTenant()
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      await runInDurableObject(env.TENANT_VAULT.getByName(tenant), async (instance) => {
+        const ctx = instance.context
+        const areas = (instance as unknown as { areas: Map<string, { name: string; migrations: string[]; alarm?: () => Promise<void> }> }).areas
+        areas.set("test-alarm-fail", {
+          name: "test-alarm-fail",
+          migrations: [],
+          async alarm() {
+            throw new Error("boom")
+          },
+        })
+        try {
+          ctx.sql.exec("INSERT INTO schedule (area, key, due_at, attempts) VALUES ('test-alarm-fail', 'retry-job', ?, 0)", Date.now() - 1000)
+          ctx.sql.exec("INSERT INTO schedule (area, key, due_at, attempts) VALUES ('test-alarm-fail', 'stuck-job', ?, ?)", Date.now() - 1000, MAX_ALARM_ATTEMPTS - 1)
+          await instance.alarm()
+          // Below cap: re-enqueued with attempts = 1.
+          expect(ctx.sql.exec<{ attempts: number }>("SELECT attempts FROM schedule WHERE area = 'test-alarm-fail' AND key = 'retry-job'").toArray()).toEqual([{ attempts: 1 }])
+          // At cap: dead-lettered and removed from schedule.
+          expect(ctx.sql.exec("SELECT * FROM schedule WHERE area = 'test-alarm-fail' AND key = 'stuck-job'").toArray()).toEqual([])
+        } finally {
+          areas.delete("test-alarm-fail")
+        }
+      })
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining('"at":"alarm.dead_letter"'))
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it("parallelizes accountSessionView membership checks with bounded concurrency while preserving order", async () => {
+    const f = await createWorkspaceFixture()
+    const extra: string[] = []
+    for (let i = 0; i < 10; i++) {
+      const id = `tn_conc${String(i).padStart(4, "0")}`
+      extra.push(id)
+      await f.env.DB.batch([
+        f.env.DB.prepare("INSERT INTO workspaces(id,slug,name,status,created_by,created_at) VALUES (?,?,?,'active',?,?)").bind(id, `conc-${i}`, `Conc ${String(i).padStart(2, "0")}`, f.account, Date.now()),
+        f.env.DB.prepare("INSERT INTO memberships(id,account,workspace,state,role_hint,updated_at) VALUES (?,?,?,'member','owner',?)").bind(`mem_conc${i}`, f.account, id, Date.now()),
+      ])
+    }
+    let active = 0
+    let maxConcurrent = 0
+    const view = await accountSessionView(
+      f.env,
+      { account: f.account, name: "owner", session: f.session, securityEpoch: 0, transition: null, restrictedUntil: null },
+      {
+        async metadata() { throw new Error("unused") },
+        async membership(workspace) {
+          active++
+          if (active > maxConcurrent) maxConcurrent = active
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          active--
+          return { member: `mem_${workspace}`, role: "owner", pendingRole: null, status: "active", teams: [] }
+        },
+      },
+    )
+    expect(maxConcurrent).toBeGreaterThan(1)
+    expect(maxConcurrent).toBeLessThanOrEqual(6)
+    expect(view.memberships).toHaveLength(12)
+    // Output order must match the deterministic ORDER BY w.name, w.id query order.
+    const names = view.memberships.map((m) => m.workspace.name)
+    expect(names).toEqual([...names].sort())
   })
 })

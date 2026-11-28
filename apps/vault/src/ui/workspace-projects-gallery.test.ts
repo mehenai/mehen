@@ -287,9 +287,13 @@ describe("layout and emphasis", () => {
     expect(list).toContain('data-region="no-match" hidden')
   })
 
-  it("lists a credential's home as text under its name, and opens the add form in a sheet", () => {
+  it("lists a credential's home as text under its name, shows last used, and opens the add form in a sheet", () => {
     const list = body("ws-credentials-owner")
     expect(list).toContain("OpenAI API key. Belongs to: Whole workspace")
+    expect(list).toContain('class="small muted cred-last-used"')
+    expect(list).toContain("Used 1 hour ago")
+    expect(body("ws-credential-workspace")).toContain('data-region="view-activity"')
+    expect(body("ws-credential-workspace")).toContain('href="/w/northwind/audit?item=openai-prod"')
     expect(list).not.toContain('class="belongs"')
     expect(between(list, '<header class="page-head"', "</header>")).toContain('data-action="open-add"')
     expect(list).toMatch(/<div class="sheet" data-region="add-credential" role="dialog" aria-modal="true" aria-labelledby="add-credential-title" hidden>/)

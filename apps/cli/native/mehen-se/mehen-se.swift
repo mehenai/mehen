@@ -9,6 +9,9 @@
 //   mehen-se sign --key <path> [--no-interaction] < data
 //   mehen-se wrap --key <path> [--create-if-missing] < secret
 //   mehen-se unwrap --key <path> < envelope
+//   mehen-se keychain-store --service <service> --account <account> < secret
+//   mehen-se keychain-load --service <service> --account <account>
+//   mehen-se keychain-delete --service <service> --account <account>
 //   mehen-se available
 //
 // Output: JWK JSON (create, pubkey) or base64url of the raw 64-byte r||s ECDSA
@@ -20,6 +23,11 @@
 // enclave key's public key, HKDF-SHA256 and AES-256-GCM. wrap prints a JSON
 // envelope { v, epk, nonce, ct, tag } (base64url fields); unwrap prints the
 // secret's bytes exactly. The secret is written to stdout only.
+//
+// keychain-store, keychain-load and keychain-delete store a small secret in
+// this Mac's local Keychain (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+// never iCloud-synced) for Macs without a Secure Enclave (non-T2 Intel, VMs).
+// Secrets are passed on stdin and returned on stdout only, never in arguments.
 // Exit codes: 0 ok, 1 operation failed or Secure Enclave unavailable, 2 usage.
 
 import CryptoKit
@@ -34,6 +42,9 @@ let usageText = """
       mehen-se sign --key <path> [--no-interaction]   (data on stdin)
       mehen-se wrap --key <path> [--create-if-missing]   (secret on stdin)
       mehen-se unwrap --key <path>   (envelope on stdin)
+      mehen-se keychain-store --service <service> --account <account>   (secret on stdin)
+      mehen-se keychain-load --service <service> --account <account>
+      mehen-se keychain-delete --service <service> --account <account>
       mehen-se available
     """
 
@@ -389,6 +400,92 @@ func unwrap(_ args: ArraySlice<String>) throws {
     FileHandle.standardOutput.write(secret)
 }
 
+func keychainIdentity(_ args: ArraySlice<String>, command: String) throws -> (service: String, account: String) {
+    let options = try parseOptions(args, valueFlags: ["--service", "--account"], boolFlags: [])
+    guard let service = options.values["--service"], !service.isEmpty else {
+        throw JvSeError.usage("\(command) needs --service <service>")
+    }
+    guard let account = options.values["--account"], !account.isEmpty else {
+        throw JvSeError.usage("\(command) needs --account <account>")
+    }
+    return (service, account)
+}
+
+func keychainErrorMessage(_ status: OSStatus) -> String {
+    if let message = SecCopyErrorMessageString(status, nil) as String? {
+        return "\(message) (\(status))"
+    }
+    return "OSStatus \(status)"
+}
+
+/// Stores a secret in this Mac's local Keychain (never synced via iCloud,
+/// usable after first unlock, this device only). Secret bytes come from stdin only.
+func keychainStore(_ args: ArraySlice<String>) throws {
+    let (service, account) = try keychainIdentity(args, command: "keychain-store")
+    let secret = try readInput("secret", limit: maxSecret)
+    let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccount as String: account,
+        kSecAttrSynchronizable as String: kCFBooleanFalse!,
+    ]
+    var addQuery = query
+    addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    addQuery[kSecValueData as String] = secret
+    let status = SecItemAdd(addQuery as CFDictionary, nil)
+    if status == errSecDuplicateItem {
+        let update: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: secret,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        guard updateStatus == errSecSuccess else {
+            throw JvSeError.failure("cannot update keychain item: \(keychainErrorMessage(updateStatus))")
+        }
+        return
+    }
+    guard status == errSecSuccess else {
+        throw JvSeError.failure("cannot store keychain item: \(keychainErrorMessage(status))")
+    }
+}
+
+/// Reads a secret from this Mac's local Keychain and writes its raw bytes to stdout.
+func keychainLoad(_ args: ArraySlice<String>) throws {
+    let (service, account) = try keychainIdentity(args, command: "keychain-load")
+    let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccount as String: account,
+        kSecAttrSynchronizable as String: kCFBooleanFalse!,
+        kSecReturnData as String: kCFBooleanTrue!,
+        kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    if status == errSecItemNotFound {
+        throw JvSeError.failure("keychain item not found")
+    }
+    guard status == errSecSuccess, let data = item as? Data else {
+        throw JvSeError.failure("cannot load keychain item: \(keychainErrorMessage(status))")
+    }
+    FileHandle.standardOutput.write(data)
+}
+
+/// Deletes a secret from this Mac's local Keychain. Succeeds if already absent.
+func keychainDelete(_ args: ArraySlice<String>) throws {
+    let (service, account) = try keychainIdentity(args, command: "keychain-delete")
+    let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccount as String: account,
+        kSecAttrSynchronizable as String: kCFBooleanFalse!,
+    ]
+    let status = SecItemDelete(query as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+        throw JvSeError.failure("cannot delete keychain item: \(keychainErrorMessage(status))")
+    }
+}
+
 func run(_ arguments: [String]) -> Int32 {
     guard arguments.count >= 2 else {
         writeStderr(usageText)
@@ -402,6 +499,9 @@ func run(_ arguments: [String]) -> Int32 {
         case "sign": try sign(rest)
         case "wrap": try wrap(rest)
         case "unwrap": try unwrap(rest)
+        case "keychain-store": try keychainStore(rest)
+        case "keychain-load": try keychainLoad(rest)
+        case "keychain-delete": try keychainDelete(rest)
         case "available":
             guard rest.isEmpty else { throw JvSeError.usage("available takes no arguments") }
             return SecureEnclave.isAvailable ? 0 : 1

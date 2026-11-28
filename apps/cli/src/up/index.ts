@@ -9,6 +9,7 @@
 import { EXIT } from "@mehen/protocol/api"
 import { fingerprintOf } from "@mehen/protocol/fingerprint"
 import { type DeviceJwk, jwkThumbprint } from "@mehen/protocol/proof"
+import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { hostname } from "node:os"
 import { join } from "node:path"
@@ -20,6 +21,7 @@ import { readEnrolmentRecord } from "../enrolment-record.ts"
 import { CliError, usageError } from "../errors.ts"
 import { ensureSafeDirectory, ensureSafeRoot, resolveHome } from "../home.ts"
 import { GUARD_LEVELS, type GuardLevel } from "../hook/index.ts"
+import { GUARD_AGENTS } from "../hook/install.ts"
 import { selfExecutable, selfLaunchPath } from "../install-state.ts"
 import { LOCAL_VAULT_RECORD, keyringAdvice, keyringHost } from "../local-vault.ts"
 import { printJson, printLine } from "../output.ts"
@@ -34,14 +36,16 @@ const POLL_MS = 1000
 const DEFAULT_TIMEOUT_SECONDS = 900
 
 export type LocalVaultRecord = { origin: string; data: string; port: number; service: ServiceKind }
-type Custody = "secure-enclave" | "keyring" | "file"
+type Custody = "secure-enclave" | "keychain" | "keyring" | "kek-file" | "file"
 // A vault from before 0.4.1 lists its workspaces without their ids.
 type State = { origin: string; instance: string; accounts: boolean; bootstrap: boolean; custody?: Custody; version?: string | null; workspaces: { id?: string; slug: string; name: string }[] }
 type Env = Record<string, string | undefined>
 
 const CUSTODY_WORDS: Record<Custody, string> = {
   "secure-enclave": "The vault's key is held by this Mac's Secure Enclave.",
+  keychain: "The vault's key is in this Mac's login Keychain.",
   keyring: "The vault's key is in your login keyring.",
+  "kek-file": "The vault's key is wrapped by your external key file.",
   file: "The vault's key is in a file only you can read; see `mehen doctor`.",
 }
 
@@ -78,11 +82,19 @@ export function readLocalRecord(root: string): { record: LocalVaultRecord | null
   }
 }
 
+function writePrivateAtomicSync(path: string, text: string): void {
+  const temp = `${path}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`
+  try {
+    writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
 export function writeLocalRecord(root: string, record: LocalVaultRecord): void {
-  const path = join(root, RECORD_FILE)
-  const temp = `${path}.tmp-${process.pid}`
-  writeFileSync(temp, `${JSON.stringify(record)}\n`, { mode: 0o600 })
-  renameSync(temp, path)
+  writePrivateAtomicSync(join(root, RECORD_FILE), `${JSON.stringify(record)}\n`)
 }
 
 // How this process runs itself again: the installed binary (Homebrew's
@@ -161,7 +173,7 @@ function failed(step: string, result: { code: number; out: string; err: string }
 type SetupAgent = { name?: unknown; mcp?: unknown; reason?: unknown }
 type GuardAgent = { agent?: unknown; status?: unknown; reason?: unknown }
 
-const GUARDED = new Set(["claude-code", "pi", "cursor", "codex"])
+const GUARDED: ReadonlySet<string> = new Set(GUARD_AGENTS)
 
 // The guard's part of an agent's line: on, on once Codex trusts it, in
 // place but at warn or off, or not on and why; nothing for an agent the
@@ -214,9 +226,7 @@ export function ensureUpGuardLevel(root: string, requested: GuardLevel | null): 
   const path = join(root, "guard.json")
   const level = requested ?? (existsSync(path) ? null : "warn")
   if (level === null) return null
-  const temp = `${path}.tmp-${process.pid}`
-  writeFileSync(temp, `${JSON.stringify({ level })}\n`, { mode: 0o600 })
-  renameSync(temp, path)
+  writePrivateAtomicSync(path, `${JSON.stringify({ level })}\n`)
   return level
 }
 

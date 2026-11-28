@@ -6,7 +6,7 @@
 .brand-gitlab { color: #fc6d26; }
 .brand-pagerduty { color: #06ac38; }
 .brand-jira { color: light-dark(#0052cc, #4c9aff); }
-.brand-discord { color: #5865f2; }
+.brand-discord { color: light-dark(#5865f2, #8e98ff); }
 .brand-figma { color: #f24e1e; }
 .brand-pypi { color: light-dark(#3775a9, #7fb2e0); }
 .brand-snyk { color: light-dark(#4c4a73, #a9a6d8); }
@@ -20,10 +20,10 @@
 .brand-elevenlabs { color: light-dark(#000000, #f0f0f0); }
 .brand-brave { color: #fb542b; }
 .brand-ollama { color: light-dark(#000000, #f0f0f0); }
-.brand-hetzner { color: #d50c2d; }
-.brand-npm { color: #cb3837; }
+.brand-hetzner { color: light-dark(#d50c2d, #ff6b7f); }
+.brand-npm { color: light-dark(#cb3837, #f47c7b); }
 .brand-hubspot { color: #ff7a59; }
-.brand-googlegemini { color: #8e75b2; }
+.brand-googlegemini { color: light-dark(#8e75b2, #bda6e0); }
 .brand-mistralai { color: #fa520f; }
 .brand-openrouter { color: light-dark(#64748b, #94a3b8); }
 .brand-resend { color: light-dark(#000000, #f0f0f0); }
@@ -33,9 +33,9 @@
 .brand-loops { color: #fc5200; }
 .brand-huggingface { color: light-dark(#b38f00, #ffd21e); }
 .brand-replicate { color: light-dark(#000000, #f0f0f0); }
-.brand-deepseek { color: #5786fe; }
+.brand-deepseek { color: light-dark(#5786fe, #82a8ff); }
 .brand-supabase { color: light-dark(#1f9d66, #3fcf8e); }
-.brand-digitalocean { color: #0080ff; }
+.brand-digitalocean { color: light-dark(#0080ff, #5cb0ff); }
 .brand-railway { color: light-dark(#0b0d0e, #f0f0f0); }
 .brand-render { color: light-dark(#000000, #f0f0f0); }
 .brand-upstash { color: light-dark(#00a372, #00e9a3); }

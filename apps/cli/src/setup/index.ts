@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
-import { readdir, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { EXIT } from "@mehen/protocol/api"
 import type { VaultFileOptions } from "../agent-profiles.ts"
 import type { ParsedArgs } from "../args.ts"
@@ -12,11 +12,11 @@ import { printBlock, printJson, printLine } from "../output.ts"
 import { launchPath } from "../homebrew.ts"
 import { isCompiledBinary } from "../version.ts"
 import { TOOLSETS_ENV, type Toolset, parseToolsets, toolsetsValue } from "../mcp/registry.ts"
-import { type Agent, MCP_FILE, type PinnedBase, agents, assertPinnedBase, envField, legacyServerKey, mcpFileAgent, pinMcpFileBase, recordedMcpFile, serverEntry } from "./agents.ts"
+import { type Agent, MCP_FILE, type PinnedBase, agents, assertPinnedBase, detectAgent, envField, legacyServerKey, mcpFileAgent, pinMcpFileBase, recordedMcpFile, serverEntry } from "./agents.ts"
 import { type SetupCeiling, printCeiling, resolveSetupCeiling } from "./ceiling.ts"
-import { atomicText, FileChanged, info, textFile, unchanged } from "./files.ts"
+import { atomicText, FileChanged, textFile, unchanged } from "./files.ts"
 import { DEFAULT_SERVER, editJson, editJsonText, editToml, jsonEntry, jsonEntryText, object, parseJson, tomlEntry, tomlRange, tomlTable } from "./formats.ts"
-import { SKILL_BASES, SKILL_HASH, type SkillReport, type SkillStatus, installSkills, keptSkills, skillPath } from "./skills.ts"
+import { DEFAULT_SKILL_BASES, SKILL_HASH, type SkillReport, type SkillStatus, installSkills, keptSkills, skillPath } from "./skills.ts"
 import type { OwnedFile, State } from "./state.ts"
 
 export type { SkillReport, SkillStatus } from "./skills.ts"
@@ -143,7 +143,7 @@ function entryEnv(agent: Agent, current: unknown, ceiling: SetupCeiling, resetEn
 // Claude Desktop runs no shell, so a next step that names a mehen command
 // is one it cannot take: its entry serves the tools that do those steps
 // unless --toolsets or the entry itself says otherwise.
-export const AGENT_TOOLSETS: Partial<Record<Agent["name"], readonly Toolset[]>> = { "claude-desktop": ["core", "inspect", "connect"] }
+export const AGENT_TOOLSETS: Partial<Record<Agent["name"], readonly Toolset[]>> = { "claude-desktop": ["core", "inspect", "connect", "writes", "policy"] }
 
 // The toolsets an entry is written with: --toolsets when given, else the
 // agent's own default for a new entry or one --reset-env clears, else null
@@ -313,25 +313,6 @@ async function applyPlan(options: SetupOptions, context: PlanContext, agent: Age
   }
 }
 
-// Whether a harness is installed: its folder, its file or its binary. A
-// folder holding nothing but setup's own (or a linked) skill is not one.
-async function detect(agent: Agent, env: Env, home: string): Promise<boolean> {
-  if (agent.dir === null) return true
-  const fileExists = Boolean(await info(agent.file))
-  let directoryExists = Boolean(await info(agent.dir))
-  if (directoryExists && !fileExists && agent.name === "claude-code") {
-    const contents = await readdir(agent.dir)
-    if (contents.length === 1 && contents[0] === "skills") {
-      const skillsDir = join(agent.dir, "skills")
-      const skillNames = await readdir(skillsDir)
-      const linked = (await info(skillsDir))?.isSymbolicLink() || (await info(join(skillsDir, "mehen")))?.isSymbolicLink() || (await info(join(skillsDir, "mehen/SKILL.md")))?.isSymbolicLink()
-      const ownSkill = linked ? null : await textFile(home, join(skillsDir, "mehen/SKILL.md"))
-      if (skillNames.length === 1 && skillNames[0] === "mehen" && (linked || ownSkill?.includes("\n  mehen-version:"))) directoryExists = false
-    }
-  }
-  return directoryExists || fileExists || (agent.binary !== null && Boolean(Bun.which(agent.binary, { PATH: env.PATH ?? "" })))
-}
-
 // An --mcp-file is a generic JSON client's file: one whose top level has
 // another client's server section and no mcpServers is that client's. A
 // file that cannot be read or parsed is the agent loop's `failed`.
@@ -356,11 +337,11 @@ async function assertMcpFileShape(agent: Agent, home: string): Promise<PinnedBas
 export async function setup(options: SetupOptions): Promise<SetupReport> {
   const { home, binary, names = [], dryRun, remove = false, env = {}, skillsOnly } = options
   if (!isAbsolute(home) || !isAbsolute(binary)) throw usageError("Setup requires an absolute HOME and executable path.")
-  const definitions = agents(home, options.platform)
+  const definitions = agents(home, options.platform, env)
   for (const name of names) if (!definitions.some(a => a.name === name)) throw usageError(`Unknown agent ${name}. Choose ${definitions.map(a => a.name).join(", ")}.`)
   const fileAgent = options.mcpFile === undefined || skillsOnly ? null : mcpFileAgent(home, options.mcpFile)
   // Both platforms' files: a state file may come from either.
-  const known = [...agents(home, "darwin"), ...agents(home, "linux")]
+  const known = [...agents(home, "darwin", env), ...agents(home, "linux", env)]
   if (fileAgent && legacyServerKey(fileAgent.key, known)) throw usageError(`${fileAgent.file} would be recorded as ${fileAgent.key}, which reads as a retired server of another agent's file; name the file differently.`, "mehen setup --help")
   const filePin = fileAgent && !remove ? await assertMcpFileShape(fileAgent, home) : null
   // Registering needs the ceiling; removing and refreshing skills widen
@@ -387,7 +368,7 @@ export async function setup(options: SetupOptions): Promise<SetupReport> {
     let detected = false
     const result: AgentResult = { name: agent.name, detected, mcp: "skipped", skill: null, files: [agent.file], restart: agent.restart, server: DEFAULT_SERVER }
     try {
-      detected = agent.name === MCP_FILE || await detect(agent, env, home)
+      detected = agent.name === MCP_FILE || await detectAgent(agent, env, home)
       result.detected = detected
       const retired = stateError ? [] : retiredServers(agent, state)
       if (!explicit && !detected && !(remove && state[agent.key]) && retired.length === 0) continue
@@ -421,7 +402,7 @@ export async function setup(options: SetupOptions): Promise<SetupReport> {
   // A removal keeps the skills while any managed entry still reads them;
   // they go with the last one, or with the whole installation.
   let skills: SkillReport[]
-  if (stateError) skills = SKILL_BASES.map((base) => ({ path: skillPath(home, base), status: "failed", reason: stateError }))
+  if (stateError) skills = DEFAULT_SKILL_BASES.map((base) => ({ path: skillPath(home, base), status: "failed", reason: stateError }))
   else if (remove && managedEntries(state) > 0) skills = keptSkills(home, managedEntries(state))
   else skills = await installSkills({ home, bases: results.flatMap(({ agent }) => agent.skills ?? []), dryRun, remove, force: options.force, skillsOnly, state })
   let stateWritten = false

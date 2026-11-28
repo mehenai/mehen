@@ -14,9 +14,10 @@
 import { constants } from "node:os"
 import { dirname } from "node:path"
 import * as tty from "node:tty"
-import { EXIT, type NextStep, type RunCreated } from "@mehen/protocol/api"
+import { EXIT, type NextStep, type RunCreated, VarName } from "@mehen/protocol/api"
 import type { RedactionSecret, WorkspaceRunCreated } from "@mehen/protocol"
 import { startRunRelay, type RunRelay } from "../relay/index.ts"
+import type { RelayStats } from "../relay/relay.ts"
 import { toCliError, usageError } from "../errors.ts"
 import { askForError } from "../ask.ts"
 import { errorLines } from "../output.ts"
@@ -32,11 +33,11 @@ import { type RunWarning, bypassWarning, childNodeVersion, dotenvFiles, dotenvWa
 import { type RunLogEntry, appendRunLog } from "./run-log.ts"
 import { MAX_STOP_GRACE_MS, signalProcessGroup, watchRunAuthority } from "./renewal.ts"
 
-export const RUN_USAGE = "mehen run [--env <env>] [--approval <id>] [--stop-grace <seconds>] [--service] [--stream-writes] [--item <slug>[=<VAR>]]... [--] <command> [args...]"
+export const RUN_USAGE = "mehen run [--env <env>] [--approval <id>] [--stop-grace <seconds>] [--service] [--stream-writes] [--pass-env <VAR>]... [--inherit-secrets] [--item <slug>[=<VAR>]]... [--] <command> [args...]"
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM"] as const
-const VALUE_FLAGS = ["--env", "--approval", "--stop-grace", "--item"] as const
+const VALUE_FLAGS = ["--env", "--approval", "--stop-grace", "--pass-env", "--item"] as const
 
-type RunArgs = { env?: string; approval?: string; stopGraceMs?: number; service?: boolean; streamWrites?: boolean; items?: AdHocSpec[]; command: string[] }
+type RunArgs = { env?: string; approval?: string; stopGraceMs?: number; service?: boolean; streamWrites?: boolean; passEnv?: string[]; inheritSecrets?: boolean; items?: AdHocSpec[]; command: string[] }
 
 // The usage when `mehen run` is asked for help, else null.
 export function runHelp(argv: string[]): string | null {
@@ -60,7 +61,10 @@ function stopGraceMs(value: string): number {
 function setFlag(args: RunArgs, flag: string, value: string): void {
   if (flag === "--env") args.env = value
   else if (flag === "--approval") args.approval = value
-  else if (flag === "--item") args.items = [...(args.items ?? []), parseItemSpec(value)]
+  else if (flag === "--pass-env") {
+    if (!VarName.safeParse(value).success) throw usageError(`--pass-env takes a valid environment variable name, not ${JSON.stringify(value)}. Usage: ${RUN_USAGE}`, RUN_HELP)
+    args.passEnv = [...(args.passEnv ?? []), value]
+  } else if (flag === "--item") args.items = [...(args.items ?? []), parseItemSpec(value)]
   else args.stopGraceMs = stopGraceMs(value)
 }
 
@@ -89,6 +93,8 @@ export function parseRunArgs(argv: string[]): RunArgs {
       args.service = true
     } else if (arg === "--stream-writes") {
       args.streamWrites = true
+    } else if (arg === "--inherit-secrets") {
+      args.inheritSecrets = true
     } else if (arg.startsWith("-")) {
       throw usageError(`Unknown option ${arg} for \`${RUN_USAGE}\`.`, RUN_HELP)
     } else {
@@ -130,7 +136,12 @@ type RunWithOverrides = RunCreated & Partial<Pick<WorkspaceRunCreated, "override
 // What the run log needs, filled in as the run goes: set once the vault
 // has created the run, and the child's exit once it has one.
 // `signal`: the first SIGINT or SIGTERM mehen run received while the child ran.
-type Finished = { start: Omit<RunLogEntry, "endedAt" | "exit" | "signal" | "forwarded"> | null; exit: number | string | null; signal: (typeof FORWARDED_SIGNALS)[number] | null }
+type Finished = {
+  start: Omit<RunLogEntry, "endedAt" | "exit" | "signal" | "forwarded" | "calls" | "held" | "refused"> | null
+  exit: number | string | null
+  signal: (typeof FORWARDED_SIGNALS)[number] | null
+  stats: RelayStats | null
+}
 
 // The ask a refusal of one of the child's requests carries, on mehen run's
 // own stderr: the block mehen fetch prints, with its links checked the same
@@ -165,11 +176,19 @@ function writeWarning(deps: Deps, warning: RunWarning | null): void {
 }
 
 export async function runCommand(argv: string[], deps: Deps): Promise<number> {
-  const finished: Finished = { start: null, exit: null, signal: null }
+  const finished: Finished = { start: null, exit: null, signal: null, stats: null }
   const code = await runOnce(argv, deps, finished)
   if (finished.start !== null && deps.runLog !== undefined) {
     try {
-      await appendRunLog(deps.runLog, { ...finished.start, endedAt: new Date().toISOString(), exit: finished.exit ?? code, ...(finished.signal !== null ? { signal: finished.signal, forwarded: true as const } : {}) })
+      await appendRunLog(deps.runLog, {
+        ...finished.start,
+        endedAt: new Date().toISOString(),
+        exit: finished.exit ?? code,
+        calls: finished.stats?.calls ?? 0,
+        held: finished.stats?.held ?? 0,
+        refused: finished.stats?.refused ?? 0,
+        ...(finished.signal !== null ? { signal: finished.signal, forwarded: true as const } : {}),
+      })
     } catch (error) {
       const why = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : "error")
       writeLine(deps.stderr, warningLine(stylerFor(deps, deps.stderr), `could not add this run to ${deps.runLog} (${why}); the run itself is unaffected`))
@@ -221,7 +240,16 @@ async function runOnce(argv: string[], deps: Deps, finished: Finished): Promise<
         ...(args.approval !== undefined ? { approval: args.approval } : {}),
         ...(args.service ? { service: true } : {}),
       })
-      finished.start = { at: new Date().toISOString(), root: dirname(manifest.path), project: manifest.project, env: resolved.env, service: args.service === true }
+      finished.start = {
+        at: new Date().toISOString(),
+        root: dirname(manifest.path),
+        project: manifest.project,
+        env: resolved.env,
+        service: args.service === true,
+        run: created.run,
+        ...(deps.config.tenant ? { workspace: deps.config.tenant } : {}),
+        ...(deps.config.device ? { device: deps.config.device } : {}),
+      }
     }
     const run = created
     if (run !== null) {
@@ -274,7 +302,10 @@ async function runOnce(argv: string[], deps: Deps, finished: Finished): Promise<
       })
     }
 
-    const childEnv = inheritedEnv(parentEnv, manifest?.vars.map((v) => v.name) ?? [], items, deps.stderr)
+    const childEnv = inheritedEnv(parentEnv, manifest?.vars.map((v) => v.name) ?? [], items, deps.stderr, {
+      passEnv: args.passEnv,
+      inheritSecrets: args.inheritSecrets,
+    })
     for (const v of manifest?.vars ?? []) if (v.source === "plain") childEnv[v.name] = v.value
     const leased: RedactionSecret[] = []
     for (const v of delivered) {
@@ -352,7 +383,10 @@ async function runOnce(argv: string[], deps: Deps, finished: Finished): Promise<
       closeCredentials: async () => {
         const active = relay
         relay = null
-        await active?.close()
+        if (active !== null) {
+          finished.stats = active.stats()
+          await active.close()
+        }
       },
       warn: (message) => writeLine(deps.stderr, warningLine(s, message)),
     })
@@ -378,7 +412,10 @@ async function runOnce(argv: string[], deps: Deps, finished: Finished): Promise<
   } finally {
     authority?.dispose()
     for (const [signal, handler] of handlers) process.off(signal, handler)
-    if (relay !== null) await relay.close()
+    if (relay !== null) {
+      finished.stats = relay.stats()
+      await relay.close()
+    }
     if (created !== null) {
       const { run } = created
       await deps.api.request("DELETE", `/v1/runs/${run}`, undefined, { signal: AbortSignal.timeout(5000) }).catch(() => {

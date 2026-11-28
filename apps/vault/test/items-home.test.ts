@@ -36,7 +36,7 @@ describe("credential homes and namespace", () => {
       expect(ctx.sql.exec("SELECT * FROM items").toArray()).toEqual(before)
       expect(ctx.sql.exec<{
         detail: string
-      }>("SELECT detail FROM audit WHERE action='name.miss_limit'").toArray().map(e => JSON.parse(e.detail))).toEqual([{ subject: "device:dev_member", count: 20 }, { subject: "account:acc_member", count: 20 }])
+      }>("SELECT detail FROM audit WHERE action='name.miss_limit' ORDER BY seq").toArray().map(e => JSON.parse(e.detail))).toEqual([{ subject: "device:dev_member", count: 20 }, { subject: "account:acc_member", count: 20 }])
       const events = JSON.stringify(ctx.sql.exec("SELECT detail FROM audit WHERE action='name.miss_limit'").toArray())
       expect(events).not.toContain("private-hidden")
       expect(nameMiss.check(ctx, p, ctx.now() + 3600001)).toEqual({ ok: true })

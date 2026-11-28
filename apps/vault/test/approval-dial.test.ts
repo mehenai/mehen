@@ -31,7 +31,7 @@ import { fixtureSql } from "./fixture-sql.ts"
 afterEach(() => { vi.restoreAllMocks() })
 
 const ops = settingsArea.workspaceOps!
-const audits = (ctx: VaultContext, action: string) => ctx.sql.exec<{ actor: string; target: string; detail: string }>("SELECT actor,target,detail FROM audit WHERE action=?", action).toArray().map((row) => ({ ...row, detail: JSON.parse(row.detail) as Record<string, unknown> }))
+const audits = (ctx: VaultContext, action: string) => ctx.sql.exec<{ actor: string; target: string; detail: string }>("SELECT actor,target,detail FROM audit WHERE action=? ORDER BY seq", action).toArray().map((row) => ({ ...row, detail: JSON.parse(row.detail) as Record<string, unknown> }))
 const asks = (ctx: VaultContext) => ctx.sql.exec("SELECT id FROM approvals").toArray().length
 const withEnv = (ctx: VaultContext, env: Partial<VaultContext["env"]>): VaultContext => Object.assign(Object.create(ctx) as VaultContext, { env: { ...ctx.env, ...env } })
 const read = (ctx: VaultContext, role: string) => ops["access.settings"]!.handler(ctx, memberPrincipal(ctx, role), {}, memberInvocation(ctx, role)) as WorkspaceSettingsView

@@ -69,9 +69,18 @@ describe("conflicts", () => {
     expect(() => checkAdHocConflicts([item("openai", "OPENAI_API_KEY", ["api.openai.com"])], ["OPENAI_API_KEY"], [])).toThrow("which this checkout's mehen.toml also declares")
   })
 
-  test("two items setting one variable, or bound to overlapping hosts, are refused", () => {
+  test("two items setting one variable are refused; multiple items on the same host with distinct variables are allowed", () => {
     expect(() => checkAdHocConflicts([item("a", "K", ["a.example.com"]), item("b", "K", ["b.example.com"])], [], [])).toThrow("both set K")
-    expect(() => checkAdHocConflicts([item("a", "A", ["*.example.com"]), item("b", "B", ["api.example.com"])], [], [])).toThrow("are both bound to")
+    expect(() =>
+      checkAdHocConflicts(
+        [
+          { ...item("a", "A", ["*.example.com"]), standIn: "sk-jvphAAAAAAAAAAAAAAAAAAAAAAAA" },
+          { ...item("b", "B", ["api.example.com"]), standIn: "sk-jvphBBBBBBBBBBBBBBBBBBBBBBBB" },
+        ],
+        [],
+        [],
+      ),
+    ).not.toThrow()
   })
 
   test("a host the project's run already intercepts is refused", () => {

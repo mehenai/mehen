@@ -14,10 +14,11 @@ import type { AccountSession } from "@mehen/protocol/workspace"
 import type { RecoveryStatus } from "@mehen/protocol/api"
 import { cardText, steps } from "../components.ts"
 import { type Html, html } from "../html.ts"
-import { icon } from "../icons.ts"
+import { icon, vaultMark } from "../icons.ts"
 import type { PageInput } from "../layout.ts"
 import type { AccountShell } from "../shell.ts"
 import { recoveryStatusWords } from "../client/security-logic.ts"
+import { isLocalOrigin } from "./account.ts"
 import { emailCodeOption } from "./email-code.ts"
 
 export const COPY_REFUSED_WORDS = "This browser would not copy them. Use Download to save them to a file instead."
@@ -80,6 +81,9 @@ export function confirmationWaiting(name: string, hidden = false): Html {
 // the passkey, recovery, then the join itself. The browser marks them.
 export const SIGNUP_STEPS = ["Verify your email", "Create your passkey", "Set up recovery", "Join"] as const
 
+// The three steps when setting up a brand-new vault's first account.
+export const FIRST_ACCOUNT_STEPS = ["Create your passkey", "Save recovery codes", "Create your workspace"] as const
+
 // Around the invitation's end date, filled in by the browser from the peek:
 // when it stops working, and what to do if it was not expected.
 export const INVITE_TERMS_WORDS = ["This invitation works until ", ". Not expecting it? Close this page: nothing is created until you make a passkey, and the link runs out by itself."] as const
@@ -99,7 +103,8 @@ export function workspaceSignupPage(state: { signedIn: boolean; recoveryReady: b
     title: first ? "Welcome to your vault" : "Join a workspace",
     viewer: null,
     boot: { page: "workspace-signup", signedIn: state.signedIn, recoveryReady: state.recoveryReady, ...(first ? { firstAccount: true } : {}) },
-    body: html`<section class="card narrow" data-region="signup-loading">
+    body: html`<div class="auth-emblem" aria-hidden="true">${vaultMark("emblem")}</div>
+      <section class="card narrow" data-region="signup-loading">
         <p class="lead" role="status">Checking your link...</p>
       </section>
       <noscript><section class="card narrow"><p class="lead">JavaScript is required to finish setting up your passkey and recovery codes.</p></section></noscript>
@@ -111,6 +116,7 @@ export function workspaceSignupPage(state: { signedIn: boolean; recoveryReady: b
       </section>
       <section class="card narrow" data-region="signup-plain" hidden>
         <h1>${state.firstAccount ? "Welcome to your vault" : "Create your account"}</h1>
+        ${first ? html`<div data-region="signup-first-steps">${steps(FIRST_ACCOUNT_STEPS.map((title, i) => ({ title, state: i === 0 ? ("current" as const) : ("todo" as const) })))}</div>` : ""}
         <p class="muted" data-region="signup-first-lead"${state.firstAccount ? "" : " hidden"}>This vault is new and has no owner yet. Make a passkey to own it: it signs you in and confirms every change. There is no password, and nothing leaves this vault.</p>
         <p class="muted" data-region="signup-plain-lead"${state.firstAccount ? " hidden" : ""}>If this link came from a workspace invitation, it may have expired or been used; ask the person who sent it for a new one.</p>
         <p class="muted" data-region="signup-bootstrap-lead" hidden>Your account is created. Set up recovery, then create your first workspace.</p>
@@ -124,7 +130,7 @@ export function workspaceSignupPage(state: { signedIn: boolean; recoveryReady: b
       </section>
       <section class="card narrow" data-region="signup-passkey" hidden>
         <h2>Create your passkey</h2>
-        <p class="lead">Choose the name people in the workspace will see, then create a passkey on this device. There is no password.</p>
+        <p class="lead">Choose the name people in the workspace will see, then create a passkey on this device using Touch ID, Face ID, a security key or your device PIN. There is no password.</p>
         <form class="stack" data-form="workspace-signup" novalidate>
           <label class="field"><span class="label">Your name</span><input type="text" data-input="name" autocomplete="name" maxlength="64" required></label>
           <button type="submit" class="btn primary" data-action="signup" disabled>${icon("passkey")}<span>Create passkey</span></button>
@@ -146,6 +152,7 @@ export function workspaceSignupPage(state: { signedIn: boolean; recoveryReady: b
       <section class="card narrow" data-region="signup-no-invite" hidden>
         <h1>You need an invitation</h1>
         <p class="lead">Open the invitation link you were sent. Mehen never creates accounts on its own.</p>
+        <p class="muted">Need team access? <a href="mailto:hello@mehen.dev">Request Mehen Cloud early access</a>, or run a free local vault on your own machine from <a href="https://mehen.dev" rel="noopener">mehen.dev</a> (<a href="https://docs.mehen.dev/start" rel="noopener">local quickstart</a>).</p>
         <p><a href="/signin">I already have a passkey</a></p>
       </section>`,
   }
@@ -183,6 +190,7 @@ export function creationBlock(session: AccountSession): CreationBlock | null {
 // otherwise why not, and the way on. A refusal is shown as it comes.
 export function workspaceCreatePage(account: AccountShell, session: AccountSession): PageInput {
   const block = creationBlock(session)
+  const local = isLocalOrigin(account.origin)
   return {
     title: "New workspace",
     viewer: null,
@@ -191,8 +199,8 @@ export function workspaceCreatePage(account: AccountShell, session: AccountSessi
     body: html`<header class="page-head"><div><p class="eyebrow">Account</p><h1>New workspace</h1>
       <p class="lead">A workspace has its own people, projects, credentials and machines. Recovery must be set up before you create one.</p></div></header>
       ${block !== null ? html`<section class="card shell-warn" data-region="${block.region}"><p>${block.words}</p>${block.link !== undefined ? html`<p><a class="btn secondary" href="${block.link.href}">${block.link.label}</a></p>` : ""}</section>` : html`<section class="card narrow"><form class="stack" data-form="workspace-create" novalidate>
-        <label class="field"><span class="label">Name</span><input type="text" data-input="workspace-name" maxlength="64" required></label>
-        <label class="field"><span class="label">Short name, used in addresses and commands</span><input type="text" data-input="workspace-slug" maxlength="40" autocapitalize="off" spellcheck="false" placeholder="acme"><span class="hint">Lower case letters, digits and single dashes; three to forty characters.</span></label>
+        <label class="field"><span class="label">Name</span><input type="text" data-input="workspace-name" maxlength="64"${local ? html` placeholder="Personal"` : ""} required></label>
+        <label class="field"><span class="label">Short name, used in addresses and commands</span><input type="text" data-input="workspace-slug" maxlength="40" autocapitalize="off" spellcheck="false" placeholder="${local ? "personal" : "acme"}"><span class="hint">Lower case letters, digits and single dashes; three to forty characters.</span></label>
         <button type="submit" class="btn primary">${icon("passkey")}<span>Create with passkey</span></button>
       </form></section>`}`,
   }
@@ -227,7 +235,8 @@ export function recoverPendingPage(): PageInput {
     title: "Recovery in progress",
     viewer: null,
     boot: { page: "recover-pending" },
-    body: html`<section class="card narrow" data-region="recover-pending">
+    body: html`<div class="auth-emblem" aria-hidden="true">${vaultMark("emblem")}</div>
+      <section class="card narrow" data-region="recover-pending">
       <h1>${RECOVERY_PENDING_HEADING}</h1>
       <p class="lead">${RECOVERY_PENDING_WORDS}</p>
       <p class="muted" data-region="recover-pending-state" aria-live="polite">Waiting for every workspace to take the change.</p>

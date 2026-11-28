@@ -30,7 +30,7 @@ import { policyBodyDeclaresUnreadCharset, policyMethodOverrideBodyField, policyM
 import { exactApprovalNext, policy, preparePolicy } from "./policy.ts"
 import { type Mode, deviceModeAllowed } from "@mehen/protocol/kinds"
 import { VaultError } from "../../http.ts"
-import { RELAY_ACCEPT_ENCODING, connectionTokens, type RelayMaterial } from "../../relay/forward.ts"
+import { RELAY_ACCEPT_ENCODING, connectionTokens, supportsGetRequestBody, type RelayMaterial } from "../../relay/forward.ts"
 import { MAX_APPROVAL_BODY_BYTES, MAX_APPROVAL_HEADER_BYTES, presentRequest } from "../../relay/presentation.ts"
 import { relayServices } from "../../relay/services.ts"
 import { type Area, type DevicePrincipal, type VaultContext, actorOf } from "../core.ts"
@@ -260,10 +260,10 @@ function checkDestination(ctx: VaultContext, principal: DevicePrincipal, item: I
 
 // ---------------------------------------------------------------- run mode: where placeholders were seen
 
-type Sighting = { core: string; where: string }
+type Sighting = { core: string; where: string; basicEmptyPassword?: boolean }
 
-function sightingsIn(text: string, where: string, out: Sighting[]): void {
-  for (const match of text.matchAll(PLACEHOLDER_CORE)) out.push({ core: match[0], where })
+function sightingsIn(text: string, where: string, out: Sighting[], basicEmptyPassword?: boolean): void {
+  for (const match of text.matchAll(PLACEHOLDER_CORE)) out.push({ core: match[0], where, ...(basicEmptyPassword ? { basicEmptyPassword: true } : {}) })
 }
 
 function basicCredentials(value: string): string | null {
@@ -289,7 +289,11 @@ function findSightings(url: URL, headers: [string, string][], body: Uint8Array |
     sightingsIn(value, `header:${lower}`, out)
     if (lower === "authorization") {
       const decoded = basicCredentials(value)
-      if (decoded !== null) sightingsIn(decoded, "basic", out)
+      if (decoded !== null) {
+        const colon = decoded.indexOf(":")
+        const emptyPassword = colon === -1 || decoded.slice(colon + 1) === ""
+        sightingsIn(decoded, "basic", out, emptyPassword)
+      }
     }
   }
   if (body !== null && body.length > 0) {
@@ -313,6 +317,22 @@ function declaredSurface(item: ItemRecord): string | null {
     case "headers":
       return null
   }
+}
+
+function isBearerAuthInjection(item: ItemRecord): boolean {
+  const injection = item.injection
+  return injection !== null && injection.in === "header" && injection.name.toLowerCase() === "authorization" && /^bearer\s+\{[a-z][a-z0-9_]*\}$/i.test(injection.format.trim())
+}
+
+function surfaceMatches(item: ItemRecord, sighting: Sighting): boolean {
+  const surface = declaredSurface(item)
+  if (surface === null) return false
+  if (sighting.where === surface) return true
+  // Clients such as Stripe (`curl -u "$STRIPE_API_KEY:"`) send an API key
+  // placeholder as the Basic Auth username with an empty password even when
+  // the item injects as Bearer on Authorization; inject() still replaces
+  // Authorization with the item's declared Bearer header on its bound host.
+  return sighting.where === "basic" && sighting.basicEmptyPassword === true && isBearerAuthInjection(item)
 }
 
 // Host fences are enforced here, whatever sent the
@@ -376,9 +396,8 @@ async function authoriseRun(ctx: VaultContext, principal: DevicePrincipal, run: 
       misplaced.push({ slug: null, where: s.where })
       continue
     }
-    const surface = declaredSurface(item)
     const hostBound = !isLeaseOnly(item.binding) && !isLeaseOnly({ hosts: p.hosts }) && p.hosts.some((h) => hostMatches(h, dest.host)) && item.binding.hosts.some((h) => hostMatches(h, dest.host))
-    if (surface === null || s.where !== surface || !hostBound) {
+    if (!surfaceMatches(item, s) || !hostBound) {
       misplaced.push({ slug: item.slug, where: s.where })
       continue
     }
@@ -604,7 +623,21 @@ export async function authoriseRelay(ctx: VaultContext, principal: DevicePrincip
       throw new VaultError("bad_request", "The relay body must be base64url.")
     }
   }
-  if (body !== null && (method === "GET" || method === "HEAD")) throw new VaultError("bad_request", `${method} requests cannot carry a body.`)
+  if (body !== null && method === "HEAD") throw new VaultError("bad_request", "HEAD requests cannot carry a body.")
+  if (body !== null && method === "GET") {
+    if (!supportsGetRequestBody()) {
+      throw new VaultError("bad_request", "GET requests with a body are not supported by this vault runtime; send the request as POST instead.")
+    }
+    const mediaType = (requestHeader(req.headers, "content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? ""
+    const safeGetBodyType =
+      mediaType === "application/json" ||
+      mediaType === "application/x-ndjson" ||
+      mediaType === "application/ndjson" ||
+      (mediaType.startsWith("application/") && mediaType.endsWith("+json"))
+    if (!safeGetBodyType) {
+      throw new VaultError("bad_request", "GET requests can carry a body only with a JSON or NDJSON Content-Type.")
+    }
+  }
 
   for (const [name] of req.headers) {
     if (!HEADER_NAME.test(name)) throw new VaultError("bad_request", `"${name}" is not a valid header name.`)

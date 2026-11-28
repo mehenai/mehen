@@ -12,6 +12,7 @@ import type { AccountWebSession } from "./account-session.ts"
 import { accountBatch,accountEvent,accountGuard,olderFactorOrNoRecoverySql } from "./account-store.ts"
 import { assertWorkspaceSessionGate } from "./oidc-flow.ts"
 import { directoryWorkspaceClient,type DirectoryWorkspaceClient,type WorkspaceMetadataClient } from "./workspace-client.ts"
+const ACCOUNT_SESSION_CONCURRENCY = 6
 export async function accountSessionView(env: Env,account: AccountWebSession,client: WorkspaceMetadataClient = directoryWorkspaceClient(env)): Promise<AccountSession> {
   const [row,notice,index,rule] = await Promise.all([
     env.DB.prepare(`SELECT can_create_workspaces,can_create_workspaces_by,restricted_reason,restricted_until,${accountRecoveryReadySql("accounts.id")} AS recovery_ready FROM accounts WHERE id=?`).bind(account.account).first<{ can_create_workspaces: number; can_create_workspaces_by: string | null; restricted_reason: "recovery" | "reset" | "break-glass" | null; restricted_until: number | null; recovery_ready: number }>(),
@@ -19,17 +20,28 @@ export async function accountSessionView(env: Env,account: AccountWebSession,cli
     env.DB.prepare("SELECT w.id,w.slug,w.name FROM workspaces w JOIN memberships m ON m.workspace=w.id WHERE m.account=? AND m.state='member' AND w.status='active' ORDER BY w.name,w.id").bind(account.account).all<{ id: string; slug: string; name: string }>(),
     workspaceCreationDefault(env),
   ])
-  const memberships: AccountSession["memberships"] = []
-  for (const workspace of index.results) {
-    try {
-      const member = await client.membership(workspace.id,account.account)
-      memberships.push({ workspace,member: member.member,role: member.role,pendingRole: member.pendingRole,status: member.status })
-    } catch (error) {
-      if (error instanceof VaultError && error.code === "not_found") continue
-      console.error(JSON.stringify({ at: "account.membership.unavailable",workspace: workspace.id }))
-      throw new VaultError("upstream_failed","Workspace security metadata is temporarily unavailable.",{ retryAfter: 60,next: { url: `${env.VAULT_ORIGIN}/api/account/security-transition`,say: "Check the pending account security transition and retry the workspace list." } })
+  const ordered: (AccountSession["memberships"][number] | null)[] = new Array(index.results.length).fill(null)
+  let nextIndex = 0
+  let failure: VaultError | null = null
+  const worker = async () => {
+    while (failure === null) {
+      const i = nextIndex++
+      if (i >= index.results.length) return
+      const workspace = index.results[i]!
+      try {
+        const member = await client.membership(workspace.id,account.account)
+        ordered[i] = { workspace,member: member.member,role: member.role,pendingRole: member.pendingRole,status: member.status }
+      } catch (error) {
+        if (error instanceof VaultError && error.code === "not_found") continue
+        console.error(JSON.stringify({ at: "account.membership.unavailable",workspace: workspace.id }))
+        failure ??= new VaultError("upstream_failed","Workspace security metadata is temporarily unavailable.",{ retryAfter: 60,next: { url: `${env.VAULT_ORIGIN}/api/account/security-transition`,say: "Check the pending account security transition and retry the workspace list." } })
+        return
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(ACCOUNT_SESSION_CONCURRENCY,index.results.length) },worker))
+  if (failure) throw failure
+  const memberships = ordered.filter((entry): entry is AccountSession["memberships"][number] => entry !== null)
   return { account: account.account,name: account.name,canCreateWorkspaces: row ? workspaceCreationAllowed(rule,row) : false,workspaceCreation: row ? workspaceCreationSource(row) : "default",recoverySetupRequired: row?.recovery_ready !== 1,securityEpoch: account.securityEpoch,pendingTransition: await accountSecurityStatus(env,account.account),restricted: row?.restricted_reason && row.restricted_until && row.restricted_until > Date.now() ? { reason: row.restricted_reason,until: row.restricted_until >= PENDING_RESTRICTION_UNTIL ? null : new Date(row.restricted_until).toISOString(),notice: notice?.id ?? "" } : null,memberships }
 }
 export async function accountPasskeys(env: Env,actor: AccountWebSession): Promise<PasskeyView[]> {

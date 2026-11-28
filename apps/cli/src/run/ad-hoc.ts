@@ -93,8 +93,9 @@ export function hostsOverlap(a: string, b: string): boolean {
 }
 
 // What the child may not receive twice: a variable from two places, or a
-// host two routes would both claim, since the relay could not tell which
-// credential a request to it is for.
+// host a project run already intercepts. Multiple --item credentials on the
+// same host are allowed because each carries a distinct random stand-in token
+// that the local relay routes on.
 export function checkAdHocConflicts(items: readonly AdHocItem[], manifestVars: readonly string[], runHosts: readonly string[]): void {
   const variables = new Map<string, string>()
   for (const item of items) {
@@ -105,10 +106,8 @@ export function checkAdHocConflicts(items: readonly AdHocItem[], manifestVars: r
       throw usageError(`--item ${item.item} sets ${item.variable}, which this checkout's mehen.toml also declares. Name it differently with --item ${item.item}=<VAR>, or drop --item and use the project's value.`, RUN_HELP)
     }
   }
-  for (const [i, item] of items.entries()) {
+  for (const item of items) {
     for (const host of item.hosts) {
-      const clash = items.slice(i + 1).find((other) => other.hosts.some((h) => hostsOverlap(h, host)))
-      if (clash !== undefined) throw new CommandError(EXIT.usage, `--item ${item.item} and --item ${clash.item} are both bound to ${host}, so mehen could not tell which one a request is for`, { say: "Run them in separate commands, or call one of them with mehen fetch." })
       const runHost = runHosts.find((h) => hostsOverlap(h, host))
       if (runHost !== undefined) throw new CommandError(EXIT.usage, `--item ${item.item} is bound to ${host}, which this project's run already intercepts for one of its variables`, { say: "Drop --item and use the project's variable, or run the item in a separate command outside the project." })
     }

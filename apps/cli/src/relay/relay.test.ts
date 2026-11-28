@@ -692,4 +692,57 @@ describe("ad hoc item routes", () => {
     expect(await firstReply(adHoc.port, `CONNECT 10.9.9.9:443 HTTP/1.1\r\nProxy-Authorization: ${auth}\r\n\r\n`)).toStartWith("HTTP/1.1 403")
     expect(await firstReply(adHoc.port, "GET /r/x/openai-ad/v1 HTTP/1.1\r\nHost: x\r\n\r\n")).toStartWith("HTTP/1.1 403")
   })
+
+  test("multiple --item credentials on the same host route by their distinct stand-in tokens", async () => {
+    const standInA = newPlaceholder("sk-proj-a")
+    const standInB = newPlaceholder("sk-proj-b")
+    const multi = await startLocalRelay({
+      api,
+      run: null,
+      env: "",
+      interceptHosts: [],
+      fencedHosts: [],
+      baseUrls: [],
+      ca,
+      itemRoutes: [
+        { item: "openai-a", variable: "KEY_A", hosts: [INTERCEPT], standIn: standInA },
+        { item: "openai-b", variable: "KEY_B", hosts: [INTERCEPT], standIn: standInB },
+      ],
+    })
+    try {
+      api.relayCalls.length = 0
+      const auth = proxyAuth(multi.proxyUrl)
+      expect(await firstReply(multi.port, `GET http://${INTERCEPT}/v1/a HTTP/1.1\r\nHost: ${INTERCEPT}\r\nAuthorization: Bearer ${standInA}\r\nProxy-Authorization: ${auth}\r\n\r\n`)).toStartWith("HTTP/1.1 200")
+      expect(await firstReply(multi.port, `GET http://${INTERCEPT}/v1/b HTTP/1.1\r\nHost: ${INTERCEPT}\r\nAuthorization: Bearer ${standInB}\r\nProxy-Authorization: ${auth}\r\n\r\n`)).toStartWith("HTTP/1.1 200")
+      expect(await firstReply(multi.port, `GET http://${INTERCEPT}/v1/c HTTP/1.1\r\nHost: ${INTERCEPT}\r\nProxy-Authorization: ${auth}\r\n\r\n`)).toStartWith("HTTP/1.1 403")
+      expect(api.relayCalls.map((c) => c.item)).toEqual(["openai-a", "openai-b"])
+      expect(multi.stats()).toEqual({ calls: 2, held: 0, refused: 1 })
+    } finally {
+      await multi.close()
+    }
+  })
+
+  test("bracketed IPv6 intercept/fenced hosts match unbracketed CONNECT authorities and 205 is bodiless", async () => {
+    const v6Ca = await createRunCa(["[2001:db8::1]"])
+    const v6Relay = await startLocalRelay({
+      api,
+      run: "run_v6",
+      env: "dev",
+      interceptHosts: ["[2001:db8::1]"],
+      fencedHosts: ["[2001:db8::2]"],
+      baseUrls: [],
+      ca: v6Ca,
+    })
+    try {
+      const auth = proxyAuth(v6Relay.proxyUrl)
+      expect(await firstReply(v6Relay.port, `CONNECT [2001:db8::2]:443 HTTP/1.1\r\nProxy-Authorization: ${auth}\r\n\r\n`)).toStartWith("HTTP/1.1 403")
+      api.relayHandler = () => new Response(null, { status: 205, headers: { "Mehen-Upstream": "1" } })
+      const reply = await firstReply(v6Relay.port, `GET http://[2001:db8::1]/reset HTTP/1.1\r\nHost: [2001:db8::1]\r\nProxy-Authorization: ${auth}\r\n\r\n`)
+      expect(reply).toStartWith("HTTP/1.1 205")
+      expect(reply.toLowerCase()).not.toContain("transfer-encoding: chunked")
+    } finally {
+      api.relayHandler = (request) => Response.json({ echoed: request }, { headers: { "Mehen-Upstream": "1" } })
+      await v6Relay.close()
+    }
+  })
 })

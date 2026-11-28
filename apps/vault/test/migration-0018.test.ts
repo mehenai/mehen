@@ -33,7 +33,8 @@ describe("migration 0018", () => {
     ])
     const before = await Promise.all(["accounts", "account_events", "deployment_events"].map(async (table) => (await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results))
     await applyD1Migrations(db, env.TEST_MIGRATIONS)
-    expect(await Promise.all(["accounts", "account_events", "deployment_events"].map(async (table) => (await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results))).toEqual(before)
+    const after = await Promise.all(["accounts", "account_events", "deployment_events"].map(async (table) => (await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results))
+    expect(after).toEqual([before[0], before[1]!.map((row) => ({ ...row, mirror_pending: 0 })), before[2]])
   })
 
   it("refuses a setting with no operator named, and keeps one row per key", async () => {

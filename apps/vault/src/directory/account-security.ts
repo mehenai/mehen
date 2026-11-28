@@ -255,7 +255,7 @@ export function redeliverAccountSecurity(env: Env,workspace: string,restorePoint
       acknowledged=(SELECT COALESCE(json_group_array(json(value)),'[]') FROM json_each(acknowledged) WHERE json_extract(value,'$.workspace')!=?1),
       commit_delivery=(SELECT COALESCE(json_group_array(value),'[]') FROM json_each(commit_delivery) WHERE value!=?1)
       WHERE (state='pending' OR committed_at>=?2) AND EXISTS (SELECT 1 FROM json_each(targets) WHERE json_extract(value,'$.workspace')=?1)`).bind(workspace,since),
-    env.DB.prepare(`UPDATE account_events SET next_retry_at=NULL,mirrored_to=(SELECT COALESCE(json_group_array(value),'[]') FROM json_each(mirrored_to) WHERE value!=?1)
+    env.DB.prepare(`UPDATE account_events SET next_retry_at=NULL,mirror_pending=1,mirrored_to=(SELECT COALESCE(json_group_array(value),'[]') FROM json_each(mirrored_to) WHERE value!=?1)
       WHERE action IN ('account.signout','account.security','account.recovery_keep') AND at>=?2 AND EXISTS (SELECT 1 FROM json_each(targets) WHERE value=?1)`).bind(workspace,since),
   ]
 }

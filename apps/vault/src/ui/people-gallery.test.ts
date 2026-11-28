@@ -64,6 +64,8 @@ describe("people: visible and hidden controls", () => {
     expect(actionsFor(body, "mem_hostile01")).toEqual(["member-confirm"])
     expect(body).toContain('data-form="invite"')
     expect(body).toContain('<option value="owner">Owner</option>')
+    expect(body).toContain('data-region="invite-role-desc"')
+    expect(body).toContain('data-region="member-role-desc"')
     const held = page("people-held")
     for (const m of PEOPLE_MEMBERS) expect(actionsFor(held, m.member)).toEqual([])
     expect(held).not.toContain('data-form="invite"')

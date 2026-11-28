@@ -1275,6 +1275,10 @@ export function auditLine(event: AuditEventInput, ctx: AuditActorContext): Audit
       const items = num(d, "items") ?? 0
       return line([plain(` exported ${items === 1 ? "1 credential" : `${items} credentials`}, encrypted to the backup key `), ...(key !== null ? [code(key)] : [plain("a key")])], { href: "/settings", label: "Open settings" })
     }
+    case "vault.root_key_rotated": {
+      const version = num(d, "rootVersion")
+      return line([plain(version !== null ? ` rotated the workspace root key to version ${version}` : " rotated the workspace root key")])
+    }
     default:
       return line([plain(" recorded "), code(event.action), ...(target !== null ? [plain(" on "), code(target)] : [])])
   }

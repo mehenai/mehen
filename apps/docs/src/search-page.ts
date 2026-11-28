@@ -19,7 +19,7 @@ function results(query: string, hits: readonly SearchHit[]): string {
   if (hits.length === 0) {
     return html`<h1 id="search">Search</h1><p class="question">No results for “${shown}”.</p><p>Try fewer words, or the exact name of a command or an error code.</p>`.value
   }
-  return html`<h1 id="search">Search</h1><p class="question">${hits.length} result${hits.length === 1 ? "" : "s"} for “${shown}”.</p><ol class="results">${hits.map((hit) => html`<li><a href="${hit.u}"><strong>${hit.t}</strong> <span aria-hidden="true">›</span> ${hit.h}</a><p>${hit.snippet}</p></li>`)}</ol>`.value
+  return html`<h1 id="search">Search</h1><p class="question">${hits.length} result${hits.length === 1 ? "" : "s"} for “${shown}”.</p><ol class="results">${hits.map((hit) => html`<li><a href="${hit.u}"><strong>${hit.t}</strong>${hit.h ? html` <span aria-hidden="true">›</span> ${hit.h}` : ""}</a><p>${hit.snippet}</p></li>`)}</ol>`.value
 }
 
 // The shell with the query in the search box and the results in the page.

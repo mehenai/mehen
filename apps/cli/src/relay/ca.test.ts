@@ -124,6 +124,16 @@ describe("run CA name constraints close every other name type", () => {
     expect(excluded).toEqual([])
   })
 
+  test("IPv4-embedded IPv6 hosts encode cleanly to 32-byte DER iPAddress constraints", async () => {
+    const ca = await createRunCa(["::ffff:192.0.2.1", "64:ff9b::192.0.2.1"])
+    const der = Buffer.from(nameConstraintsDer(["::ffff:192.0.2.1", "64:ff9b::192.0.2.1"]))
+    const mappedBytes = Buffer.from([0x87, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1, ...Array<number>(16).fill(255)])
+    const nat64Bytes = Buffer.from([0x87, 32, 0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 192, 0, 2, 1, ...Array<number>(16).fill(255)])
+    expect(der.includes(mappedBytes)).toBe(true)
+    expect(der.includes(nat64Bytes)).toBe(true)
+    expect(constraintsOf(ca.certPem).permitted.filter((n) => n.type === "ip")).toHaveLength(2)
+  })
+
   test.skipIf(OPENSSL === null)("openssl refuses a leaf for an IP address from a DNS-only run CA, and for a host name from an IP-only one", async () => {
     const dnsCa = await createRunCa(["good.mehen.test"])
     expect(await opensslVerify(dnsCa, "good.mehen.test")).toBe("OK")

@@ -165,11 +165,15 @@ describe("mehen run", () => {
     expect(Object.keys(env).filter((k) => k.startsWith("MEHEN_"))).toEqual([])
     expect(env.HTTPS_PROXY).toMatch(/^http:\/\/mehen:[A-Za-z0-9_-]+@127\.0\.0\.1:\d+$/)
     expect(env.HTTP_PROXY).toBe(env.HTTPS_PROXY)
-    expect(env.NO_PROXY).toBe("")
+    expect(env.NO_PROXY).toBe("localhost,127.0.0.1,::1")
+    expect(env.no_proxy).toBe("localhost,127.0.0.1,::1")
     expect(env.NODE_USE_ENV_PROXY).toBe("1")
+    expect(env.UV_NATIVE_TLS).toBe("true")
     const port = new URL(env.HTTPS_PROXY ?? "").port
     expect(env.OPENAI_BASE_URL).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${port}/r/[A-Za-z0-9_-]+/openai-personal/v1$`))
-    for (const name of ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT"]) expect(env[name]).toBe(env.SSL_CERT_FILE)
+    for (const name of ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT", "CARGO_HTTP_CAINFO", "PIP_CERT", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH", "npm_config_cafile"]) {
+      expect(env[name]).toBe(env.SSL_CERT_FILE)
+    }
     expect(seen.caMode).toBe("600")
     expect(seen.bundleMode).toBe("600")
     expect(seen.bundle).toContain(seen.ca.trim())
@@ -773,9 +777,14 @@ describe("the run log", () => {
       expect(statSync(path).mode & 0o777).toBe(0o600)
       const lines = text.trimEnd().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>)
       expect(lines).toHaveLength(2)
-      expect(Object.keys(lines[0] ?? {}).sort()).toEqual(["at", "endedAt", "env", "exit", "project", "root", "service"])
-      expect(lines.map((l) => [l.exit, l.root, l.project, l.env, l.service])).toEqual([[0, repo, "prj_test", "dev", false], [7, repo, "prj_test", "dev", true]])
-      expect(await readRunLog(path)).toHaveLength(2)
+      expect(Object.keys(lines[0] ?? {}).sort()).toEqual(["at", "calls", "device", "endedAt", "env", "exit", "held", "project", "refused", "root", "run", "service", "workspace"])
+      expect(lines.map((l) => [l.exit, l.root, l.project, l.env, l.service, l.run, l.workspace, l.device, l.calls, l.held, l.refused])).toEqual([
+        [0, repo, "prj_test", "dev", false, "run_test1", "tn_test00000001", "dev_test", 0, 0, 0],
+        [7, repo, "prj_test", "dev", true, "run_test1", "tn_test00000001", "dev_test", 0, 0, 0],
+      ])
+      // Backward compatibility: older lines without telemetry fields still parse.
+      writeFileSync(path, `${text}${JSON.stringify({ at: lines[0]!.at, endedAt: lines[0]!.endedAt, exit: 0, root: repo, project: "prj_test", env: "dev", service: false })}\n`)
+      expect(await readRunLog(path)).toHaveLength(3)
     } finally {
       removeDir(dir)
     }

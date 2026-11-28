@@ -407,11 +407,15 @@ export type GetStartedInput = { workspace: string; sub: string; items: readonly 
 // and the card stays hidden there; nothing is sent.
 export function getStarted(opts: GetStartedInput): Html {
   const done = opts.items.filter((i) => i.done).length
+  const total = opts.items.length
+  const pct = total === 0 ? 0 : Math.round((done / total) * 100)
   return html`<section class="card get-started" data-region="get-started" data-workspace="${opts.workspace}">
     <div class="card-head"><h2>Get started</h2><button type="button" class="btn quiet sm" data-action="hide-get-started">Hide</button></div>
-    <p class="muted">${opts.sub} <span class="get-started-count">${done} of ${opts.items.length} done.</span></p>
+    <p class="muted">${opts.sub} <span class="get-started-count">${done} of ${total} done.</span></p>
+    <div class="progress-track" role="progressbar" aria-valuenow="${done}" aria-valuemin="0" aria-valuemax="${total}" aria-label="Setup progress: ${done} of ${total} done"><div class="progress-fill" data-pct="${pct}"></div></div>
     <ol class="get-started-list">${opts.items.map(
       (item) => html`<li class="get-started-item${item.done ? " done" : ""}"><span class="get-started-tick" aria-hidden="true">${item.done ? icon("check") : ""}</span><span class="get-started-text"><span class="get-started-title"><a href="${item.href}">${item.label}</a>${item.done ? html` <span class="pill ok">Done</span>` : ""}</span><span class="get-started-body">${item.body}</span>${!item.done && item.more !== undefined ? item.more : ""}</span></li>`,
     )}</ol>
-  </section>`
+  </section>
+  <div class="get-started-restore" data-region="get-started-restore" data-workspace="${opts.workspace}" hidden><button type="button" class="btn quiet sm" data-action="show-get-started">Show setup checklist</button></div>`
 }

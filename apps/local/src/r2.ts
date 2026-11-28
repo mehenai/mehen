@@ -3,13 +3,14 @@
 // written once and never overwritten. Old dailies are pruned as the hosted
 // lifecycle rule does (35 days), monthlies kept for a year.
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 import { writeBytesDurablyOnce } from "./durable.ts"
 
 const DAILY_DAYS = 35
 const MONTHLY_DAYS = 366
 const DAY_MS = 86_400_000
+const MAX_LOCAL_OBJECT_BYTES = 128 * 1024 * 1024
 
 type StoredObject = { key: string; size: number; body: ReadableStream<Uint8Array>; arrayBuffer(): Promise<ArrayBuffer> }
 
@@ -30,9 +31,49 @@ export class LocalBucket {
 
   async get(key: string): Promise<StoredObject | null> {
     const path = this.path(key)
-    if (!existsSync(path)) return null
-    const file = Bun.file(path)
-    return { key, size: file.size, body: file.stream(), arrayBuffer: () => file.arrayBuffer() }
+    let fd: number
+    try {
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    } catch (error) {
+      const code = (error as { code?: string }).code
+      if (code === "ENOENT") return null
+      if (code === "ELOOP") throw new Error(`Refusing to read symlinked backup object ${key}`)
+      if (code === "ENXIO") throw new Error(`Refusing to read non-regular backup object ${key}`)
+      throw error
+    }
+    try {
+      const info = fstatSync(fd)
+      if (!info.isFile()) throw new Error(`Refusing to read non-regular backup object ${key}`)
+      if (info.size > MAX_LOCAL_OBJECT_BYTES) {
+        const size = info.size
+        return {
+          key,
+          size,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.error(new Error(`Backup object ${key} exceeds maximum readable size`))
+            },
+          }),
+          arrayBuffer: () => Promise.reject(new Error(`Backup object ${key} exceeds maximum readable size`)),
+        }
+      }
+      const raw = readFileSync(fd)
+      const bytes = new Uint8Array(raw.byteLength)
+      bytes.set(raw)
+      return {
+        key,
+        size: bytes.byteLength,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (bytes.byteLength > 0) controller.enqueue(bytes)
+            controller.close()
+          },
+        }),
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      }
+    } finally {
+      closeSync(fd)
+    }
   }
 
   async put(key: string, value: Uint8Array | ArrayBuffer, _options?: unknown): Promise<{ key: string; size: number }> {

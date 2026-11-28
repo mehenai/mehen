@@ -2,7 +2,7 @@ import { reconcileAccountBreakGlass } from "./account-break-glass.ts"
 import type { Env } from "../env.ts"
 import { retryDueAccountSecurity } from "./account-security.ts"
 import { reconcileSuspendedAccounts } from "./account-suspension.ts"
-import { drainWorkspaceNotices,mirrorAccountEvents } from "./account-events.ts"
+import { mirrorAccountEvents } from "./account-events.ts"
 import { reconcileCreatingWorkspaces } from "./workspace-index.ts"
 import { expireEmailJoins, expireOidcJoins, reconcileWorkspaceJoins } from "./workspace-invites.ts"
 import { emailProofSweep } from "./email-proof.ts"
@@ -15,7 +15,10 @@ import { connectCodeSweep } from "./connect-code.ts"
 import { ENROLMENT_PRUNE_BATCHES,ENROLMENT_PRUNE_LIMIT,ENROLMENT_SETTLED_KEEP_MS,UNREACHED_ENROLMENT } from "./enrolment.ts"
 import { maintainPlatforms } from "../platform/sweeps.ts"
 import { backUpWorkspaceVaults, runVaultRestores } from "./vault-backups.ts"
+import { utcDate } from "../vault/areas/vault-backup.ts"
 import { expireOperatorProposals } from "./operator-proposals.ts"
+
+export const VAULT_BACKUP_RUNS_KEEP_DAYS = 400
 // One prune statement repeated in bounded batches, stopping at a short one.
 async function pruneEnrolments(statement: () => D1PreparedStatement): Promise<void> {
   for (let batch = 0; batch < ENROLMENT_PRUNE_BATCHES; batch++) {
@@ -43,6 +46,7 @@ export async function maintainWorkspaceDirectory(env: Env,now = Date.now()): Pro
       inviteEmailSweep(env,now),
       env.DB.prepare("DELETE FROM operation_identity_checks WHERE expires_at<=?").bind(now),
       env.DB.prepare("DELETE FROM session_identity_checks WHERE expires_at<=?").bind(now),
+      env.DB.prepare("DELETE FROM vault_backup_runs WHERE date<?").bind(utcDate(now - VAULT_BACKUP_RUNS_KEEP_DAYS * 86_400_000)),
     ]) }],
     // Its own bounded step, so a backlog never rolls back the expiry batch.
     // An attempt that never reached a workspace goes at its hard cap with no
@@ -71,13 +75,13 @@ export async function maintainWorkspaceDirectory(env: Env,now = Date.now()): Pro
     ["invites",() => reconcileInviteRouting(env,undefined,now)],
     ["enrolments",() => reconcileEnrolmentMirrors(env,directoryWorkspaceClient(env),now)],
     ["events",() => mirrorAccountEvents(env)],
-    ["notices",() => drainWorkspaceNotices(env,undefined,now)],
     // Platform mode: retiring, creating, deleting, purging and activity (platform/sweeps.ts).
     ["platforms",() => maintainPlatforms(env,now)],
     // Two-operator proposals past their 24 hours (directory/operator-proposals.ts).
     ["operator-proposals",() => expireOperatorProposals(env,now)],
-    // The operator's backup: each workspace's daily dump (directory/vault-backups.ts).
-    ["vault-backups",() => backUpWorkspaceVaults(env,undefined,now)],
+    // The operator's backup: each workspace's daily dump, plus once-a-day
+    // fallback notice outbox drain while each DO is already awake.
+    ["vault-backups",() => backUpWorkspaceVaults(env,undefined,now,directoryWorkspaceClient(env))],
   ]
   for (const [task,run] of tasks) { try { await run() } catch { console.error(JSON.stringify({ at: "directory.maintenance.pending",task })) } }
 }

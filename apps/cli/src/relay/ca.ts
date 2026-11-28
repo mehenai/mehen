@@ -55,11 +55,29 @@ function concat(parts: Uint8Array[]): Uint8Array {
 }
 
 function ipv6Bytes(address: string): number[] {
-  const [head = "", tail] = address.split("::")
+  let normalized = address
+  // Expand a dotted-quad IPv4 tail (e.g. ::ffff:192.0.2.1 or 64:ff9b::192.0.2.1)
+  // into two 16-bit hex groups before splitting "::".
+  const lastColon = normalized.lastIndexOf(":")
+  const tailPart = lastColon === -1 ? normalized : normalized.slice(lastColon + 1)
+  if (tailPart.includes(".")) {
+    const octets = tailPart.split(".").map((n) => Number.parseInt(n, 10))
+    if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+      throw new Error(`Invalid IPv4-embedded IPv6 address: ${address}`)
+    }
+    const hi = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16)
+    const lo = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16)
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const [head = "", tail] = normalized.split("::")
   const groups = (part: string) => (part === "" ? [] : part.split(":"))
   const left = groups(head)
   const right = tail === undefined ? [] : groups(tail)
-  const fill = tail === undefined ? [] : Array<string>(8 - left.length - right.length).fill("0")
+  const fillCount = tail === undefined ? 0 : 8 - left.length - right.length
+  if (fillCount < 0 || left.length + fillCount + right.length !== 8) {
+    throw new Error(`Invalid IPv6 address: ${address}`)
+  }
+  const fill = Array<string>(fillCount).fill("0")
   return [...left, ...fill, ...right].flatMap((group) => {
     const value = Number.parseInt(group, 16)
     return [value >> 8, value & 0xff]

@@ -19,12 +19,15 @@ import { printJson, printLine } from "../output.ts"
 import { selfLaunchPath, writePrivateAtomic } from "../install-state.ts"
 import { codexAnswer } from "./codex.ts"
 import { cursorAnswer, cursorFailure } from "./cursor.ts"
+import { geminiAnswer } from "./gemini.ts"
+import { appendGuardLog, guardLogPath } from "./guard-log.ts"
 import { type GuardResult, installGuards } from "./install.ts"
-import { type Finding, commandFindings, secretFile, secretInText, toolPath } from "./rules.ts"
+import { type Finding, commandFindings, globMatchesSecret, protectedWritePath, secretFile, secretInText, toolPath } from "./rules.ts"
+import { windsurfAnswer } from "./windsurf.ts"
 
 export const GUARD_LEVELS = ["block", "warn", "off"] as const
 export type GuardLevel = (typeof GUARD_LEVELS)[number]
-export type ToolCall = { tool: "read" | "write" | "shell" | "other"; path?: string; content?: string; command?: string; cwd: string }
+export type ToolCall = { tool: "read" | "write" | "shell" | "other"; path?: string; glob?: string; content?: string; command?: string; cwd: string }
 export type Verdict = { decision: "deny" | "warn" | "allow"; findings: Finding[]; reason: string | null; card: string | null }
 type Env = Record<string, string | undefined>
 
@@ -71,25 +74,65 @@ export function vaultDirs(env: Env): string[] {
   return dirs
 }
 
+// Set during `mehen hook <harness>` invocations so every deny/warn decision is
+// recorded to guard-events.jsonl without side-effecting pure unit tests.
+let activeHarness: Harness | null = null
+
+function recordGuardDecision(env: Env, harness: Harness, tool: ToolCall["tool"], verdict: Verdict): void {
+  if (verdict.decision !== "deny" && verdict.decision !== "warn") return
+  const first = verdict.findings[0]
+  if (!first) return
+  try {
+    const { root } = resolveHome(env)
+    appendGuardLog(guardLogPath(root), {
+      at: new Date().toISOString(),
+      harness,
+      tool,
+      rule: first.rule,
+      action: verdict.decision,
+    })
+  } catch {
+    // Logging must never break or override a guard decision.
+  }
+}
+
 export function judge(call: ToolCall, level: GuardLevel, env: Env): Verdict {
   if (level === "off" || call.tool === "other") return { decision: "allow", findings: [], reason: null, card: null }
   const home = env.HOME || homedir()
   const dirs = vaultDirs(env)
   const findings: Finding[] = []
-  if (call.tool === "read" && call.path) {
-    const why = secretFile(toolPath(call.path, home), call.cwd, home, dirs)
-    if (why) findings.push({ rule: "secret-file", reason: `reading ${call.path} would show you its contents: ${why}`, path: call.path })
+  if (call.tool === "read") {
+    if (call.path) {
+      const resolved = toolPath(call.path, home)
+      const why = secretFile(resolved, call.cwd, home, dirs)
+      if (why) findings.push({ rule: "secret-file", reason: `reading ${call.path} would show you its contents: ${why}`, path: call.path })
+      else if (globMatchesSecret(call.path)) findings.push({ rule: "secret-file", reason: `reading ${call.path} would match environment or key files`, path: call.path })
+    }
+    if (call.glob && findings.length === 0) {
+      const resolvedGlob = toolPath(call.glob, home)
+      const why = secretFile(resolvedGlob, call.cwd, home, dirs)
+      if (why) findings.push({ rule: "secret-file", reason: `searching ${call.glob} would read secret files: ${why}`, path: call.glob })
+      else if (globMatchesSecret(call.glob)) findings.push({ rule: "secret-file", reason: `searching ${call.glob} would match environment or key files`, path: call.glob })
+    }
   }
-  if (call.tool === "shell" && call.command) findings.push(...commandFindings(call.command, call.cwd, home, dirs))
-  if (call.tool === "write" && call.content) {
-    const inText = secretInText(call.content)
-    if (inText) findings.push({ rule: "secret-in-write", reason: `the write to ${call.path ?? "the file"} carries ${inText}`, path: call.path })
+  if (call.tool === "shell" && call.command) findings.push(...commandFindings(call.command, call.cwd, home, dirs, env))
+  if (call.tool === "write") {
+    if (call.path) {
+      const protectedWhy = protectedWritePath(toolPath(call.path, home), call.cwd, home, dirs, env)
+      if (protectedWhy) findings.push({ rule: "secret-file", reason: `writing ${call.path} is blocked: ${protectedWhy}`, path: call.path })
+    }
+    if (call.content) {
+      const inText = secretInText(call.content)
+      if (inText) findings.push({ rule: "secret-in-write", reason: `the write to ${call.path ?? "the file"} carries ${inText}`, path: call.path })
+    }
   }
   if (findings.length === 0) return { decision: "allow", findings, reason: null, card: null }
   const first = findings[0] as Finding
   const reason = `Mehen ${level === "block" ? "blocked this" : "noticed this"}: ${first.reason}. ${FIX[first.rule]}`
   const card = level === "block" ? `Mehen blocked a tool call: ${first.reason}.` : `Mehen: ${first.reason}. Set the guard to block with \`mehen guard block\`.`
-  return { decision: level === "block" ? "deny" : "warn", findings, reason, card }
+  const verdict: Verdict = { decision: level === "block" ? "deny" : "warn", findings, reason, card }
+  if (activeHarness !== null) recordGuardDecision(env, activeHarness, call.tool, verdict)
+  return verdict
 }
 
 // ---- Claude Code ------------------------------------------------------------
@@ -98,15 +141,22 @@ type ClaudeInput = { hook_event_name?: string; cwd?: string; tool_name?: string;
 
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined)
 
-export function claudeToolCall(input: ClaudeInput): ToolCall {
+export function claudeToolCall(input: ClaudeInput, _home = homedir()): ToolCall {
   const cwd = str(input.cwd) ?? process.cwd()
   const args = input.tool_input ?? {}
   switch (input.tool_name) {
     case "Read":
       return { tool: "read", path: str(args.file_path), cwd }
-    case "Grep":
-    case "Glob":
-      return str(args.path) ? { tool: "read", path: str(args.path), cwd } : { tool: "other", cwd }
+    case "Grep": {
+      const path = str(args.path)
+      const glob = str(args.glob)
+      return path || glob ? { tool: "read", ...(path ? { path } : {}), ...(glob ? { glob } : {}), cwd } : { tool: "other", cwd }
+    }
+    case "Glob": {
+      const path = str(args.path)
+      const glob = str(args.pattern)
+      return path || glob ? { tool: "read", ...(path ? { path } : {}), ...(glob ? { glob } : {}), cwd } : { tool: "other", cwd }
+    }
     case "Bash":
       return { tool: "shell", command: str(args.command), cwd }
     case "Write":
@@ -129,7 +179,7 @@ export const SESSION_CONTEXT = "Mehen is on this machine. Keys stay in its vault
 export function claudeAnswer(input: ClaudeInput, env: Env): Record<string, unknown> | null {
   if (input.hook_event_name === "SessionStart") return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: SESSION_CONTEXT } }
   if (input.hook_event_name !== "PreToolUse") return null
-  const verdict = judge(claudeToolCall(input), guardLevel(env), env)
+  const verdict = judge(claudeToolCall(input, env.HOME || homedir()), guardLevel(env), env)
   if (verdict.decision === "deny") return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: verdict.reason }, systemMessage: verdict.card }
   if (verdict.decision === "warn") return { systemMessage: verdict.card }
   return null
@@ -137,19 +187,19 @@ export function claudeAnswer(input: ClaudeInput, env: Env): Record<string, unkno
 
 // ---- the neutral shape, for the pi extension and anything else -------------
 
-type NeutralInput = { tool?: unknown; path?: unknown; content?: unknown; command?: unknown; cwd?: unknown }
+type NeutralInput = { tool?: unknown; path?: unknown; glob?: unknown; content?: unknown; command?: unknown; cwd?: unknown }
 
 export function neutralAnswer(input: NeutralInput, env: Env): Verdict {
   const tool = input.tool === "read" || input.tool === "write" || input.tool === "shell" ? input.tool : "other"
-  return judge({ tool, path: str(input.path), content: str(input.content), command: str(input.command), cwd: str(input.cwd) ?? process.cwd() }, guardLevel(env), env)
+  return judge({ tool, path: str(input.path), glob: str(input.glob), content: str(input.content), command: str(input.command), cwd: str(input.cwd) ?? process.cwd() }, guardLevel(env), env)
 }
 
-export const HARNESSES = ["claude-code", "cursor", "codex", "check"] as const
+export const HARNESSES = ["claude-code", "cursor", "codex", "gemini", "windsurf", "check"] as const
 type Harness = (typeof HARNESSES)[number]
 
-// Cursor and Codex let a tool call through when a hook fails, unless it
-// answers a denial (Cursor) or exits 2 with the reason on stderr (Codex):
-// so whatever goes wrong here, those two are told to block.
+// Harnesses let a tool call through when a hook fails with exit 1, unless it
+// answers a denial (Cursor) or exits 2 with the reason on stderr (Claude Code,
+// Codex, Gemini CLI, Windsurf): so whatever goes wrong here, fail closed.
 const BLOCK = EXIT.usage
 
 async function readInput(): Promise<Record<string, unknown>> {
@@ -173,43 +223,63 @@ function answerFor(harness: Harness, input: Record<string, unknown>, env: Env): 
       return cursorAnswer(input, env)
     case "codex":
       return codexAnswer(input, env)
+    case "gemini":
+      return geminiAnswer(input, env)
+    case "windsurf":
+      return windsurfAnswer(input, env)
   }
 }
 
 export const hookCommand: Command = {
-  summary: "the guard an agent harness runs before each tool call: reads its hook JSON on stdin, answers deny, warn or nothing (mehen hook claude-code|cursor|codex|check)",
-  spec: { usage: "mehen hook <claude-code|cursor|codex|check>", flags: {}, positionals: { min: 1, max: 1 } },
-  examples: [["hook", "claude-code"], ["hook", "cursor"], ["hook", "codex"], ["hook", "check"]],
+  summary: "the guard an agent harness runs before each tool call: reads its hook JSON on stdin, answers deny, warn or nothing (mehen hook claude-code|cursor|codex|gemini|windsurf|check)",
+  spec: { usage: "mehen hook <claude-code|cursor|codex|gemini|windsurf|check>", flags: {}, positionals: { min: 1, max: 1 } },
+  examples: [["hook", "claude-code"], ["hook", "cursor"], ["hook", "codex"], ["hook", "gemini"], ["hook", "windsurf"], ["hook", "check"]],
   notes: [
-    "claude-code answers PreToolUse with permissionDecision deny and a systemMessage card, and SessionStart with a short note on using the vault.",
-    "cursor answers beforeShellExecution, beforeReadFile and preToolUse (Write) with { permission, user_message, agent_message }, and sessionStart with additional_context; it answers a denial when it cannot check the call.",
+    "claude-code answers PreToolUse with permissionDecision deny and a systemMessage card, and SessionStart with a short note on using the vault; unexpected errors exit 2 to block.",
+    "cursor answers beforeShellExecution, beforeReadFile and preToolUse (Write/StrReplace/Edit/MultiEdit/EditNotebook) with { permission, user_message, agent_message }, and sessionStart with additional_context; it answers a denial when it cannot check the call.",
     "codex answers PreToolUse (Bash, apply_patch) and SessionStart in Claude Code's shape; when it cannot check the call it exits 2 with the reason on stderr, which Codex reads as a block.",
-    "check takes { tool: read|write|shell, path?, content?, command?, cwd } and prints { decision, reason, card, findings }, for any other harness.",
+    "gemini answers BeforeTool and SessionStart for Gemini CLI; unexpected errors exit 2 to block.",
+    "windsurf answers pre_read_code, pre_write_code and pre_run_command for Windsurf Cascade, exiting 2 with the reason on stderr to block.",
+    "check takes { tool: read|write|shell, path?, content?, command?, cwd } and prints { decision, reason, card, findings }, for pi, OpenCode and any other harness.",
     "The level is MEHEN_GUARD, else guard.json in the mehen home, else block; warn shows the card without blocking, off says nothing.",
   ],
   async run({ args, env }) {
     const wanted = args.positionals[0]
     if (!(HARNESSES as readonly unknown[]).includes(wanted)) throw usageError(`mehen hook knows ${HARNESSES.join(", ")}, not ${JSON.stringify(wanted)}.`, "mehen hook --help")
     const harness = wanted as Harness
-    if (harness === "claude-code" || harness === "check") {
-      const answer = answerFor(harness, await readInput(), env)
-      if (answer !== null) process.stdout.write(`${JSON.stringify(answer)}\n`)
-      return EXIT.ok
-    }
-    let answer: unknown
+    activeHarness = harness
     try {
-      answer = answerFor(harness, await readInput(), env)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (harness === "cursor") {
-        process.stdout.write(`${JSON.stringify(cursorFailure(message))}\n`)
+      if (harness === "check") {
+        const answer = answerFor(harness, await readInput(), env)
+        if (answer !== null) process.stdout.write(`${JSON.stringify(answer)}\n`)
         return EXIT.ok
       }
-      process.stderr.write(`The Mehen guard could not check this call (${message}); run \`mehen doctor\` to see why.\n`)
-      return BLOCK
+      let answer: unknown
+      try {
+        answer = answerFor(harness, await readInput(), env)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (harness === "cursor") {
+          process.stdout.write(`${JSON.stringify(cursorFailure(message))}\n`)
+          return EXIT.ok
+        }
+        process.stderr.write(`The Mehen guard could not check this call (${message}); run \`mehen doctor\` to see why.\n`)
+        return BLOCK
+      }
+      if (harness === "windsurf") {
+        const verdict = answer as { decision: "deny" | "warn" | "allow"; message: string | null }
+        if (verdict.decision === "deny") {
+          if (verdict.message) process.stderr.write(`${verdict.message}\n`)
+          return BLOCK
+        }
+        if (verdict.decision === "warn" && verdict.message) process.stderr.write(`${verdict.message}\n`)
+        return EXIT.ok
+      }
+      if (answer !== null) process.stdout.write(`${JSON.stringify(answer)}\n`)
+      return EXIT.ok
+    } finally {
+      activeHarness = null
     }
-    if (answer !== null) process.stdout.write(`${JSON.stringify(answer)}\n`)
-    return EXIT.ok
   },
 }
 
@@ -218,6 +288,9 @@ const RESTART: Record<GuardResult["agent"], string> = {
   pi: "restart pi (or /reload) to pick it up",
   cursor: "Cursor reloads hooks.json by itself; restart it if the hooks do not show in its Hooks settings",
   codex: "restart Codex to pick it up",
+  opencode: "restart OpenCode to pick it up",
+  gemini: "restart Gemini CLI to pick it up",
+  windsurf: "reload Windsurf to pick it up",
 }
 
 export const guardCommand: Command = {
@@ -235,7 +308,16 @@ export const guardCommand: Command = {
       if (binary === null) throw usageError("The guard hooks name the installed mehen, and this one runs from source. Install mehen with `curl -fsSL https://mehen.dev/install | sh`, then run `mehen guard install`.", "mehen guard --help")
       const options = { home: env.HOME || homedir(), binary, remove: wanted === "remove", dryRun: args.bool("dry-run") }
       const { root } = resolveHome(env)
-      const run = () => installGuards({ ...options, vaultDirs: vaultDirs(env), ownedFile: join(root, "guard-installed.json"), codexHome: env.CODEX_HOME || undefined })
+      const run = () =>
+        installGuards({
+          ...options,
+          vaultDirs: vaultDirs(env),
+          ownedFile: join(root, "guard-installed.json"),
+          codexHome: env.CODEX_HOME || undefined,
+          claudeConfigDir: env.CLAUDE_CONFIG_DIR || undefined,
+          piAgentDir: env.PI_CODING_AGENT_DIR || undefined,
+          xdgConfigHome: env.XDG_CONFIG_HOME || undefined,
+        })
       // A dry run only reads: the home is checked, never created, and no
       // lock is taken. A real one takes the guard lock, so two never read
       // the same file and both write it.

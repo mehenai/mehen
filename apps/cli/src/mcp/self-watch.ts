@@ -19,10 +19,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonicalJson } from "@mehen/protocol/canonical-json"
 import type { Env } from "../config.ts"
-import { type CliMcp, type InstalledRecord, type Installation, type McpHandover, bootId, installation, mcpHandoverNow, pidAlive, readInstallState, selfBuild } from "../install-state.ts"
+import { type CliMcp, type InstalledRecord, type Installation, type McpHandover, bootId, installation, mcpHandoverNow, pidAlive, readInstallState } from "../install-state.ts"
 import { compareVersions, downloadBase, releaseTrust, sha256, verifiedRelease } from "../release-client.ts"
 import { scheduleBackgroundUpdate } from "../update.ts"
-import { VERSION } from "../version.ts"
+import { BUILD_KIND, type BuildKind, VERSION } from "../version.ts"
 
 export const IDLE_INTERVAL_MS = 60_000
 // A replacement that failed verification is not looked at again for an hour.
@@ -36,10 +36,12 @@ const LAUNCH_KEEP_MS = 3_600_000
 // environment: the home, the release and update controls and
 // what its skills refresh reads, nothing else.
 const UPDATER_ENV = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "MEHEN_HOME", "MEHEN_CONFIG_DIR", "MEHEN_MANAGED_CONTEXT", "MEHEN_DL_BASE", "MEHEN_RELEASE_KEYS", "MEHEN_NO_AUTO_UPDATE", "CI", "MEHEN_SELF_EXECUTABLE"] as const
+const RELEASE_SCRUBBED_UPDATER_ENV = new Set(["MEHEN_DL_BASE", "MEHEN_RELEASE_KEYS"])
 
-export function updaterEnv(env: Env): Record<string, string> {
+export function updaterEnv(env: Env, build: BuildKind = BUILD_KIND): Record<string, string> {
   const out: Record<string, string> = {}
   for (const key of UPDATER_ENV) {
+    if (build === "release" && RELEASE_SCRUBBED_UPDATER_ENV.has(key)) continue
     const value = env[key]
     if (value !== undefined) out[key] = value
   }
@@ -317,7 +319,7 @@ export async function verifyReplacement(options: { env: Env; binary: string; run
   }
   await options.hooks?.afterRead?.()
   if (bytes.length !== record.size || sha256(bytes) !== record.sha256) return refused("its bytes are not the ones the signed update record names", unsettled)
-  const verified = await verifiedRelease(record.manifest, releaseTrust(env, downloadBase(env), selfBuild(env))).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)))
+  const verified = await verifiedRelease(record.manifest, releaseTrust(env, downloadBase(env), BUILD_KIND)).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)))
   if (verified instanceof Error) return refused(`its retained release manifest does not verify (${verified.message})`)
   const manifest = verified.manifest
   const file = manifest.files.find((f) => f.name.startsWith(`mehen-${process.platform}-`) && f.sha256 === record.sha256 && f.size === record.size)

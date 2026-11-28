@@ -33,7 +33,8 @@ export type RelayMaterial = {
 }
 
 export const MAX_RELAY_RESPONSE_BYTES = 32 * 1024 * 1024
-export const RELAY_UPSTREAM_TIMEOUT_MS = 30_000
+export const RELAY_UPSTREAM_TIMEOUT_MS = 120_000
+export const MAX_RELAY_UPSTREAM_TIMEOUT_MS = 600_000
 
 // RFC 9110 hop-by-hop headers, plus headers that would let an upstream set
 // browser state, weaken vault security policies, or override cache/CORS rules
@@ -71,7 +72,86 @@ export const RELAY_ACCEPT_ENCODING = "gzip, br"
 // refuse a request without one. It is added here, after authorisation, so
 // it is no part of the approved headers, the approval page or the audit.
 const RELAY_USER_AGENT = "mehen-relay"
-const DECODED_CODINGS = ["identity", "gzip", "br"]
+const DECODED_CODINGS = ["identity", "gzip", "x-gzip", "br", "deflate"]
+const EXPLICIT_DECOMPRESS: Record<string, "gzip" | "deflate"> = {
+  "x-gzip": "gzip",
+  deflate: "deflate",
+}
+
+let getBodySupportCache: boolean | null = null
+export function supportsGetRequestBody(): boolean {
+  if (getBodySupportCache !== null) return getBodySupportCache
+  try {
+    new Request("https://example.invalid/", { method: "GET", body: new Uint8Array([1]) })
+    getBodySupportCache = true
+  } catch {
+    getBodySupportCache = false
+  }
+  return getBodySupportCache
+}
+
+// Lazily pipes non-empty chunks through DecompressionStream so 0-byte chunked
+// responses with Content-Encoding: x-gzip or deflate complete cleanly without
+// throwing Z_BUF_ERROR while real compressed payloads are decoded before
+// StreamRedactor scans them.
+function lazyDecompressionStream(source: ReadableStream<Uint8Array>, format: "gzip" | "deflate"): ReadableStream<Uint8Array> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+  let decomp: DecompressionStream | null = null
+  let decompWriter: WritableStreamDefaultWriter<BufferSource> | null = null
+  let decompReader: ReadableStreamDefaultReader<Uint8Array> | null = null
+  let pumpDone: Promise<void> | null = null
+  let started = false
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!started) {
+        reader = source.getReader()
+        let first: ReadableStreamReadResult<Uint8Array>
+        for (;;) {
+          first = await reader.read()
+          if (first.done) {
+            controller.close()
+            return
+          }
+          if (first.value.byteLength > 0) break
+        }
+        started = true
+        decomp = new DecompressionStream(format)
+        decompWriter = decomp.writable.getWriter()
+        decompReader = decomp.readable.getReader()
+        const srcReader = reader
+        const writer = decompWriter
+        const firstChunk = first.value
+        pumpDone = (async () => {
+          try {
+            await writer.write(firstChunk as BufferSource)
+            for (;;) {
+              const next = await srcReader.read()
+              if (next.done) break
+              if (next.value.byteLength > 0) await writer.write(next.value as BufferSource)
+            }
+            await writer.close()
+          } catch (error) {
+            await writer.abort(error).catch(() => undefined)
+          }
+        })()
+      }
+      const out = await decompReader!.read()
+      if (out.done) {
+        await pumpDone?.catch(() => undefined)
+        controller.close()
+        return
+      }
+      controller.enqueue(out.value)
+    },
+    async cancel(reason) {
+      await decompReader?.cancel(reason).catch(() => undefined)
+      await decompWriter?.abort(reason).catch(() => undefined)
+      if (reader) await reader.cancel(reason).catch(() => undefined)
+      else await source.cancel(reason).catch(() => undefined)
+    },
+  })
+}
 
 export function connectionTokens(value: string | null): string[] {
   return (value ?? "")
@@ -125,16 +205,18 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
   requestHeaders.set("accept-encoding", RELAY_ACCEPT_ENCODING)
   if (!requestHeaders.has("user-agent")) requestHeaders.set("user-agent", RELAY_USER_AGENT)
   const controller = new AbortController()
+  const upstreamRequest = new Request(material.url, { method: material.method, headers: requestHeaders, body, redirect: "manual", signal: controller.signal })
   const onCallerAbort = () => controller.abort(options.signal?.reason)
   if (options.signal) {
     if (options.signal.aborted) controller.abort(options.signal.reason)
     else options.signal.addEventListener("abort", onCallerAbort, { once: true })
   }
-  const timeoutMs = options.timeoutMs ?? RELAY_UPSTREAM_TIMEOUT_MS
+  const requestedTimeout = options.timeoutMs ?? RELAY_UPSTREAM_TIMEOUT_MS
+  const timeoutMs = Math.min(Math.max(requestedTimeout, 1), MAX_RELAY_UPSTREAM_TIMEOUT_MS)
   const timer = setTimeout(() => controller.abort(new Error("relay upstream timeout")), timeoutMs)
   let response: Response
   try {
-    response = await upstreamFetch(new Request(material.url, { method: material.method, headers: requestHeaders, body, redirect: "manual", signal: controller.signal }))
+    response = await upstreamFetch(upstreamRequest)
   } catch {
     options.signal?.removeEventListener("abort", onCallerAbort)
     if (isReadMethod(material.method)) throw new VaultError("upstream_failed", `Could not reach ${host}. Nothing was changed by the vault; retry later.`, { retryAfter: 5 })
@@ -189,9 +271,15 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
     return new Response(null, { status: response.status, headers })
   }
 
+  // Cloudflare Workers fetch() auto-decompresses gzip and br, but leaves
+  // x-gzip and deflate raw compressed. Explicitly decode them before
+  // StreamRedactor so echoed secrets cannot bypass redaction on Workers.
+  const explicitFormat = EXPLICIT_DECOMPRESS[coding]
+  const plainBody = explicitFormat ? lazyDecompressionStream(upstreamBody, explicitFormat) : upstreamBody
+
   const redactor = new StreamRedactor(needles)
   let seen = 0
-  const scrubbed = upstreamBody.pipeThrough(
+  const scrubbed = plainBody.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         seen += chunk.length

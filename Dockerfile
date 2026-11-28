@@ -4,8 +4,12 @@
 #
 # Builds the standalone Linux glibc binary with the vault UI and local engine
 # embedded, then runs it as an unprivileged user against a 0700 data volume.
-# Put TLS in front (Tailscale serve, Caddy, or `docker compose --profile caddy`)
-# and pass MEHEN_SERVE_ORIGIN=https://<your-vault-host>.
+# Put TLS in front (Tailscale serve, Caddy, or `docker compose --profile caddy`),
+# pass MEHEN_SERVE_ORIGIN=https://<your-vault-host>, and set
+# MEHEN_SERVE_TRUSTED_PROXIES to your reverse proxy's CIDR/loopback so per-IP
+# rate limits use the client's X-Forwarded-For address. For strict key custody
+# in containers, mount a 0400/0600 32-byte KEK secret and set
+# MEHEN_SERVE_KEK_FILE=/run/secrets/mehen_kek.
 
 # The builder runs on the build machine's own platform and cross-compiles for
 # the target, as a release does on a Mac, so a multi-platform build never

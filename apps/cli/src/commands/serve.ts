@@ -14,14 +14,16 @@ import { ensureHelper, helperOverride } from "../mehen-se.ts"
 import { note, printJson, printLine } from "../output.ts"
 import { VERSION, isCompiledBinary } from "../version.ts"
 
-const USAGE = "mehen serve [--port <port>] [--data <dir>] [--origin https://<name>] [--bind <address>] [--custody auto|strict] [--trusted-proxy <cidr|loopback>]..."
+const USAGE = "mehen serve [--port <port>] [--data <dir>] [--origin https://<name>] [--bind <address>] [--custody auto|strict] [--kek-file <path>] [--trusted-proxy <cidr|loopback>]..."
 const SOURCE_HELPER = join(import.meta.dir, "../../native/mehen-se/build/mehen-se")
 
-const CUSTODY_LINE = {
+const CUSTODY_LINE: Record<"secure-enclave" | "keychain" | "keyring" | "kek-file" | "file", string> = {
   "secure-enclave": "Key: held by this Mac's Secure Enclave.",
+  keychain: "Key: in this Mac's login keychain.",
   keyring: "Key: in your login keyring.",
+  "kek-file": "Key: wrapped with an external key file (keys.sealed.json in the data directory).",
   file: "Key: in a file only you can read (keys.json in the data directory).",
-} as const
+}
 
 // The Secure Enclave helper that seals the vault's keys on a Mac, found as
 // the device key's is: MEHEN_SE_PATH outside a release build, else the
@@ -55,16 +57,18 @@ export const serveCommand: Command = {
       origin: { type: "string" },
       bind: { type: "string" },
       custody: { type: "string" },
+      "kek-file": { type: "string" },
       "trusted-proxy": { type: "list" },
     },
     positionals: { min: 0, max: 0 },
   },
-  examples: [["serve"], ["serve", "--port", "7788", "--data", "/srv/mehen"], ["serve", "--origin", "https://vault.example.com", "--trusted-proxy", "loopback"], ["serve", "--custody", "strict"]],
+  examples: [["serve"], ["serve", "--port", "7788", "--data", "/srv/mehen"], ["serve", "--origin", "https://vault.example.com", "--trusted-proxy", "loopback"], ["serve", "--custody", "strict"], ["serve", "--custody", "strict", "--kek-file", "/run/secrets/mehen_kek"]],
   notes: [
     "Without --origin the vault answers on this machine's loopback only, at http://localhost:<port> (7787 by default).",
     "With --origin it answers that https name only; put TLS in front of it (tailscale serve, Caddy). Pass --trusted-proxy <cidr|loopback> to trust X-Forwarded-For from your reverse proxy.",
-    "--custody strict refuses to fall back to plaintext keys.json when neither Secure Enclave nor a login keyring is available.",
-    "--json prints one line, { origin, data, bootstrap, dumpable, custody }, once it is listening; custody is secure-enclave, keyring or file, what keeps the vault's root key.",
+    "--custody strict refuses to fall back to plaintext keys.json when neither Secure Enclave, login keychain/keyring, nor --kek-file is available.",
+    "--kek-file <path> (or MEHEN_SERVE_KEK_FILE) wraps the vault's root key with a 0600 32-byte key file (e.g. Docker secrets or systemd LoadCredential) so keys.json is not stored plaintext on disk.",
+    "--json prints one line, { origin, data, bootstrap, dumpable, custody }, once it is listening; custody is secure-enclave, keychain, keyring, kek-file or file, what keeps the vault's root key.",
   ],
   async run({ args, json, env }) {
     // Everything the vault writes (its databases and their journals, keys,
@@ -72,6 +76,9 @@ export const serveCommand: Command = {
     process.umask(0o077)
     const custodyMode = args.string("custody") ?? env.MEHEN_CUSTODY ?? "auto"
     if (custodyMode !== "auto" && custodyMode !== "strict") throw usageError("--custody must be auto or strict.", USAGE)
+    const kekFileArg = args.string("kek-file")
+    if (kekFileArg !== null && !kekFileArg.trim()) throw usageError("--kek-file takes a path to a key file.", USAGE)
+    const kekFile = kekFileArg?.trim() ?? (env.MEHEN_SERVE_KEK_FILE?.trim() || undefined)
     const trustedProxies = args.list("trusted-proxy")
     for (const proxy of trustedProxies) {
       if (!proxy.trim()) throw usageError("--trusted-proxy takes a CIDR, IP or loopback.", USAGE)
@@ -85,6 +92,7 @@ export const serveCommand: Command = {
           hostname: args.string("bind") ?? undefined,
           origin: args.string("origin") ?? undefined,
           ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
+          ...(kekFile ? { kekFile } : {}),
         },
         env,
       )
@@ -96,7 +104,13 @@ export const serveCommand: Command = {
     let vault
     try {
       vault = await host.startLocalVault(config, {
-        custody: { platform: process.platform, env, helper: await enclaveHelper(env), strict: custodyMode === "strict" },
+        custody: {
+          platform: process.platform,
+          env,
+          helper: await enclaveHelper(env),
+          strict: custodyMode === "strict",
+          ...(kekFile ? { kekFile } : {}),
+        },
         strictCustody: custodyMode === "strict",
         version: VERSION,
       })

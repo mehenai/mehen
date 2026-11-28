@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, readlink, rename, rm, stat } from "node:fs/pr
 import { dirname, join, relative, resolve } from "node:path"
 import skill from "../../../../skills/mehen/SKILL.md" with { type: "text" }
 import { VERSION } from "../version.ts"
-import { type AgentName, agents } from "./agents.ts"
+import { type AgentName, agents, detectAgent } from "./agents.ts"
 import { atomicText, info, safePath, textFile } from "./files.ts"
 import type { State } from "./state.ts"
 
@@ -19,8 +19,10 @@ export type SkillReport = { path: string; status: SkillStatus; reason?: string }
 export type SkillOptions = { home: string; bases: readonly SkillBase[]; dryRun?: boolean; remove?: boolean; force?: boolean; skillsOnly?: boolean; state: State }
 
 // The folders agents read skills from; each agent names one (agents.ts).
-export type SkillBase = ".claude" | ".agents"
-export const SKILL_BASES: readonly SkillBase[] = [".claude", ".agents"]
+export type SkillBase = ".claude" | ".agents" | ".gemini/antigravity" | ".codeium/windsurf" | ".cline" | ".gemini"
+export const DEFAULT_SKILL_BASES: readonly SkillBase[] = [".claude", ".agents"]
+export const EXTRA_SKILL_BASES: readonly SkillBase[] = [".gemini/antigravity", ".codeium/windsurf", ".cline", ".gemini"]
+export const SKILL_BASES: readonly SkillBase[] = [...DEFAULT_SKILL_BASES, ...EXTRA_SKILL_BASES]
 export function skillPath(home: string, base: SkillBase): string {
   return join(home, base, "skills", "mehen", "SKILL.md")
 }
@@ -88,7 +90,7 @@ async function prune(home: string, paths: string[]) {
 // The skills kept by a removal that leaves other managed MCP entries: they
 // still read the skill, so nothing is touched.
 export function keptSkills(home: string, consumers: number): SkillReport[] {
-  return SKILL_BASES.map((base) => ({ path: skillPath(home, base), status: "unchanged", reason: `Kept: ${consumers} managed MCP ${consumers === 1 ? "entry still uses" : "entries still use"} it; it goes with the last one.` }))
+  return DEFAULT_SKILL_BASES.map((base) => ({ path: skillPath(home, base), status: "unchanged", reason: `Kept: ${consumers} managed MCP ${consumers === 1 ? "entry still uses" : "entries still use"} it; it goes with the last one.` }))
 }
 export async function installSkills(options: SkillOptions): Promise<SkillReport[]> {
   const { home, bases, dryRun, remove, force, skillsOnly, state } = options
@@ -97,6 +99,7 @@ export async function installSkills(options: SkillOptions): Promise<SkillReport[
     const path = skillPath(home, base)
     const dir = dirname(path)
     const key = relative(home, path)
+    if (EXTRA_SKILL_BASES.includes(base) && !bases.includes(base) && !(await info(path)) && !(await info(dir))) continue
     const unchosen = !skillsOnly && !remove && !bases.includes(base)
     const refreshOnly = skillsOnly || unchosen
     try {
@@ -138,7 +141,7 @@ export async function installSkills(options: SkillOptions): Promise<SkillReport[
       }
       const content = stampedSkill()
       const status = previous === content ? "unchanged" : previous !== null || linked ? "updated" : "added"
-      const backup = join(home, ".config/mehen/backups/skills", base.slice(1), "mehen")
+      const backup = join(home, ".config/mehen/backups/skills", base.slice(1).replaceAll("/", "-"), "mehen")
       const replaceForeign = linked || (previous !== null && !owned)
       if (replaceForeign) {
         await safePath(home, dirname(backup))
@@ -176,23 +179,24 @@ export type SkillCopy =
 const COPY_MAX_BYTES = 1 << 20
 
 // Installed as setup detects it, from the agent's folder, its file or its
-// binary on PATH.
-async function installedReaders(home: string, base: SkillBase, path: string, platform: NodeJS.Platform): Promise<AgentName[]> {
+// binary on PATH, using the same empty-skills-dir filter as setup/index.ts.
+async function installedReaders(home: string, base: SkillBase, path: string, platform: NodeJS.Platform, env: Record<string, string | undefined> = {}): Promise<AgentName[]> {
   const readers: AgentName[] = []
-  for (const agent of agents(home, platform)) {
+  const detectEnv = { ...env, PATH: path }
+  for (const agent of agents(home, platform, detectEnv)) {
     if (agent.skills !== base || agent.name === "mcp-file") continue
-    if ((agent.dir !== null && await info(agent.dir)) || await info(agent.file) || (agent.binary !== null && Bun.which(agent.binary, { PATH: path }))) readers.push(agent.name)
+    if (await detectAgent(agent, detectEnv, home)) readers.push(agent.name)
   }
   return readers
 }
 
-async function skillCopy(home: string, base: SkillBase, path: string, platform: NodeJS.Platform): Promise<SkillCopy> {
+async function skillCopy(home: string, base: SkillBase, path: string, platform: NodeJS.Platform, env: Record<string, string | undefined> = {}): Promise<SkillCopy> {
   const file = skillPath(home, base)
   const dir = dirname(file)
   const dirLinked = (await info(dir))?.isSymbolicLink() ?? false
   const fileLinked = !dirLinked && ((await info(file))?.isSymbolicLink() ?? false)
   const target = await stat(file).catch((error: unknown) => { if ((error as { code?: string }).code === "ENOENT") return null; throw error })
-  if (target === null && !dirLinked && !fileLinked) return { path: file, state: "missing", readers: await installedReaders(home, base, path, platform) }
+  if (target === null && !dirLinked && !fileLinked) return { path: file, state: "missing", readers: await installedReaders(home, base, path, platform, env) }
   if (target === null || !target.isFile()) return { path: file, state: "unreadable", reason: target === null ? "a symbolic link to nothing" : "not a file" }
   if (target.size > COPY_MAX_BYTES) return { path: file, state: "unreadable", reason: `larger than ${COPY_MAX_BYTES} bytes` }
   const text = await readFile(file, "utf8")
@@ -205,11 +209,16 @@ async function skillCopy(home: string, base: SkillBase, path: string, platform: 
   return { path: file, state: version === VERSION || (version === null && text === skill) ? "current" : "stale", version }
 }
 
-export async function skillCopies(home: string, path: string, platform = process.platform): Promise<SkillCopy[]> {
+export async function skillCopies(home: string, path: string, platform = process.platform, env: Record<string, string | undefined> = {}): Promise<SkillCopy[]> {
   const copies: SkillCopy[] = []
   for (const base of SKILL_BASES) {
+    if (EXTRA_SKILL_BASES.includes(base)) {
+      const file = skillPath(home, base)
+      const exists = Boolean(await info(file)) || Boolean(await info(dirname(file)))
+      if (!exists && (await installedReaders(home, base, path, platform, env)).length === 0) continue
+    }
     try {
-      copies.push(await skillCopy(home, base, path, platform))
+      copies.push(await skillCopy(home, base, path, platform, env))
     } catch (error) {
       copies.push({ path: skillPath(home, base), state: "unreadable", reason: (error as { code?: string }).code ?? (error instanceof Error ? error.message : String(error)) })
     }

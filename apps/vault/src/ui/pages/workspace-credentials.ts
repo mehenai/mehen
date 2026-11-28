@@ -20,12 +20,12 @@ import { hasActiveRule, isGrant } from "../policy-rules-list.ts"
 import { postureCard } from "../posture-card.ts"
 import { pushAllowanceCard, pushDeleteWords, pushedToCard } from "../push-credential.ts"
 import { type WorkspaceShell, workspaceHref } from "../shell.ts"
-import { MODE_WORDS, TYPE_INTO_WARNING, joinWords } from "../wording.ts"
+import { MODE_WORDS, TYPE_INTO_WARNING, joinWords, relativeAgo } from "../wording.ts"
 import { type Viewer, HELD_WORDS, belongsToWords, canPurgePrivate, canPushAgain, creatableHomes, credentialControls } from "../workspace-rights.ts"
 
 // `adding` renders the add sheet open, for the gallery; the page itself
 // opens it from the page head's button.
-export type CredentialsPageData = { viewer: Viewer; items: WorkspaceItemSummary[]; projects: WorkspaceProject[]; adding?: boolean }
+export type CredentialsPageData = { viewer: Viewer; items: WorkspaceItemSummary[]; projects: WorkspaceProject[]; adding?: boolean; now?: number }
 
 // What items.describe adds for a person: the stable identity and revisions
 // the page binds its signatures to, and the OAuth client or connections the
@@ -67,14 +67,20 @@ function belongsBadge(item: Pick<WorkspaceItemSummary, "home">, slugs: ReadonlyM
   return html`<span class="belongs" data-belongs="${item.home.kind}">${belongsToWords(item.home, slugs)}</span>`
 }
 
+function lastUsedBadge(lastUsedAt: string | null | undefined, now: number): Html {
+  if (lastUsedAt === null || lastUsedAt === undefined) return html`<span class="small muted cred-last-used">Never used</span>`
+  const ago = relativeAgo(lastUsedAt, now)
+  return html`<span class="small muted cred-last-used" title="${lastUsedAt}">${ago !== null ? `Used ${ago}` : html`Used ${timeTag(lastUsedAt)}`}</span>`
+}
+
 // Belongs to is a fact about the credential, so it is text under the name;
-// the side holds only its status.
-function credentialRow(item: WorkspaceItemSummary, slugs: ReadonlyMap<string, string>, ws: string): Html {
+// the side holds its status and when it was last used.
+function credentialRow(item: WorkspaceItemSummary, slugs: ReadonlyMap<string, string>, ws: string, now: number): Html {
   const status = item.review !== undefined && item.status === "active" ? pill("Needs review", "warn") : itemStatusPill(item.status)
   return html`<li class="row" data-row data-group="${item.home.kind}" data-search="${[item.slug, item.provider ?? "", serviceName(item), item.account ?? "", ...(isLeaseOnly(item) ? [] : item.hosts)].join(" ").toLowerCase()}">
     ${serviceTile(item)}
     <a class="row-main" href="${workspaceHref(ws, `/items/${encodeURIComponent(item.slug)}`)}"><span class="row-title">${cardText(item.slug)}</span><span class="row-sub">${cardText(serviceName(item))}${item.account !== null ? html` as ${cardText(item.account)}` : ""}. Belongs to: ${belongsToWords(item.home, slugs)}</span></a>
-    <span class="row-side">${status}</span>
+    <span class="row-side">${status}${lastUsedBadge(item.lastUsedAt, now)}</span>
   </li>`
 }
 
@@ -140,6 +146,7 @@ function manageListCard(viewer: Viewer): Html {
 export function workspaceCredentialsPage(shell: WorkspaceShell, data: CredentialsPageData): PageInput {
   const ws = shell.identity.workspace.slug
   const slugs = slugMap(data.projects)
+  const now = data.now ?? Date.now()
   const count = (kind: string) => data.items.filter((i) => i.home.kind === kind).length
   const adds = creatableHomes(data.viewer, data.projects).length > 0
   return {
@@ -161,7 +168,7 @@ export function workspaceCredentialsPage(shell: WorkspaceShell, data: Credential
             <button type="button" class="chip" data-chip="all" data-value="" aria-pressed="true">All <span class="n">${data.items.length}</span></button>
             ${(["project", "workspace", "member"] as const).filter((k) => count(k) > 0).map((k) => html`<button type="button" class="chip" data-chip="group" data-value="${k}" aria-pressed="false">${k === "project" ? "Project" : k === "workspace" ? "Whole workspace" : "Only me"} <span class="n">${count(k)}</span></button>`)}
           </div>
-          <section class="card"><ul class="rows" data-region="list">${data.items.map((i) => credentialRow(i, slugs, ws))}</ul>
+          <section class="card"><ul class="rows" data-region="list">${data.items.map((i) => credentialRow(i, slugs, ws, now))}</ul>
           <div data-region="no-match" hidden>${emptyState("search", "Nothing matches", "Try another word, or All.")}</div></section>`
         : html`<section class="card">${emptyState("key", "No credentials yet", adds ? "Add one with the button above, or an agent asks for one with a link you fill in." : "An agent asks for one with a link you fill in.")}</section>`}
       ${manageListCard(data.viewer)}`,
@@ -375,7 +382,13 @@ export function workspaceCredentialPage(shell: WorkspaceShell, data: CredentialP
     current: "credentials",
     ...(rulesLine !== undefined ? { policyRules: rulesLine } : {}),
     boot: { page: "ws-credential", slug: item.slug, home: item.home, id: item.id, kind: item.kind, version: item.version, configRevision: item.configRevision, dependencyRevision: item.dependencyRevision, ...(item.previous ? { previous: item.previous.version } : {}), ...web },
-    body: html`${pageHead({ tile: serviceTile(item, "xl"), eyebrow: "Credential", title: cardText(item.slug), lead: html`${cardText(serviceName(item))}${item.account !== null ? html` as ${cardText(item.account)}` : ""}` })}
+    body: html`${pageHead({
+        tile: serviceTile(item, "xl"),
+        eyebrow: "Credential",
+        title: cardText(item.slug),
+        lead: html`${cardText(serviceName(item))}${item.account !== null ? html` as ${cardText(item.account)}` : ""}`,
+        actions: shell.pages.includes("audit") ? html`<a class="btn secondary sm" href="${workspaceHref(ws, `/audit?item=${encodeURIComponent(item.slug)}`)}" data-region="view-activity">${icon("list")}<span>View activity</span></a>` : undefined,
+      })}
       ${data.viewer.held === true ? notice("warn", HELD_WORDS) : ""}
       ${attentionNotice(item, controls.rotate ? credentialRenewal(item) : null)}
       ${factsCard(item, slugs)}${previousCard(item, controls.rotate)}

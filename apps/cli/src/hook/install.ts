@@ -9,14 +9,18 @@ import { realpathSync, rmSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { writePrivateAtomic } from "../install-state.ts"
+import { GEMINI_TOOLS } from "./gemini.ts"
+import { OPENCODE_MARKER, OPENCODE_PLUGIN_FILE, opencodePlugin } from "./opencode.ts"
 import { PI_EXTENSION_FILE, PI_MARKER, piExtension } from "./pi.ts"
-import { checkUnique, hasComments, insertItem, patchItem, removeItem } from "./jsonc.ts"
+import { WINDSURF_EVENTS } from "./windsurf.ts"
+import { checkUnique, hasComments, insertItem, patchItem, removeItem, replaceItem } from "./jsonc.ts"
 import { FileChanged, atomicText, info, safePath, textFile, unchanged } from "../setup/files.ts"
 import { shellWord } from "../shell-word.ts"
 import { object, parseJson } from "../setup/formats.ts"
 
 export type GuardStatus = "added" | "updated" | "unchanged" | "removed" | "skipped"
-export type GuardAgent = "claude-code" | "pi" | "cursor" | "codex"
+export const GUARD_AGENTS = ["claude-code", "pi", "cursor", "codex", "opencode", "gemini", "windsurf"] as const
+export type GuardAgent = (typeof GUARD_AGENTS)[number]
 export type GuardResult = { agent: GuardAgent; status: GuardStatus; file: string; sandbox?: "protected" | "off" | "unchanged"; reason?: string; next?: string; absent?: true }
 
 // Claude Code's tools the guard looks at; the rest never reach it.
@@ -28,7 +32,7 @@ export function claudeHookCommand(binary: string): string {
   return `${shellWord(binary)} hook claude-code`
 }
 
-export type HookHarness = "claude-code" | "cursor" | "codex"
+export type HookHarness = "claude-code" | "cursor" | "codex" | "gemini" | "windsurf"
 
 // What shellWord makes of an argument, read back: the plain word, or the
 // single-quoted one with its escaped quotes; null for anything else.
@@ -152,31 +156,90 @@ function readOwned(text: string | null): SandboxOwned {
   }
 }
 
-export async function installClaudeGuard(options: { home: string; binary: string; vaultDirs: string[]; remove: boolean; dryRun: boolean; ownedFile?: string }): Promise<GuardResult> {
-  const file = join(options.home, ".claude", "settings.json")
+function resolvedDir(home: string, override: string | undefined, fallback: string, cwd = process.cwd()): { dir: string; base: string } {
+  const dir = override
+    ? (() => {
+        const candidate = resolve(cwd, override)
+        try {
+          return realpathSync(candidate)
+        } catch {
+          return candidate
+        }
+      })()
+    : fallback
+  const rel = relative(home, dir)
+  const inHome = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+  return { dir, base: inHome ? home : dir }
+}
+
+function claudeEvents(binary: string, remove: boolean): EventEdit[] {
+  const command = { type: "command", command: claudeHookCommand(binary), timeout: HOOK_TIMEOUT_SECONDS }
+  return eventEdits(
+    { PreToolUse: { matcher: CLAUDE_TOOLS, hooks: [command] }, SessionStart: { hooks: [command] } },
+    remove,
+    (g) => ours(g, "claude-code"),
+  )
+}
+
+function editClaudeSandboxText(text: string, before: Record<string, unknown>, after: Record<string, unknown>): string {
+  const beforeSandbox = object(before.sandbox) ? before.sandbox : null
+  const afterSandbox = object(after.sandbox) ? after.sandbox : null
+  if (!beforeSandbox || !afterSandbox) return text
+  const beforeFs = object(beforeSandbox.filesystem) ? beforeSandbox.filesystem : null
+  const afterFs = object(afterSandbox.filesystem) ? afterSandbox.filesystem : null
+  if (JSON.stringify(beforeFs) === JSON.stringify(afterFs)) return text
+  if (!afterFs) return beforeFs ? removeItem(text, ["sandbox"], "filesystem") : text
+  if (!beforeFs) return insertItem(text, ["sandbox"], "filesystem", afterFs)
+  let next = text
+  for (const key of ["denyRead", "denyWrite"] as const) {
+    const prevVal = beforeFs[key]
+    const nextVal = afterFs[key]
+    if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue
+    if (nextVal === undefined) next = removeItem(next, ["sandbox", "filesystem"], key)
+    else if (prevVal === undefined) next = insertItem(next, ["sandbox", "filesystem"], key, nextVal)
+    else next = replaceItem(next, ["sandbox", "filesystem"], key, nextVal)
+  }
+  return next
+}
+
+export async function installClaudeGuard(options: { home: string; binary: string; vaultDirs: string[]; remove: boolean; dryRun: boolean; ownedFile?: string; claudeConfigDir?: string; cwd?: string }): Promise<GuardResult> {
+  const { dir, base } = resolvedDir(options.home, options.claudeConfigDir, join(options.home, ".claude"), options.cwd)
+  const file = join(dir, "settings.json")
   const result: GuardResult = { agent: "claude-code", status: "skipped", file, sandbox: "unchanged" }
-  if (!options.remove && !(await info(join(options.home, ".claude")))) return { ...result, absent: true, reason: "Claude Code is not set up for this user (no ~/.claude folder)." }
+  if (!options.remove && !(await info(dir))) return { ...result, absent: true, reason: `Claude Code is not set up for this user (no ${options.claudeConfigDir ? `CLAUDE_CONFIG_DIR folder at ${dir}` : "~/.claude folder"}).` }
   let text: string | null
   let settings: Record<string, unknown>
+  let editedText: string
+  let sandbox: GuardResult["sandbox"]
+  let nowOwned: SandboxOwned
+  let status: GuardStatus
   try {
-    text = await textFile(options.home, file)
+    text = await textFile(base, file)
     settings = text === null ? {} : parseJson(text)
+    const problem = shapeProblem(settings, ["PreToolUse", "SessionStart"])
+    if (problem) return { ...result, reason: shapeReason(file, problem) }
+    const source = text ?? "{}\n"
+    checkUnique(source, ["hooks", "PreToolUse"])
+    checkUnique(source, ["hooks", "SessionStart"])
+    const ownedText = options.ownedFile ? await Bun.file(options.ownedFile).text().catch(() => null) : null
+    const owned = readOwned(ownedText)
+    const planned = claudeSettings(settings, options.binary, options.vaultDirs, options.remove, owned)
+    sandbox = planned.sandbox
+    nowOwned = planned.owned
+    const same = JSON.stringify(planned.settings) === JSON.stringify(settings)
+    if (same) return { ...result, status: "unchanged", sandbox: sandbox === "off" ? "off" : "unchanged" }
+    const before = JSON.stringify(claudeSettings(settings, options.binary, options.vaultDirs, true, owned).settings) === JSON.stringify(settings)
+    status = options.remove ? "removed" : before ? "added" : "updated"
+    editedText = editHooks(source, claudeEvents(options.binary, options.remove), false, options.remove)
+    editedText = editClaudeSandboxText(editedText, settings, planned.settings)
+    parseJson(editedText)
   } catch (error) {
     return { ...result, status: "skipped", reason: `${file}: ${error instanceof Error ? error.message : String(error)}` }
   }
-  const problem = shapeProblem(settings, ["PreToolUse", "SessionStart"])
-  if (problem) return { ...result, reason: shapeReason(file, problem) }
-  const ownedText = options.ownedFile ? await Bun.file(options.ownedFile).text().catch(() => null) : null
-  const owned = readOwned(ownedText)
-  const { settings: next, sandbox, owned: nowOwned } = claudeSettings(settings, options.binary, options.vaultDirs, options.remove, owned)
-  const same = JSON.stringify(next) === JSON.stringify(settings)
-  if (same) return { ...result, status: "unchanged", sandbox: sandbox === "off" ? "off" : "unchanged" }
-  const before = JSON.stringify(claudeSettings(settings, options.binary, options.vaultDirs, true, owned).settings) === JSON.stringify(settings)
-  const status: GuardStatus = options.remove ? "removed" : before ? "added" : "updated"
   if (!options.dryRun) {
-    if (text !== null && !(await info(`${file}.mehen-backup`))) await atomicText(options.home, `${file}.mehen-backup`, text)
+    if (text !== null && !(await info(`${file}.mehen-backup`))) await atomicText(base, `${file}.mehen-backup`, text)
     try {
-      await atomicText(options.home, file, `${JSON.stringify(next, null, 2)}\n`, text)
+      await atomicText(base, file, editedText, text)
     } catch (error) {
       if (error instanceof FileChanged) return { ...result, reason: CHANGED(file) }
       throw error
@@ -189,13 +252,16 @@ export async function installClaudeGuard(options: { home: string; binary: string
   return { ...result, status, sandbox }
 }
 
-// pi loads every file in ~/.pi/agent/extensions, so the guard is one file
-// there that mehen owns while its first line is the marker.
-export async function installPiGuard(options: { home: string; binary: string; remove: boolean; dryRun: boolean }): Promise<GuardResult> {
-  const file = join(options.home, ".pi", "agent", "extensions", PI_EXTENSION_FILE)
+// pi loads every file in ~/.pi/agent/extensions ($PI_CODING_AGENT_DIR/extensions
+// when set), so the guard is one file there that mehen owns while its first
+// line is the marker.
+export async function installPiGuard(options: { home: string; binary: string; remove: boolean; dryRun: boolean; piAgentDir?: string; cwd?: string }): Promise<GuardResult> {
+  const { dir: agentDir, base } = resolvedDir(options.home, options.piAgentDir, join(options.home, ".pi", "agent"), options.cwd)
+  const checkDir = options.piAgentDir ? agentDir : join(options.home, ".pi")
+  const file = join(agentDir, "extensions", PI_EXTENSION_FILE)
   const result: GuardResult = { agent: "pi", status: "skipped", file }
-  if (!(await info(join(options.home, ".pi")))) return { ...result, absent: true, reason: options.remove ? undefined : "pi is not set up for this user (no ~/.pi folder)." }
-  const current = await textFile(options.home, file)
+  if (!(await info(checkDir))) return { ...result, absent: true, reason: options.remove ? undefined : `pi is not set up for this user (no ${options.piAgentDir ? `PI_CODING_AGENT_DIR folder at ${agentDir}` : "~/.pi folder"}).` }
+  const current = await textFile(base, file)
   if (current !== null && !current.startsWith(PI_MARKER)) return { ...result, reason: `${file} is not mehen's, so it was left alone.` }
   if (options.remove) {
     if (current === null) return { ...result, status: "unchanged" }
@@ -204,7 +270,7 @@ export async function installPiGuard(options: { home: string; binary: string; re
   }
   const wanted = piExtension(options.binary)
   if (current === wanted) return { ...result, status: "unchanged" }
-  if (!options.dryRun) await atomicText(options.home, file, wanted, current)
+  if (!options.dryRun) await atomicText(base, file, wanted, current)
   return { ...result, status: current === null ? "added" : "updated" }
 }
 
@@ -327,7 +393,7 @@ function eventEdits(wanted: Record<string, unknown>, remove: boolean, mine: (ite
 // fail closed, so a guard that cannot answer (or a mehen that is gone)
 // blocks the call rather than let it through unseen.
 export const CURSOR_EVENTS = ["beforeShellExecution", "beforeReadFile", "preToolUse", "sessionStart"] as const
-export const CURSOR_WRITE_MATCHER = "Write"
+export const CURSOR_WRITE_MATCHER = "Write|StrReplace|Edit|MultiEdit|EditNotebook"
 
 export function cursorHookCommand(binary: string): string {
   return `${shellWord(binary)} hook cursor`
@@ -429,8 +495,113 @@ export async function installCodexGuard(options: { home: string; binary: string;
   return { ...result, next: CODEX_TRUST, ...(inline ? { reason: inline } : {}) }
 }
 
+// OpenCode: ~/.config/opencode/plugins/mehen-guard.ts ($XDG_CONFIG_HOME when set).
+export async function installOpenCodeGuard(options: { home: string; binary: string; remove: boolean; dryRun: boolean; xdgConfigHome?: string; cwd?: string }): Promise<GuardResult> {
+  const fallback = join(options.home, ".config", "opencode")
+  const custom = options.xdgConfigHome && isAbsolute(options.xdgConfigHome) ? join(options.xdgConfigHome, "opencode") : undefined
+  const { dir, base } = resolvedDir(options.home, custom, fallback, options.cwd)
+  const file = join(dir, "plugins", OPENCODE_PLUGIN_FILE)
+  const result: GuardResult = { agent: "opencode", status: "skipped", file }
+  if (!(await info(dir))) return { ...result, absent: true, reason: options.remove ? undefined : `OpenCode is not set up for this user (no ${custom ? `${dir} folder` : "~/.config/opencode folder"}).` }
+  const current = await textFile(base, file)
+  if (current !== null && !current.startsWith(OPENCODE_MARKER)) return { ...result, reason: `${file} is not mehen's, so it was left alone.` }
+  if (options.remove) {
+    if (current === null) return { ...result, status: "unchanged" }
+    if (!options.dryRun) await rm(file)
+    return { ...result, status: "removed" }
+  }
+  const wanted = opencodePlugin(options.binary)
+  if (current === wanted) return { ...result, status: "unchanged" }
+  if (!options.dryRun) await atomicText(base, file, wanted, current)
+  return { ...result, status: current === null ? "added" : "updated" }
+}
+
+// Gemini CLI: ~/.gemini/settings.json, BeforeTool + SessionStart hooks.
+export function geminiHookCommand(binary: string): string {
+  return `${shellWord(binary)} hook gemini`
+}
+
+function geminiEvents(binary: string, remove: boolean): EventEdit[] {
+  const command = { type: "command", command: geminiHookCommand(binary), timeout: HOOK_TIMEOUT_SECONDS * 1000 }
+  return eventEdits({ BeforeTool: { matcher: GEMINI_TOOLS, hooks: [command] }, SessionStart: { hooks: [command] } }, remove, (g) => ours(g, "gemini"))
+}
+
+export function geminiHooks(config: Record<string, unknown>, binary: string, remove: boolean): Record<string, unknown> {
+  return parseJson(editHooks(JSON.stringify(config, null, 2), geminiEvents(binary, remove), false, remove))
+}
+
+export async function installGeminiGuard(options: { home: string; binary: string; remove: boolean; dryRun: boolean; beforeWrite?: () => Promise<void> }): Promise<GuardResult> {
+  const dir = join(options.home, ".gemini")
+  return installHooksFile({
+    agent: "gemini",
+    base: options.home,
+    file: join(dir, "settings.json"),
+    present: (await info(dir)) !== null,
+    missing: "Gemini CLI is not set up for this user (no ~/.gemini folder).",
+    empty: "{}\n",
+    events: (remove) => geminiEvents(options.binary, remove),
+    cursor: false,
+    remove: options.remove,
+    dryRun: options.dryRun,
+    beforeWrite: options.beforeWrite,
+  })
+}
+
+// Windsurf Cascade: ~/.codeium/windsurf/hooks.json, pre_read_code /
+// pre_write_code / pre_run_command.
+export function windsurfHookCommand(binary: string): string {
+  return `${shellWord(binary)} hook windsurf`
+}
+
+function windsurfOurs(entry: unknown): boolean {
+  return object(entry) && typeof entry.command === "string" && ownsCommand(entry.command, "windsurf")
+}
+
+function windsurfEvents(binary: string, remove: boolean): EventEdit[] {
+  const entry = { command: windsurfHookCommand(binary), show_output: true }
+  const wanted: Record<(typeof WINDSURF_EVENTS)[number], Record<string, unknown>> = {
+    pre_read_code: entry,
+    pre_write_code: entry,
+    pre_run_command: entry,
+  }
+  return eventEdits(wanted, remove, windsurfOurs)
+}
+
+export function windsurfHooks(config: Record<string, unknown>, binary: string, remove: boolean): Record<string, unknown> {
+  return parseJson(editHooks(JSON.stringify(config, null, 2), windsurfEvents(binary, remove), false, remove))
+}
+
+export async function installWindsurfGuard(options: { home: string; binary: string; remove: boolean; dryRun: boolean; beforeWrite?: () => Promise<void> }): Promise<GuardResult> {
+  const dir = join(options.home, ".codeium", "windsurf")
+  return installHooksFile({
+    agent: "windsurf",
+    base: options.home,
+    file: join(dir, "hooks.json"),
+    present: (await info(dir)) !== null,
+    missing: "Windsurf is not set up for this user (no ~/.codeium/windsurf folder).",
+    empty: "{}\n",
+    events: (remove) => windsurfEvents(options.binary, remove),
+    cursor: false,
+    remove: options.remove,
+    dryRun: options.dryRun,
+    beforeWrite: options.beforeWrite,
+  })
+}
+
 // Every agent the guard knows, in the order mehen guard reports them.
-export type GuardOptions = { home: string; binary: string; vaultDirs: string[]; ownedFile?: string; codexHome?: string; cwd?: string; remove: boolean; dryRun: boolean }
+export type GuardOptions = {
+  home: string
+  binary: string
+  vaultDirs: string[]
+  ownedFile?: string
+  codexHome?: string
+  claudeConfigDir?: string
+  piAgentDir?: string
+  xdgConfigHome?: string
+  cwd?: string
+  remove: boolean
+  dryRun: boolean
+}
 
 export async function installGuards(options: GuardOptions): Promise<GuardResult[]> {
   return [
@@ -438,5 +609,8 @@ export async function installGuards(options: GuardOptions): Promise<GuardResult[
     await installPiGuard(options),
     await installCursorGuard(options),
     await installCodexGuard(options),
+    await installOpenCodeGuard(options),
+    await installGeminiGuard(options),
+    await installWindsurfGuard(options),
   ]
 }

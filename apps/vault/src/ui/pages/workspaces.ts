@@ -5,6 +5,7 @@
 // slug and the vault's origin beside its name, because two workspaces may
 // share a name and a rename changes it.
 
+import { type BackupStatus, backupIsStale } from "@mehen/protocol/backup"
 import type { InboxResponse, InboxWorkspace, WorkspaceInboxResponse } from "@mehen/protocol/inbox"
 import type { AccountSession, MembershipView, WorkspaceDeviceView, WorkspaceItemSummary, WorkspaceMemberView, WorkspaceProject, WorkspaceSettingsView } from "@mehen/protocol/workspace"
 import type { WorkspaceInviteView } from "../../vault/areas/workspace-runtime.ts"
@@ -13,13 +14,14 @@ import { mandateStrip } from "./mandates.ts"
 import { POSTURE_CARD_ID } from "../posture-card.ts"
 import { NUDGE_CARD_TITLE, NUDGE_CHANGE_LINK, NUDGE_NOT_NOW_BUTTON, nudgeWords } from "../wording.ts"
 import { agentSetup, restrictionUntil } from "../client/people-logic.ts"
-import { type GetStartedItem, cardText, copyBox, emptyState, getStarted, notice, pageHead } from "../components.ts"
+import { type GetStartedItem, cardText, copyBox, emptyState, getStarted, notice, pageHead, pill } from "../components.ts"
 import { type Html, html } from "../html.ts"
-import { icon } from "../icons.ts"
+import { type IconName, icon } from "../icons.ts"
 import { inboxRow, inboxRowOf } from "../inbox-row.ts"
 import { NOT_FOUND_ERROR, type PageInput, errorBody } from "../layout.ts"
 import { formatTime } from "../wording.ts"
 import type { Viewer } from "../workspace-rights.ts"
+import { isLocalOrigin } from "./account.ts"
 import { OPERATOR_DENIED_WORDS, RECOVERY_SETUP_WORDS, confirmationWaiting, createLink, creationBlock } from "./account-setup.ts"
 import { groupNotice } from "./needs-you.ts"
 import { HOME_NEEDS_ROWS, inboxItemSign } from "../client/pages/needs-you-logic.ts"
@@ -33,6 +35,8 @@ export const WORKSPACE_NOT_FOUND_HEADING = "There is no workspace page here"
 // `invites` are null where the vault refuses them (a guest, a member who
 // may not invite) and `settings` until its read is served. A read that
 // failed is null too, and its card says so instead of claiming a zero.
+export type HomeCustody = "secure-enclave" | "keyring" | "keychain" | "kek-file" | "file" | "cloud"
+
 export type HomeData = {
   viewer: Viewer
   inbox: WorkspaceInboxResponse | null
@@ -53,6 +57,10 @@ export type HomeData = {
   // Whether this vault can complete an email-bound invitation
   // (emailInvitesCompletable); absent reads as it can.
   emailInvites?: boolean
+  // How the vault protects its root key (LOCAL_CUSTODY on local hosts, "cloud" on hosted).
+  custody?: HomeCustody
+  // Workspace backup recipients read (/backup/recipients), null or absent when unread.
+  backups?: BackupStatus | null
 }
 
 function frozenNotice(shell: WorkspaceShell, settings: WorkspaceSettingsView | null): Html {
@@ -109,8 +117,8 @@ function nudgeCard(shell: WorkspaceShell, nudges: readonly PostureNudge[] | null
   </section>`
 }
 
-function stat(label: string, value: number | null, href: string | null, note?: string): Html {
-  const body = html`<b>${value === null ? "?" : String(value)}</b><span>${label}</span>${note !== undefined ? html`<span class="stat-note">${note}</span>` : ""}`
+function stat(label: string, value: number | null, href: string | null, iconName: IconName, note?: string): Html {
+  const body = html`<span class="kpi-head">${icon(iconName)}<span>${label}</span></span><b class="kpi-value">${value === null ? "?" : String(value)}</b>${note !== undefined ? html`<span class="stat-note">${note}</span>` : ""}`
   return href !== null ? html`<a class="stat" href="${href}">${body}</a>` : html`<span class="stat">${body}</span>`
 }
 
@@ -122,31 +130,140 @@ function summaries(shell: WorkspaceShell, data: HomeData): Html {
   const machines = data.devices?.filter((d) => !d.revoked) ?? null
   const yours = machines?.filter((d) => d.owner.kind === "member" && d.owner.member === data.viewer.member).length ?? null
   return html`<section class="card" data-region="home-summary"><div class="card-head"><h2>In this workspace</h2></div><div class="stats home-stats">
-    ${stat("Credentials", data.items?.length ?? null, link("credentials", "/credentials"))}
-    ${stat("Machines", machines?.length ?? null, link("machines", "/devices"), yours !== null && yours > 0 ? `${yours} yours` : undefined)}
-    ${stat("Projects", data.projects?.length ?? null, link("projects", "/projects"))}
-    ${data.members !== null ? stat("People", data.members.length, link("people", "/people")) : ""}
+    ${stat("Credentials", data.items?.length ?? null, link("credentials", "/credentials"), "key")}
+    ${stat("Machines", machines?.length ?? null, link("machines", "/devices"), "cpu", yours !== null && yours > 0 ? `${yours} yours` : undefined)}
+    ${stat("Projects", data.projects?.length ?? null, link("projects", "/projects"), "folder")}
+    ${data.members !== null ? stat("People", data.members.length, link("people", "/people"), "users") : ""}
   </div>${data.items === null || data.devices === null || data.projects === null ? html`<p class="small muted">A ? is a list that could not be read just now.</p>` : ""}</section>`
+}
+
+function isLocalHome(shell: WorkspaceShell, data?: Pick<HomeData, "custody">): boolean {
+  return isLocalOrigin(shell.identity.origin) || (data?.custody !== undefined && data.custody !== "cloud")
+}
+
+function originBadge(shell: WorkspaceShell, data?: Pick<HomeData, "custody">): Html {
+  return isLocalHome(shell, data)
+    ? html`<span class="pill accent origin-badge" data-region="origin-badge">${icon("desktop", "inline")} Local vault</span>`
+    : html`<span class="pill muted origin-badge" data-region="origin-badge">${icon("globe", "inline")} Mehen Cloud</span>`
+}
+
+type PostureRow = { label: string; status: Html; detail: Html }
+
+function custodyRow(shell: WorkspaceShell, data: HomeData): PostureRow {
+  const custody = data.custody
+  switch (custody) {
+    case "secure-enclave":
+      return { label: "Key custody", status: pill("Secure Enclave", "ok"), detail: html`Hardware-backed root key on this Mac.` }
+    case "keychain":
+      return { label: "Key custody", status: pill("Keychain", "ok"), detail: html`Root key protected by your OS keychain.` }
+    case "keyring":
+      return { label: "Key custody", status: pill("Login keyring", "ok"), detail: html`Root key protected by your OS login keyring.` }
+    case "kek-file":
+      return { label: "Key custody", status: pill("KEK file", "accent"), detail: html`Root key wrapped by a separate local key file.` }
+    case "file":
+      return { label: "Key custody", status: pill("File 0600", "warn"), detail: html`Local file fallback. Use <code>--custody=strict</code> or a separate vault server for hardware custody.` }
+    case "cloud":
+      return { label: "Key custody", status: pill("Mehen Cloud", "ok"), detail: html`Managed encryption with passkey confirmation.` }
+    default:
+      return isLocalOrigin(shell.identity.origin)
+        ? { label: "Key custody", status: pill("Local vault", "accent"), detail: html`Root key stays on this machine.` }
+        : { label: "Key custody", status: pill("Mehen Cloud", "ok"), detail: html`Managed encryption with passkey confirmation.` }
+  }
+}
+
+function securityPostureCard(shell: WorkspaceShell, data: HomeData): Html {
+  const slug = shell.identity.workspace.slug
+  const local = isLocalHome(shell, data)
+  const link = (key: WorkspacePageKey, path: string, label: string): Html =>
+    shell.pages.includes(key) ? html`<a href="${workspaceHref(slug, path)}">${label}</a>` : html`${label}`
+  const machines = data.devices?.filter((d) => !d.revoked) ?? null
+  const rows: PostureRow[] = [custodyRow(shell, data)]
+
+  rows.push({
+    label: "Agents connected",
+    status: machines === null ? pill("Unknown", "muted") : machines.length > 0 ? pill(`${machines.length} active`, "ok") : pill("None yet", "warn"),
+    detail:
+      machines === null
+        ? html`Could not read connected machines just now.`
+        : machines.length > 0
+          ? html`Manage enrolled machines in ${link("machines", "/devices", "Machines")}.`
+          : html`Pair your first agent from ${link("connect-agent", "/connect-agent", "Connect an agent")}.`,
+  })
+
+  const itemCount = data.items?.length ?? null
+  rows.push({
+    label: "Credentials and .env",
+    status: itemCount === null ? pill("Unknown", "muted") : itemCount > 0 ? pill(`${itemCount} stored`, "ok") : pill("0 stored", "muted"),
+    detail: local
+      ? html`Migrate local files with <code>mehen adopt file .env</code> and enforce with <code>mehen guard block</code>.`
+      : html`Secrets stay inside ${link("credentials", "/credentials", "Credentials")} and never enter agent chat.`,
+  })
+
+  if (data.backups !== undefined && data.backups !== null) {
+    const active = data.backups.recipients.filter((r) => r.status === "active")
+    const pending = data.backups.recipients.filter((r) => r.status === "pending")
+    const stale = active.some((r) => r.mine && backupIsStale(r, data.now))
+    const status = active.length > 0 ? (stale ? pill("Stale", "warn") : pill("Active", "ok")) : pending.length > 0 ? pill("Activating", "warn") : pill("Not set up", "warn")
+    const detail =
+      active.length > 0
+        ? stale
+          ? html`Export changes from ${link("settings", "/settings#backups", "Backups")} or run <code>mehen backup export</code>.`
+          : html`Encrypted <code>age</code> exports ready in ${link("settings", "/settings#backups", "Backups")}.`
+        : pending.length > 0
+          ? html`Key registered and waiting out its 24-hour activation delay in ${link("settings", "/settings#backups", "Backups")}.`
+          : html`Add a portable <code>age</code> key in ${link("settings", "/settings#backups", "Settings")} so device loss never loses your vault.`
+    rows.push({ label: "Portable backup", status, detail })
+  }
+
+  const level = data.settings?.approvals?.level
+  const activeMandates = data.mandateMachines
+  if (level !== undefined || (activeMandates !== null && activeMandates !== undefined)) {
+    const dialPill = level === "work" ? pill("Let it work", "accent") : level === "writes" ? pill("Ask on writes", "ok") : html``
+    const mandatePill =
+      activeMandates !== null && activeMandates !== undefined
+        ? activeMandates > 0
+          ? pill(`${activeMandates} mandate${activeMandates === 1 ? "" : "s"} active`, "accent", false)
+          : pill("0 mandates", "muted", false)
+        : html``
+    rows.push({
+      label: "Approvals and mandates",
+      status: html`${dialPill}${level !== undefined && activeMandates !== null && activeMandates !== undefined ? " " : ""}${mandatePill}`,
+      detail: html`Adjust workspace defaults in ${link("settings", "/settings#approvals", "Settings")} or per-machine ${link("machines", "/mandates", "Mandates")}.`,
+    })
+  }
+
+  const recoveryLink = shell.accountPages.includes("account") ? html`<a href="/account/recovery">Recovery settings</a>` : html`Recovery settings`
+  rows.push({
+    label: "Account recovery",
+    status: shell.accountHeld ? pill("Cooling off", "warn") : pill("Ready", "ok"),
+    detail: shell.accountHeld
+      ? html`Account is restricted after a recent security change. Review ${recoveryLink}.`
+      : html`Keep recovery codes or a second passkey current in ${recoveryLink}.`,
+  })
+
+  return html`<section class="card" data-region="home-posture">
+    <div class="card-head"><h2>Security posture</h2></div>
+    <ul class="posture-grid">${rows.map(
+      (r) => html`<li class="posture-item"><div class="posture-head"><span class="posture-label">${r.label}</span><span class="posture-status">${r.status}</span></div><p class="small muted posture-note">${r.detail}</p></li>`,
+    )}</ul>
+  </section>`
 }
 
 const CONNECT_LABEL = "Connect an agent"
 
 const GUEST_ADMISSION = "An owner, an admin or a manager of the shared project admits a guest's machine before it can use anything."
 
-// The Get started items this viewer sees, each
-// done from what the viewer's own reads show: owners and admins four,
-// members the first two, guests the first with the admission sentence.
-// Once one of the viewer's own machines is enrolled (mehen up enrols the
-// machine it runs on), the card no longer offers to connect one.
+// The Get started items this viewer sees, each done from what the viewer's
+// own reads show. Completed steps stay visible with their green Done tick so
+// progress reads clearly from step 1 through completion.
 export function getStartedItems(shell: WorkspaceShell, data: HomeData): GetStartedItem[] {
-  const connected = data.devices?.some((d) => !d.revoked && d.owner.kind === "member" && d.owner.member === data.viewer.member) ?? false
-  const items = allGetStartedItems(shell, data)
-  return connected ? items.slice(1) : items
+  return allGetStartedItems(shell, data)
 }
 
 function allGetStartedItems(shell: WorkspaceShell, data: HomeData): GetStartedItem[] {
   const slug = shell.identity.workspace.slug
   const role = data.viewer.role
+  const local = isLocalHome(shell, data)
   const setup = agentSetup(shell.identity.origin, slug)
   const connect: GetStartedItem = {
     label: CONNECT_LABEL,
@@ -157,26 +274,37 @@ function allGetStartedItems(shell: WorkspaceShell, data: HomeData): GetStartedIt
   }
   if (role === "guest") return [connect]
   const credential: GetStartedItem = {
-    label: "Add a credential",
-    body: "Ask your agent for one (it sends you a link to fill in), or add one from Credentials.",
+    label: "Add or migrate your first credential",
+    body: html`Ask your agent for one, add one from <a href="${workspaceHref(slug, "/credentials")}">Credentials</a>, or migrate an existing <code>.env</code> file with <code>mehen adopt file .env</code>.`,
+    more: copyBox("mehen adopt file .env"),
     done: (data.items?.length ?? 0) > 0,
     href: workspaceHref(slug, "/credentials"),
   }
   if (role === "member") return [connect, credential]
+  if (local) {
+    const backupReady = data.backups?.recipients.some((r) => r.status === "active" || r.status === "pending") ?? false
+    return [
+      connect,
+      credential,
+      {
+        label: "Register a portable backup key",
+        body: html`Hardware custody stays on this device. Add an <code>age</code> backup key so losing this machine never loses your vault, then switch Guard to <code>mehen guard block</code> after migrating your <code>.env</code> files.`,
+        done: backupReady,
+        href: workspaceHref(slug, "/settings#backups"),
+      },
+    ]
+  }
   return [
     connect,
     credential,
     {
-      label: "Invite a colleague",
-      body: data.emailInvites === false ? "Invite someone by link; you confirm them once they have joined." : "Email-bound invitations; you confirm them once they have joined.",
-      done: (data.members?.length ?? 0) > 1 || (data.invites?.some((i) => i.status === "open") ?? false),
+      label: "Invite your team or create a project",
+      body:
+        data.emailInvites === false
+          ? html`Invite someone by link; you confirm them once they have joined. Or <a href="${workspaceHref(slug, "/projects")}">create a project</a> for <code>mehen run</code>.`
+          : html`Email-bound invitations; you confirm them once they have joined. Or <a href="${workspaceHref(slug, "/projects")}">create a project</a> for <code>mehen run</code>.`,
+      done: (data.members?.length ?? 0) > 1 || (data.invites?.some((i) => i.status === "open") ?? false) || (data.projects?.length ?? 0) > 0,
       href: workspaceHref(slug, "/people"),
-    },
-    {
-      label: "Create a project",
-      body: html`Projects hold environments and the variables your code reads through <code>mehen run</code>.`,
-      done: (data.projects?.length ?? 0) > 0,
-      href: workspaceHref(slug, "/projects"),
     },
   ]
 }
@@ -190,9 +318,8 @@ function getStartedCard(shell: WorkspaceShell, data: HomeData): Html {
 }
 
 // The workspace's home: the frozen notice when it is frozen, what needs
-// you here, credentials that ask often, the Get started card while anything in it is undone, and the
-// workspace's lists in counts. Without `data` (a build serving only the
-// workspace's identity), who and where, and nothing that needs a read.
+// you here (or Get started first when Needs you is empty and onboarding is
+// still open), credentials that ask often, KPI counts, and Security posture.
 export function workspaceHomePage(shell: WorkspaceShell, data?: HomeData): PageInput {
   const slug = shell.identity.workspace.slug
   // While Get started shows its first step undone, that step is the way to
@@ -200,14 +327,23 @@ export function workspaceHomePage(shell: WorkspaceShell, data?: HomeData): PageI
   const first = data !== undefined ? getStartedItems(shell, data)[0] : undefined
   const stepShown = first !== undefined && first.label === CONNECT_LABEL && !first.done
   const agent = shell.pages.includes("connect-agent") && !stepShown ? html`<a class="btn secondary" href="${workspaceHref(slug, "/connect-agent")}">${icon("terminal")}<span>Connect an agent</span></a>` : undefined
-  const head = pageHead({ title: cardText(shell.identity.workspace.name), lead: html`<span class="workspace-identity">${identityLine(shell.identity)}</span>`, actions: agent })
+  const head = pageHead({
+    title: cardText(shell.identity.workspace.name),
+    lead: html`<span class="workspace-head-lead"><span class="workspace-identity">${identityLine(shell.identity)}</span>${originBadge(shell, data)}</span>`,
+    actions: agent,
+  })
+  if (data === undefined) {
+    return { title: "Home", viewer: null, workspace: shell, current: "home", boot: { page: "workspace-home" }, body: head }
+  }
+  const started = getStartedCard(shell, data)
+  const onboardingFirst = started.value !== "" && (data.inbox?.items.length ?? 0) === 0
   return {
     title: "Home",
     viewer: null,
     workspace: shell,
     current: "home",
     boot: { page: "workspace-home" },
-    body: data === undefined ? head : html`${head}${frozenNotice(shell, data.settings)}${needsCard(shell, data.inbox, data.now)}${mandateStrip(shell, data.mandateMachines ?? null, data.mandateResume ?? null)}${nudgeCard(shell, data.nudges)}${getStartedCard(shell, data)}${summaries(shell, data)}`,
+    body: html`${head}${frozenNotice(shell, data.settings)}${onboardingFirst ? started : ""}${needsCard(shell, data.inbox, data.now)}${mandateStrip(shell, data.mandateMachines ?? null, data.mandateResume ?? null)}${nudgeCard(shell, data.nudges)}${onboardingFirst ? "" : started}${summaries(shell, data)}${securityPostureCard(shell, data)}`,
   }
 }
 
@@ -272,13 +408,13 @@ export function pickerState(session: AccountSession): PickerState {
   return "list"
 }
 
-function createFirst(): Html {
+function createFirst(local = false): Html {
   return html`<section class="card narrow" data-region="create-first">
     <h2>Create your first workspace</h2>
     <p class="lead">A workspace holds your credentials, projects, machines and people. Give it a name and a short name for addresses and commands.</p>
     <form class="stack" data-form="workspace-create" novalidate>
-      <label class="field"><span class="label">Name</span><input type="text" data-input="workspace-name" maxlength="64" required></label>
-      <label class="field"><span class="label">Short name</span><input type="text" data-input="workspace-slug" maxlength="40" autocapitalize="off" spellcheck="false" placeholder="acme"><span class="hint">Lower case letters, digits and single dashes; three to forty characters.</span></label>
+      <label class="field"><span class="label">Name</span><input type="text" data-input="workspace-name" maxlength="64"${local ? html` placeholder="Personal"` : ""} required></label>
+      <label class="field"><span class="label">Short name</span><input type="text" data-input="workspace-slug" maxlength="40" autocapitalize="off" spellcheck="false" placeholder="${local ? "personal" : "acme"}"><span class="hint">Lower case letters, digits and single dashes; three to forty characters.</span></label>
       <button type="submit" class="btn primary">${icon("passkey")}<span>Create with passkey</span></button>
     </form>
   </section>`
@@ -306,7 +442,7 @@ function pickerBody(state: PickerState, session: AccountSession, origin: string,
     case "recovery":
       return recoveryFirst()
     case "create-first":
-      return createFirst()
+      return createFirst(isLocalOrigin(origin))
     case "no-workspace":
       return noWorkspace(session)
     case "waiting":

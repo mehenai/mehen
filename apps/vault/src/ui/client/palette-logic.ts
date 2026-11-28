@@ -32,6 +32,8 @@ export const GROUP_WORDS: Record<PaletteGroup, string> = {
 
 export type PaletteTile = { kind: "brand"; slug: BrandSlug } | { kind: "icon"; name: IconName } | { kind: "letter"; letter: string }
 
+export type PaletteCommand = "theme-toggle"
+
 export type PaletteEntry = {
   group: PaletteGroup
   title: string
@@ -44,6 +46,8 @@ export type PaletteEntry = {
   expiresAt: string | null
   // The button word on the right, for a needs-you row.
   action: string | null
+  // Optional client-side command executed instead of navigating to href.
+  command?: PaletteCommand
 }
 
 export type PaletteSources = {
@@ -79,7 +83,7 @@ export const VAULT_SCOPE: PaletteScope = { kind: "vault" }
 // redirects to the docs site; the palette only links within the vault).
 // `href` null is a workspace page the legacy vault has not got; `title`
 // there is the rail's word for the page where it differs.
-const ACTIONS: readonly { title: string; sub: string; href: string | null; workspace: { page: string; path: string; title?: string } | null; icon: IconName; keywords: string }[] = [
+const ACTIONS: readonly { title: string; sub: string; href: string | null; workspace: { page: string; path: string; title?: string } | null; icon: IconName; keywords: string; command?: PaletteCommand }[] = [
   { title: "Credentials", sub: "Every credential, with search and filters", href: "/credentials", workspace: { page: "credentials", path: "/credentials" }, icon: "key", keywords: "items secrets keys connections list" },
   { title: "Machines", sub: "Every enrolled machine, with its key and scope", href: "/devices", workspace: { page: "machines", path: "/devices" }, icon: "desktop", keywords: "devices enrolled revoke list" },
   { title: "Projects", sub: "Repositories and their environments' variables", href: "/projects", workspace: { page: "projects", path: "/projects" }, icon: "braces", keywords: "environments variables repositories list" },
@@ -88,6 +92,7 @@ const ACTIONS: readonly { title: string; sub: string; href: string | null; works
   { title: "People", sub: "Members, invitations and teams", href: null, workspace: { page: "people", path: "/people" }, icon: "users", keywords: "members invite invitations teams roles colleagues" },
   { title: "Connect an agent", sub: "The line to paste into your agent", href: null, workspace: { page: "connect-agent", path: "/connect-agent" }, icon: "terminal", keywords: "enrol machine new agent setup install" },
   { title: "Audit", sub: "Every use, approval and change, as sentences", href: "/audit", workspace: { page: "audit", path: "/audit", title: "Activity" }, icon: "list", keywords: "log history audit activity" },
+  { title: "Switch appearance", sub: "Cycle light, dark and system themes", href: "/account#appearance", workspace: null, icon: "sparkle", keywords: "theme appearance dark light system papyrus lapis midnight mode", command: "theme-toggle" },
   { title: "Docs", sub: "The docs site: guides, concepts, reference and security", href: "/docs", workspace: null, icon: "book", keywords: "documentation help guide manual readme" },
 ]
 
@@ -238,7 +243,7 @@ export function buildEntries(sources: PaletteSources, now: number, scope: Palett
     const here = scope.kind === "workspace" ? action.workspace : null
     const href = here !== null ? here.path : action.href
     if (href === null) continue
-    add({ group: "actions", title: here?.title ?? action.title, sub: action.sub, href, tile: { kind: "icon", name: action.icon }, keywords: action.keywords, expiresAt: null, action: null }, action.workspace?.page ?? null)
+    add({ group: "actions", title: here?.title ?? action.title, sub: action.sub, href, tile: { kind: "icon", name: action.icon }, keywords: action.keywords, expiresAt: null, action: null, ...(action.command !== undefined ? { command: action.command } : {}) }, action.workspace?.page ?? null)
   }
   return entries.filter((e) => isVaultPath(e.href))
 }

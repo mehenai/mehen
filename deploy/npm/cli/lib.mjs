@@ -44,14 +44,17 @@ export function isNative(path) {
   }
 }
 
-// The installer's address: https://mehen.dev/install, or for tests a
-// loopback http address in MEHEN_INSTALL_URL.
+// The installer's address: pinned to https://mehen.dev/install in production.
+// A loopback http override in MEHEN_INSTALL_URL is accepted only when the
+// explicit test guard MEHEN_ALLOW_TEST_INSTALL_URL=1 is set.
 export function installUrl(env = process.env) {
   const chosen = env.MEHEN_INSTALL_URL
   if (!chosen) return INSTALL_URL
   const url = new URL(chosen)
-  if (url.protocol === "https:" || (url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost"))) return url.href
-  throw new Error("MEHEN_INSTALL_URL must use https, or plain http on 127.0.0.1 or localhost.")
+  if (url.href === INSTALL_URL) return INSTALL_URL
+  const loopback = url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]")
+  if (loopback && env.MEHEN_ALLOW_TEST_INSTALL_URL === "1") return url.href
+  throw new Error(`MEHEN_INSTALL_URL is pinned to ${INSTALL_URL} (set MEHEN_ALLOW_TEST_INSTALL_URL=1 for loopback http tests).`)
 }
 
 async function install(env) {

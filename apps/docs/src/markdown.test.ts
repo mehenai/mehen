@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { DIAGRAM_IDS } from "./diagrams.ts"
 import { type DocLinks, headingSlug, renderMarkdown } from "./markdown.ts"
 
 const links: DocLinks = {
@@ -21,9 +22,45 @@ test("headings get GitHub's ids, duplicates suffixed, and an anchor link", () =>
   expect(headingSlug("Workspaces, homes and who decides")).toBe("workspaces-homes-and-who-decides")
 })
 
-test("a fenced block is escaped code with the app's copy button", () => {
+test("a fenced block has a header badge, friendly copy label and escaped code", () => {
   const out = render("```sh\nmehen fetch x GET 'https://a.example/?q=<b>'\n```\n")
-  expect(out.body.value).toBe('<div class="doc-code"><pre><code data-lang="sh">mehen fetch x GET &#39;https://a.example/?q=&lt;b&gt;&#39;</code></pre><button type="button" class="btn secondary sm" data-copy aria-label="Copy"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><span>Copy</span></button></div>')
+  expect(out.body.value).toBe('<div class="doc-code" data-lang="sh"><div class="doc-code-head"><span class="doc-code-lang">Terminal</span><button type="button" class="btn secondary sm" data-copy aria-label="Copy"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><span>Copy</span></button></div><pre><code data-lang="sh">mehen fetch x GET &#39;https://a.example/?q=&lt;b&gt;&#39;</code></pre></div>')
+  const prompt = render("```prompt\nFollow https://docs.mehen.dev/setup.md\n```\n")
+  expect(prompt.body.value).toContain('<span class="doc-code-lang">Paste to your agent</span>')
+  expect(prompt.body.value).toContain('aria-label="Copy prompt"')
+  expect(prompt.body.value).toContain("<span>Copy prompt</span>")
+})
+
+test("GFM callouts render as styled asides while plain blockquotes stay blockquotes", () => {
+  for (const [tag, kind, label] of [
+    ["NOTE", "note", "Note"],
+    ["TIP", "tip", "Tip"],
+    ["IMPORTANT", "important", "Important"],
+    ["WARNING", "warning", "Warning"],
+    ["CAUTION", "caution", "Caution"],
+  ] as const) {
+    const out = render(`> [!${tag}]\n> Hello **world**.\n`)
+    expect(out.body.value).toContain(`<aside class="callout callout-${kind}">`)
+    expect(out.body.value).toContain(`<span>${label}</span>`)
+    expect(out.body.value).toContain("<p>Hello <strong>world</strong>.</p>")
+    expect(out.body.value).not.toContain("<blockquote>")
+  }
+  const plain = render("> A quoted line.\n")
+  expect(plain.body.value).toBe("<blockquote><p>A quoted line.</p></blockquote>")
+})
+
+test("diagram fences render CSP-safe inline SVGs for known ids and fall back to code otherwise", () => {
+  for (const id of DIAGRAM_IDS) {
+    const out = render(`\`\`\`diagram ${id}\nASCII fallback\n\`\`\`\n`)
+    expect(out.body.value).toContain(`<figure class="doc-diagram" data-diagram="${id}">`)
+    expect(out.body.value).toContain(`<svg class="diagram-svg"`)
+    expect(out.body.value).toContain(`role="img"`)
+    expect(out.body.value).toContain(`<title id="diag-${id}-title">`)
+    expect(out.body.value).toContain(`<figcaption>`)
+    expect(out.body.value).not.toContain("style=")
+  }
+  const unknown = render("```diagram unknown-id\nASCII fallback\n```\n")
+  expect(unknown.body.value).toContain("<pre><code>ASCII fallback</code></pre>")
 })
 
 test("a table keeps alignment and escaped pipes inside code", () => {

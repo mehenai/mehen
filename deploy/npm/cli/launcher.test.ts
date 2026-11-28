@@ -33,10 +33,15 @@ describe("where and what", () => {
     expect([isNative(join(dir, "elf")), isNative(join(dir, "macho")), isNative(join(dir, "script")), isNative(join(dir, "missing"))]).toEqual([true, true, false, false])
   })
 
-  test("the installer comes over https, or loopback http for tests", () => {
+  test("the installer is pinned to https://mehen.dev/install, allowing loopback http only under MEHEN_ALLOW_TEST_INSTALL_URL=1", () => {
     expect(installUrl({})).toBe("https://mehen.dev/install")
-    expect(installUrl({ MEHEN_INSTALL_URL: "http://127.0.0.1:9999/install" })).toBe("http://127.0.0.1:9999/install")
-    expect(() => installUrl({ MEHEN_INSTALL_URL: "http://evil.example/install" })).toThrow(/https/)
+    expect(installUrl({ MEHEN_INSTALL_URL: "https://mehen.dev/install" })).toBe("https://mehen.dev/install")
+    expect(() => installUrl({ MEHEN_INSTALL_URL: "https://evil.example/install" })).toThrow(/pinned to https:\/\/mehen\.dev\/install/)
+    expect(() => installUrl({ MEHEN_INSTALL_URL: "https://evil.example/install", MEHEN_ALLOW_TEST_INSTALL_URL: "1" })).toThrow(/pinned to https:\/\/mehen\.dev\/install/)
+    expect(() => installUrl({ MEHEN_INSTALL_URL: "http://evil.example/install", MEHEN_ALLOW_TEST_INSTALL_URL: "1" })).toThrow(/pinned to https:\/\/mehen\.dev\/install/)
+    expect(() => installUrl({ MEHEN_INSTALL_URL: "http://127.0.0.1:9999/install" })).toThrow(/MEHEN_ALLOW_TEST_INSTALL_URL=1/)
+    expect(installUrl({ MEHEN_INSTALL_URL: "http://127.0.0.1:9999/install", MEHEN_ALLOW_TEST_INSTALL_URL: "1" })).toBe("http://127.0.0.1:9999/install")
+    expect(installUrl({ MEHEN_INSTALL_URL: "http://localhost:9999/install", MEHEN_ALLOW_TEST_INSTALL_URL: "1" })).toBe("http://localhost:9999/install")
   })
 })
 
@@ -49,7 +54,7 @@ describe("run", () => {
   test("refuses a mehen in the install folder that is not the program, and installs nothing", async () => {
     writeFileSync(join(dir, "mehen"), "#!/usr/bin/env node\n")
     chmodSync(join(dir, "mehen"), 0o755)
-    expect(await run(["up"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: "http://127.0.0.1:1/never" }))).toBe(1)
+    expect(await run(["up"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: "http://127.0.0.1:1/never", MEHEN_ALLOW_TEST_INSTALL_URL: "1" }))).toBe(1)
   })
 
   test("with no mehen, fetches the installer, runs it with --yes, then runs what it installed", async () => {
@@ -57,7 +62,7 @@ describe("run", () => {
     const installer = `#!/bin/sh\nprintf '%s' "$*" > "${dir}/installer-args"\nln -s "${native}" "$MEHEN_INSTALL_DIR/mehen"\n`
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(installer, { headers: { "content-type": "text/plain" } }) })
     try {
-      const code = await run(["-c", "exit 3"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: `http://127.0.0.1:${server.port}/install` }))
+      const code = await run(["-c", "exit 3"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: `http://127.0.0.1:${server.port}/install`, MEHEN_ALLOW_TEST_INSTALL_URL: "1" }))
       expect(code).toBe(3)
       expect(readFileSync(join(dir, "installer-args"), "utf8")).toBe("--yes")
     } finally {
@@ -103,7 +108,7 @@ describe("run", () => {
     const server = { stop: () => proc.kill() }
     const asked = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [])
     const base = `http://127.0.0.1:${port}`
-    return { server, asked, env: env({ MEHEN_INSTALL_DIR: join(dir, "bin"), MEHEN_INSTALL_URL: `${base}/install`, MEHEN_DL_BASE: base, MEHEN_INSTALL_TEST_RELEASE_KEY: `rk-test ${spki}`, MEHEN_NO_RC: "1", SHELL: "/bin/sh" }) }
+    return { server, asked, env: env({ MEHEN_INSTALL_DIR: join(dir, "bin"), MEHEN_INSTALL_URL: `${base}/install`, MEHEN_ALLOW_TEST_INSTALL_URL: "1", MEHEN_DL_BASE: base, MEHEN_INSTALL_TEST_RELEASE_KEY: `rk-test ${spki}`, MEHEN_NO_RC: "1", SHELL: "/bin/sh" }) }
   }
 
   test("runs the real installer, which verifies the signed release before installing what it then runs", async () => {
@@ -131,7 +136,7 @@ describe("run", () => {
   test("an installer that fails stops the run with its message and runs nothing", async () => {
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("#!/bin/sh\nexit 2\n") })
     try {
-      expect(await run(["up"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: `http://127.0.0.1:${server.port}/install` }))).toBe(1)
+      expect(await run(["up"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: `http://127.0.0.1:${server.port}/install`, MEHEN_ALLOW_TEST_INSTALL_URL: "1" }))).toBe(1)
       expect(existsSync(join(dir, "mehen"))).toBe(false)
     } finally {
       server.stop(true)
@@ -141,7 +146,7 @@ describe("run", () => {
   test("an installer the server will not give is refused", async () => {
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("no", { status: 404 }) })
     try {
-      expect(await run(["up"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: `http://127.0.0.1:${server.port}/install` }))).toBe(1)
+      expect(await run(["up"], env({ MEHEN_INSTALL_DIR: dir, MEHEN_INSTALL_URL: `http://127.0.0.1:${server.port}/install`, MEHEN_ALLOW_TEST_INSTALL_URL: "1" }))).toBe(1)
     } finally {
       server.stop(true)
     }

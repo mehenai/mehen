@@ -59,23 +59,18 @@ export async function releaseBytes(url: string, max: number, fetcher: ReleaseFet
   return bytes
 }
 
-// The keys a release manifest must be signed by. A release binary against
-// the public download base trusts the compiled RELEASE_KEYS and nothing else;
-// MEHEN_RELEASE_KEYS (a JSON array of ReleaseKey) replaces them only for a
-// loopback http MEHEN_DL_BASE or a build that is not a release build, which
-// is how tests and the local pre-release run name their test keys. An empty
-// set fails closed: no release can be verified, so nothing is installed.
+// The keys a release manifest must be signed by. A release build trusts the
+// compiled RELEASE_KEYS and nothing else (never MEHEN_RELEASE_KEYS, even
+// against a loopback MEHEN_DL_BASE); MEHEN_RELEASE_KEYS (a JSON array of
+// ReleaseKey) replaces them only for a build that is not a release build,
+// which is how tests and local dev runs name their test keys. An empty set
+// fails closed: no release can be verified, so nothing is installed.
 // `compiled` is always RELEASE_KEYS outside tests.
-export function releaseTrust(env: Env, base: string, build: BuildKind = BUILD_KIND, compiled: readonly ReleaseKey[] = RELEASE_KEYS): readonly ReleaseKey[] {
+export function releaseTrust(env: Env, _base: string, build: BuildKind = BUILD_KIND, compiled: readonly ReleaseKey[] = RELEASE_KEYS): readonly ReleaseKey[] {
   const override = env.MEHEN_RELEASE_KEYS
-  const keys = override && (build !== "release" || loopbackHttp(base)) ? parseReleaseKeys(override) : compiled
+  const keys = override && build !== "release" ? parseReleaseKeys(override) : compiled
   if (keys.length === 0) throw new CliError("failed", "No trusted release key is compiled into this build, so it cannot verify a release. Nothing was installed.")
   return keys
-}
-
-function loopbackHttp(base: string): boolean {
-  const url = new URL(base)
-  return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
 }
 
 function parseReleaseKeys(text: string): readonly ReleaseKey[] {

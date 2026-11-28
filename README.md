@@ -14,7 +14,7 @@ or, with Node.js, `npx @mehenai/cli up` (or `npm create mehen`), which runs the 
 
 `--up` installs `mehen` into `~/.local/bin` and runs `mehen up` straight away in the same command, without waiting for a new shell. `mehen up` starts a vault on this machine at `http://localhost:7787`, opens a page where you make a passkey and your workspace, enrols this machine, registers Mehen with the agents it finds and installs guard hooks that stop them reading `.env` files. Afterwards, run `mehen adopt scan` to find existing keys on this machine, or `mehen doctor` to check every part of your setup.
 
-The docs are at **https://docs.mehen.dev**, starting with [Run Mehen on your machine](https://docs.mehen.dev/start), [Troubleshooting](https://docs.mehen.dev/start/troubleshooting), [Backups](https://docs.mehen.dev/guides/backup) and [Local or Cloud](https://docs.mehen.dev/start/local-or-cloud).
+The docs are at **https://docs.mehen.dev**, starting with [Run Mehen on your machine](https://docs.mehen.dev/start), [Troubleshooting](https://docs.mehen.dev/start/troubleshooting), [Backups](https://docs.mehen.dev/guides/backup) and [Local or Cloud](https://docs.mehen.dev/start/local-or-cloud). For AI agents: fetch [docs.mehen.dev/llms-core.txt](https://docs.mehen.dev/llms-core.txt) for a compact core context bundle, [docs.mehen.dev/llms.txt](https://docs.mehen.dev/llms.txt) for the full index, or append `.md` (or send `Accept: text/markdown`) to any docs page.
 
 ### Inspect, verify, or build from source
 

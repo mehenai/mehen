@@ -8,13 +8,13 @@ import { directoryWorkspaceClient, type DirectoryWorkspaceClient, type Workspace
 const Targets = z.array(z.string())
 type EventRow = { id: string; account: string; at: number; action: string; detail: string; targets: string; mirrored_to: string; attempts: number }
 export async function mirrorAccountEvents(env: Env,client: DirectoryWorkspaceClient = directoryWorkspaceClient(env),now = Date.now(),eventId: string | null = null): Promise<void> {
-  const events = await env.DB.prepare(`SELECT * FROM account_events e WHERE EXISTS (SELECT 1 FROM json_each(e.targets) target
-    WHERE NOT EXISTS (SELECT 1 FROM json_each(e.mirrored_to) done WHERE done.value=target.value)) AND (e.next_retry_at IS NULL OR e.next_retry_at<=?) AND (? IS NULL OR e.id=?) ORDER BY COALESCE(next_retry_at,0),at,id LIMIT 100`).bind(now,eventId,eventId).all<EventRow>()
+  const events = await env.DB.prepare(`SELECT * FROM account_events e WHERE e.mirror_pending=1 AND (e.next_retry_at IS NULL OR e.next_retry_at<=?) AND (? IS NULL OR e.id=?) ORDER BY COALESCE(next_retry_at,0),at,id LIMIT 100`).bind(now,eventId,eventId).all<EventRow>()
   for (const event of events.results) {
     const claimed = await env.DB.prepare("UPDATE account_events SET attempts=attempts+1,next_retry_at=? WHERE id=? AND attempts=? AND (next_retry_at IS NULL OR next_retry_at<=?)").bind(now+60000,event.id,event.attempts,now).run()
     if (claimed.meta.changes !== 1) continue
     const targets = Targets.parse(JSON.parse(event.targets)),done = Targets.parse(JSON.parse(event.mirrored_to))
     const detail = z.record(z.string(),z.unknown()).parse(JSON.parse(event.detail))
+    let updated = false
     for (const workspace of targets) {
       if (done.includes(workspace)) continue
       try {
@@ -29,9 +29,15 @@ export async function mirrorAccountEvents(env: Env,client: DirectoryWorkspaceCli
           }
         }
         await client.mirror(workspace,{ id: event.id,account: event.account,at: event.at,action: event.action,detail })
-        await env.DB.prepare(`UPDATE account_events SET mirrored_to=json_insert(mirrored_to,'$[#]',?) WHERE id=?
-          AND NOT EXISTS (SELECT 1 FROM json_each(mirrored_to) WHERE value=?)`).bind(workspace,event.id,workspace).run()
+        done.push(workspace)
+        updated = true
+        await env.DB.prepare(`UPDATE account_events SET mirrored_to=json_insert(mirrored_to,'$[#]',?1),
+          mirror_pending=CASE WHEN NOT EXISTS (SELECT 1 FROM json_each(targets) target WHERE target.value!=?1 AND NOT EXISTS (SELECT 1 FROM json_each(mirrored_to) done WHERE done.value=target.value)) THEN 0 ELSE 1 END
+          WHERE id=?2 AND NOT EXISTS (SELECT 1 FROM json_each(mirrored_to) WHERE value=?1)`).bind(workspace,event.id).run()
       } catch { console.error(JSON.stringify({ at: "account.event.mirror_pending",event: event.id,workspace })) }
+    }
+    if (!updated && targets.every(workspace => done.includes(workspace))) {
+      await env.DB.prepare(`UPDATE account_events SET mirror_pending=0 WHERE id=? AND NOT EXISTS (SELECT 1 FROM json_each(targets) target WHERE NOT EXISTS (SELECT 1 FROM json_each(mirrored_to) done WHERE done.value=target.value))`).bind(event.id).run()
     }
   }
 }
@@ -61,17 +67,21 @@ export async function ownAccountNotices(env: Env,account: string): Promise<unkno
   return rows.results.map(row => ({ notice: row.id,kind: row.kind,payload: JSON.parse(row.payload) as unknown,at: new Date(row.at).toISOString(),client: row.client,place: row.place,restrictedUntil: row.restricted_until === null || row.restricted_until >= PENDING_RESTRICTION_UNTIL ? null : new Date(row.restricted_until).toISOString(),resolvedAt: row.resolved_at === null ? null : new Date(row.resolved_at).toISOString(),outcome: row.outcome }))
 }
 
+export async function drainWorkspaceNotice(env: Env,workspaceId: string,client: WorkspaceOutboxClient = directoryWorkspaceClient(env)): Promise<void> {
+  try {
+    const { events } = await client.drain(workspaceId,100)
+    if (events.some(event => event.payload.workspace.id !== workspaceId)) throw new Error("Notice workspace mismatch")
+    const written = await writeWorkspaceNotices(env,events)
+    if (written.length) await client.ack(workspaceId,written)
+  } catch { console.error(JSON.stringify({ at: "workspace.notice.pending",workspace: workspaceId })) }
+}
+
 export async function drainWorkspaceNotices(env: Env,client: WorkspaceOutboxClient = directoryWorkspaceClient(env),now = Date.now()): Promise<void> {
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM workspaces WHERE status!='deleted'").first<{ n: number }>()
   const offset = (Math.floor(now / 900000) % Math.max(1, Math.ceil((count?.n ?? 0) / 100))) * 100
   const workspaces = await env.DB.prepare("SELECT id FROM workspaces WHERE status!='deleted' ORDER BY id LIMIT 100 OFFSET ?").bind(offset).all<{ id: string }>()
   for (const workspace of workspaces.results) {
-    try {
-      const { events } = await client.drain(workspace.id,100)
-      if (events.some(event => event.payload.workspace.id !== workspace.id)) throw new Error("Notice workspace mismatch")
-      const written = await writeWorkspaceNotices(env,events)
-      if (written.length) await client.ack(workspace.id,written)
-    } catch { console.error(JSON.stringify({ at: "workspace.notice.pending",workspace: workspace.id })) }
+    await drainWorkspaceNotice(env,workspace.id,client)
   }
 }
 

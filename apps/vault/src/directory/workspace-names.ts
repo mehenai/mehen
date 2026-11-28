@@ -15,7 +15,7 @@ export async function checkWorkspaceName(env: Env,account: string,slug: string,r
     const key = `workspace-name:${account}`,window = now-now%3600000
     await env.DB.batch([
       env.DB.prepare("INSERT INTO auth_attempts(key,window_start,count) VALUES (?,?,1) ON CONFLICT(key,window_start) DO UPDATE SET count=MIN(count+1,20)").bind(key,window),
-      env.DB.prepare("INSERT OR IGNORE INTO account_events(id,account,at,action,detail) SELECT ?,?,?,'account.workspace_name_limit',? WHERE EXISTS (SELECT 1 FROM auth_attempts WHERE key=? AND window_start=? AND count=20)")
+      env.DB.prepare("INSERT OR IGNORE INTO account_events(id,account,at,action,detail,mirror_pending) SELECT ?,?,?,'account.workspace_name_limit',?,0 WHERE EXISTS (SELECT 1 FROM auth_attempts WHERE key=? AND window_start=? AND count=20)")
         .bind(`name-limit:${account}:${window}`,account,now,JSON.stringify({ count: 20 }),key,window),
     ])
     throw error

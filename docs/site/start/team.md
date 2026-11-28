@@ -8,7 +8,10 @@ order: 40
 
 # Use it with a team
 
-Mehen Cloud, at `https://app.mehen.dev`, is the same vault run for teams: shared workspaces, members with roles (owner, admin, member, guest), teams of members, projects shared with people or teams, and approvals from any device, your phone included. It is invite only for now. To ask for an invitation, write to [hello@mehen.dev](mailto:hello@mehen.dev). If someone has already invited you, read on.
+Mehen Cloud, at `https://app.mehen.dev`, is the same vault run for teams: shared workspaces, members with roles (owner, admin, member, guest), teams of members, projects shared with people or teams, and approvals from any device, your phone included. It is in invite-only early access for now. To ask for an invitation, write to [hello@mehen.dev](mailto:hello@mehen.dev). If someone has already invited you, read on.
+
+> [!NOTE]
+> **Want to start straight away with no invite?** Local (`mehen up`) and self-hosted (`mehen serve`) run the same open-source vault free under Apache 2.0. See [Run Mehen on your machine](../start.md), [Run it on another machine](another-machine.md), or [Local or Cloud](local-or-cloud.md) to compare.
 
 ## Before you start
 

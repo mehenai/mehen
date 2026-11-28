@@ -70,6 +70,8 @@ describe("how often Mehen asks on the settings page", () => {
   it("offers both levels by the read's rights, the stored one chosen, and Save only after a change", () => {
     const owner = rendered("ws-settings-owner")
     expect(owner).toContain('data-region="approvals" data-level="writes"')
+    expect(owner).toContain('data-region="approvals-bridge"')
+    expect(owner).toContain('href="/w/northwind/mandates"')
     expect(owner.match(/data-input="approvals-level" value="(writes|work)"(?! disabled)/g)).toHaveLength(2)
     expect(owner).not.toContain("Ask every time")
     expect(owner).toContain('value="writes" checked')
@@ -131,6 +133,9 @@ describe("the backup keys on the settings page", () => {
     expect(owner).toContain("The last export is more than a week old and things have changed since.")
     expect(owner).toContain("41 credentials; 14 changed since")
     expect(owner).toContain('data-form="backup-add"')
+    expect(owner).toContain('data-region="backup-quickstart"')
+    expect(owner).toContain("mehen backup keygen")
+    expect(owner).toContain("mehen backup export --to ./mehen-backups")
     expect(owner).toMatch(/Waiting[\s\S]*can receive exports from/)
     const admin = rendered("ws-settings-backups-admin")
     expect(admin).toContain("1Password and the safe")

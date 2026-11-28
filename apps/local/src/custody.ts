@@ -1,6 +1,9 @@
 // Where the local vault keeps its root key map and seal key, which decrypt
 // everything it holds. Best first:
 //
+//   kek-file        explicit MEHEN_SERVE_KEK_FILE / --kek-file: AES-256-GCM
+//                   envelope in keys.sealed.json wrapped with a 0400/0600
+//                   32-byte external KEK file (for Docker Secrets / headless)
 //   secure-enclave  a Mac with the mehen-se helper: the keys sealed to a
 //                   Secure Enclave key-agreement key (keys.sealed.json, and
 //                   the enclave's wrapped key blob in se-root.key)
@@ -22,7 +25,7 @@ import { join } from "node:path"
 import { CliError } from "../../cli/src/errors.ts"
 import { DISK, type Disk, removeDurably, replaceDurably } from "./durable.ts"
 
-export type Custody = "secure-enclave" | "keyring" | "file"
+export type Custody = "secure-enclave" | "keyring" | "kek-file" | "file"
 export type VaultSecrets = { ROOT_KEYS: string; SEAL_PRIVATE_JWK: string }
 
 // What the choice depends on, given rather than read so a test can stand
@@ -36,6 +39,7 @@ export type CustodyHost = {
   disk?: Disk
   secretTool?: string | null
   strict?: boolean
+  kekFile?: string | null
 }
 
 export const KEYS_FILE = "keys.json"
@@ -144,18 +148,19 @@ export function assertPrivateFile(path: string): void {
   }
 }
 
-// Atomically opens a private file with O_NOFOLLOW, verifies owner and 0600
-// permissions on the opened descriptor via fstatSync, and reads from that exact
-// descriptor (eliminating check-then-read TOCTOU). Returns null on ENOENT.
+// Atomically opens a private file with O_NOFOLLOW | O_NONBLOCK (so symlinks
+// fail immediately and FIFOs never block the event loop), verifies owner and
+// 0600/0400 permissions on the opened descriptor via fstatSync, and reads from
+// that exact descriptor (eliminating check-then-read TOCTOU). Returns null on ENOENT.
 export function readPrivateFile(path: string): string | null {
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
   let fd: number
   try {
     fd = openSync(path, flags)
   } catch (error) {
     const code = (error as { code?: string }).code
     if (code === "ENOENT") return null
-    if (code === "ELOOP") {
+    if (code === "ELOOP" || code === "ENXIO") {
       throw new CliError("key_insecure", `Refusing to use ${path}: it is not a private file of this user.`, { say: `Check who changed ${path}; it should be a plain file with mode 0600.` })
     }
     throw error
@@ -168,6 +173,164 @@ export function readPrivateFile(path: string): string | null {
     return readFileSync(fd, "utf8")
   } finally {
     closeSync(fd)
+  }
+}
+
+const KEK_ENVELOPE_AAD = new TextEncoder().encode("mehen/local-custody/kek-file/v1")
+
+type KekEnvelope = { v: 1; custody: "kek-file"; alg: "A256GCM"; iv: string; ct: string }
+
+function decodeKekBytes(raw: Buffer, kekFilePath: string): Uint8Array<ArrayBuffer> {
+  if (raw.byteLength === 32) {
+    const out = new Uint8Array(32)
+    out.set(raw)
+    return out
+  }
+  const text = raw.toString("utf8").trim()
+  if (/^[0-9a-fA-F]{64}$/.test(text)) {
+    const buf = Buffer.from(text, "hex")
+    try {
+      const out = new Uint8Array(32)
+      out.set(buf)
+      return out
+    } finally {
+      buf.fill(0)
+    }
+  }
+  if (/^[A-Za-z0-9+/_-]{43,44}={0,2}$/.test(text)) {
+    const normalized = text.replaceAll("-", "+").replaceAll("_", "/")
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
+    const buf = Buffer.from(padded, "base64")
+    try {
+      if (buf.byteLength === 32) {
+        const out = new Uint8Array(32)
+        out.set(buf)
+        return out
+      }
+    } finally {
+      buf.fill(0)
+    }
+  }
+  throw new CliError("failed", `KEK file ${kekFilePath} must hold exactly 32 random bytes (raw, 64 hex characters, or base64/base64url).`, {
+    say: `Generate a 32-byte KEK file with \`openssl rand 32 > ${kekFilePath} && chmod 0400 ${kekFilePath}\`.`,
+  })
+}
+
+async function importKekFile(kekFilePath: string): Promise<CryptoKey> {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  let fd: number
+  try {
+    fd = openSync(kekFilePath, flags)
+  } catch (error) {
+    const code = (error as { code?: string }).code
+    if (code === "ENOENT") {
+      throw new CliError("not_available", `KEK file ${kekFilePath} does not exist.`, {
+        say: `Mount or create the 0400/0600 32-byte KEK file at ${kekFilePath}, then start the vault again.`,
+      })
+    }
+    if (code === "ELOOP" || code === "ENXIO") {
+      throw new CliError("key_insecure", `Refusing to use ${kekFilePath}: it is not a private file of this user.`, {
+        say: `Check who changed ${kekFilePath}; it must be a plain file with mode 0600 or 0400.`,
+      })
+    }
+    throw error
+  }
+  let raw: Buffer | null = null
+  let kek: Uint8Array<ArrayBuffer> | null = null
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.uid !== userInfo().uid || (info.mode & 0o077) !== 0) {
+      throw new CliError("key_insecure", `Refusing to use ${kekFilePath}: it is not a private file of this user.`, {
+        say: `Check who changed ${kekFilePath}; it must be a plain file with mode 0600 or 0400.`,
+      })
+    }
+    if (info.size > 4096) {
+      throw new CliError("failed", `KEK file ${kekFilePath} is unexpectedly large (${info.size} bytes).`, {
+        say: `Provide a 32-byte KEK file at ${kekFilePath}.`,
+      })
+    }
+    raw = readFileSync(fd)
+    kek = decodeKekBytes(raw, kekFilePath)
+    return await crypto.subtle.importKey("raw", kek, { name: "AES-GCM" }, false, ["encrypt", "decrypt"])
+  } finally {
+    closeSync(fd)
+    raw?.fill(0)
+    kek?.fill(0)
+  }
+}
+
+function parseKekEnvelope(raw: string): KekEnvelope | null {
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null
+  const env = value as Record<string, unknown>
+  if (env.v !== 1 || env.custody !== "kek-file" || env.alg !== "A256GCM" || typeof env.iv !== "string" || typeof env.ct !== "string") return null
+  return env as KekEnvelope
+}
+
+function fromB64url(text: string): Uint8Array<ArrayBuffer> {
+  const normalized = text.replaceAll("-", "+").replaceAll("_", "/")
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
+  const buf = Buffer.from(padded, "base64")
+  const out = new Uint8Array(buf.byteLength)
+  out.set(buf)
+  buf.fill(0)
+  return out
+}
+
+function kekFileCustodian(dataDir: string, kekFilePath: string, disk: Disk): Custodian {
+  const sealed = join(dataDir, SEALED_FILE)
+  return {
+    custody: "kek-file",
+    async read() {
+      const content = readPrivateFile(sealed)
+      if (content === null) throw new Error(`missing ${sealed}`)
+      const envelope = parseKekEnvelope(content)
+      if (!envelope) throw new Error(`${sealed} is not a valid kek-file envelope`)
+      const iv = fromB64url(envelope.iv)
+      if (iv.byteLength !== 12) throw new Error(`${sealed} has an invalid IV length`)
+      const ct = fromB64url(envelope.ct)
+      const key = await importKekFile(kekFilePath)
+      let plain: Uint8Array | null = null
+      try {
+        const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: KEK_ENVELOPE_AAD }, key, ct)
+        plain = new Uint8Array(decrypted)
+        return new TextDecoder("utf-8", { fatal: true }).decode(plain)
+      } catch (error) {
+        if (error instanceof CliError) throw error
+        throw new Error("keys.sealed.json does not open with this KEK file")
+      } finally {
+        plain?.fill(0)
+      }
+    },
+    async write(text) {
+      const key = await importKekFile(kekFilePath)
+      const iv = crypto.getRandomValues(new Uint8Array(12))
+      const plain = new TextEncoder().encode(text)
+      try {
+        const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: KEK_ENVELOPE_AAD }, key, plain)
+        const envelope: KekEnvelope = {
+          v: 1,
+          custody: "kek-file",
+          alg: "A256GCM",
+          iv: b64url(iv),
+          ct: b64url(new Uint8Array(encrypted)),
+        }
+        replaceDurably(disk, sealed, `${JSON.stringify(envelope)}\n`)
+      } finally {
+        plain.fill(0)
+      }
+    },
+    async discard() {
+      removeDurably(disk, sealed)
+    },
+    async found() {
+      return null
+    },
   }
 }
 
@@ -288,8 +451,17 @@ function findTrustedSecretTool(): string | null {
   return null
 }
 
+function configuredKekFile(host: CustodyHost): string | null {
+  const raw = host.kekFile !== undefined ? host.kekFile : host.env.MEHEN_SERVE_KEK_FILE
+  if (typeof raw !== "string") return null
+  const trimmed = raw.trim()
+  return trimmed ? trimmed : null
+}
+
 // The best custody this host offers, or null for keys.json.
 async function chooseCustodian(dataDir: string, host: CustodyHost, disk: Disk, vaultId: string | null): Promise<Custodian | null> {
+  const kekFile = configuredKekFile(host)
+  if (kekFile !== null) return kekFileCustodian(dataDir, kekFile, disk)
   if (host.platform === "darwin" && host.helper !== null && (await helperWorks(host.helper, host.env))) return enclaveCustodian(dataDir, host.helper, host.env, disk)
   if (host.platform === "linux" && host.env.DBUS_SESSION_BUS_ADDRESS) {
     const tool = host.secretTool !== undefined ? host.secretTool : findTrustedSecretTool()
@@ -309,11 +481,16 @@ function heldBy(dataDir: string): Exclude<Custody, "file"> | null {
   const sealed = existsSync(sealedPath)
   const keyring = existsSync(markerPath)
   if (sealed && keyring) {
-    throw new CliError("failed", `The vault in ${dataDir} says its keys are both sealed by the Secure Enclave and in the keyring, so it will not guess which.`, {
+    throw new CliError("failed", `The vault in ${dataDir} says its keys are both sealed and in the keyring, so it will not guess which.`, {
       say: `Remove whichever of ${SEALED_FILE} and ${KEYRING_MARKER} is stale, then start the vault again.`,
     })
   }
-  return sealed ? "secure-enclave" : keyring ? "keyring" : null
+  if (sealed) {
+    const raw = readPrivateFile(sealedPath)
+    if (raw !== null && parseKekEnvelope(raw) !== null) return "kek-file"
+    return "secure-enclave"
+  }
+  return keyring ? "keyring" : null
 }
 
 // What in the data directory shows the vault has held something, whatever
@@ -333,13 +510,19 @@ export function storedData(dataDir: string, hasAccount: boolean): string[] {
   return found
 }
 
-const CUSTODY_WORDS: Record<Exclude<Custody, "file">, string> = { "secure-enclave": "sealed by this Mac's Secure Enclave", keyring: "in the login keyring" }
+const CUSTODY_WORDS: Record<Exclude<Custody, "file">, string> = {
+  "secure-enclave": "sealed by this Mac's Secure Enclave",
+  keyring: "in the login keyring",
+  "kek-file": "wrapped by a KEK file",
+}
 
 function unreachable(held: Exclude<Custody, "file">, dataDir: string, detail: string): CliError {
   const say =
     held === "secure-enclave"
       ? "Start it with a mehen that carries the mehen-se helper (a released build, or MEHEN_SE_PATH in a development build), on the Mac that sealed the keys, outside any sandbox that blocks the Secure Enclave."
-      : "Start it in a session with the login keyring unlocked and DBUS_SESSION_BUS_ADDRESS set, with secret-tool (libsecret) installed."
+      : held === "kek-file"
+        ? "Provide the 0400/0600 32-byte KEK file that wrapped keys.sealed.json via --kek-file or MEHEN_SERVE_KEK_FILE."
+        : "Start it in a session with the login keyring unlocked and DBUS_SESSION_BUS_ADDRESS set, with secret-tool (libsecret) installed."
   return new CliError("not_available", `The vault's keys are ${CUSTODY_WORDS[held]} (${dataDir}), and ${detail}, so the vault will not start. It never makes new keys in their place.`, { say })
 }
 
@@ -369,6 +552,7 @@ async function keep(custodian: Custodian, secrets: VaultSecrets): Promise<boolea
     if (back !== null && same(parseSecrets(back, CUSTODY_WORDS[custodian.custody]), secrets)) return true
     reason = "the keys read back were not the keys written"
   } catch (error) {
+    if (error instanceof CliError && error.code === "key_insecure") throw error
     reason = error instanceof Error ? error.message : String(error)
   }
   await custodian.discard().catch(() => undefined)
@@ -378,7 +562,7 @@ async function keep(custodian: Custodian, secrets: VaultSecrets): Promise<boolea
 
 function strictRefusal(dataDir: string, detail: string): CliError {
   return new CliError("not_available", `Strict custody is enabled for ${dataDir}, and ${detail}; refusing to fall back to plaintext ${KEYS_FILE}.`, {
-    say: "Run with a reachable Secure Enclave (macOS) or unlocked login keyring with system secret-tool (Linux), or start without --custody=strict.",
+    say: "Run with a reachable Secure Enclave (macOS), an unlocked login keyring with system secret-tool (Linux), or a 0400/0600 32-byte KEK file (MEHEN_SERVE_KEK_FILE), or start without --custody=strict.",
   })
 }
 
@@ -397,11 +581,20 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
   let custodian = await chooseCustodian(dataDir, host, disk, held === "keyring" ? readMarker(dataDir).vaultId : null)
 
   if (held !== null) {
-    if (custodian?.custody !== held) throw unreachable(held, dataDir, held === "secure-enclave" ? "the helper is missing or cannot reach the enclave here" : "the keyring cannot be reached here")
+    if (custodian?.custody !== held) {
+      const detail =
+        held === "secure-enclave"
+          ? "the helper is missing or cannot reach the enclave here"
+          : held === "kek-file"
+            ? "MEHEN_SERVE_KEK_FILE is not set"
+            : "the keyring cannot be reached here"
+      throw unreachable(held, dataDir, detail)
+    }
     let text: string | null
     try {
       text = await custodian.read()
     } catch (error) {
+      if (error instanceof CliError && error.code === "key_insecure") throw error
       throw unreachable(held, dataDir, `they could not be opened (${error instanceof Error ? error.message : String(error)})`)
     }
     if (text === null) {
@@ -452,14 +645,39 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
     if (reasons.length > 0) throw notNew(dataDir, reasons)
   }
 
-  if (strict && !custodian) throw strictRefusal(dataDir, "neither Secure Enclave nor a trusted login keyring is available")
+  if (strict && !custodian) throw strictRefusal(dataDir, "neither Secure Enclave, a trusted login keyring, nor a KEK file is available")
 
   const secrets = existing ?? (await freshSecrets())
   if (custodian && (await keep(custodian, secrets))) {
     if (existing) removeDurably(disk, keysPath)
     return { secrets, custody: custodian.custody }
   }
-  if (strict) throw strictRefusal(dataDir, "storing the keys in hardware/keyring custody failed")
+  if (strict) throw strictRefusal(dataDir, "storing the keys in protected custody failed")
   if (!existing) replaceDurably(disk, keysPath, JSON.stringify(secrets))
   return { secrets, custody: "file" }
+}
+
+// Durably writes updated VaultSecrets back into the vault's active custody
+// and verifies round-trip readback before returning (used by key rotation).
+export async function saveSecrets(dataDir: string, host: CustodyHost, custody: Custody, secrets: VaultSecrets): Promise<void> {
+  const disk = host.disk ?? DISK
+  if (custody === "file") {
+    const keysPath = join(dataDir, KEYS_FILE)
+    replaceDurably(disk, keysPath, JSON.stringify(secrets))
+    const back = readKeysFile(keysPath)
+    if (!same(back, secrets)) throw new CliError("failed", `Could not verify rotated keys written to ${keysPath}.`, { say: "Restore the data directory from a backup and try again." })
+    return
+  }
+  const vaultId = custody === "keyring" ? readMarker(dataDir).vaultId : null
+  const custodian = await chooseCustodian(dataDir, host, disk, vaultId)
+  if (!custodian || custodian.custody !== custody) {
+    throw unreachable(custody, dataDir, "the active custody could not be reached to store rotated keys")
+  }
+  await custodian.write(JSON.stringify(secrets))
+  const back = await custodian.read()
+  if (back === null || !same(parseSecrets(back, CUSTODY_WORDS[custody]), secrets)) {
+    throw new CliError("failed", `The rotated keys read back from ${CUSTODY_WORDS[custody]} did not match what was written.`, {
+      say: "Check your custody backend and verify key storage before restarting the vault.",
+    })
+  }
 }

@@ -36,14 +36,41 @@ export function patchWrites(patch: string): PatchWrite[] {
   return files.filter((file) => file.lines.length > 0).map((file) => ({ path: file.path, content: file.lines.join("\n") }))
 }
 
+function patchTargets(patch: string): { path: string; content: string }[] {
+  const files: { path: string; original: string; lines: string[] }[] = []
+  for (const line of patch.split("\n")) {
+    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line)
+    if (header) {
+      const path = (header[2] as string).trim()
+      files.push({ path, original: path, lines: [] })
+      continue
+    }
+    const current = files.at(-1)
+    if (!current) continue
+    const moved = /^\*\*\* Move to: (.+)$/.exec(line)
+    if (moved) current.path = (moved[1] as string).trim()
+    else if (line.startsWith("+")) current.lines.push(line.slice(1))
+  }
+  const calls: { path: string; content: string }[] = []
+  for (const file of files) {
+    calls.push({ path: file.path, content: file.lines.join("\n") })
+    if (file.original !== file.path) calls.push({ path: file.original, content: "" })
+  }
+  return calls
+}
+
 // The calls one Codex tool call makes, for the guard: one shell command, or
-// one write per file a patch adds to.
+// one write per file a patch touches (so deletes and empty updates to protected
+// guard/config files are caught too).
 export function codexToolCall(input: CodexInput): ToolCall[] {
   const cwd = str(input.cwd) ?? process.cwd()
   const args = typeof input.tool_input === "object" && input.tool_input !== null ? (input.tool_input as Record<string, unknown>) : {}
   const command = str(args.command)
   if (input.tool_name === "Bash") return [{ tool: "shell", command, cwd }]
-  if (input.tool_name === "apply_patch" && command !== undefined) return patchWrites(command).map((write): ToolCall => ({ tool: "write", ...write, cwd }))
+  if (input.tool_name === "apply_patch" && command !== undefined) {
+    const targets = patchTargets(command)
+    return targets.map((write): ToolCall => ({ tool: "write", path: write.path, ...(write.content !== "" ? { content: write.content } : {}), cwd }))
+  }
   return [{ tool: "other", cwd }]
 }
 

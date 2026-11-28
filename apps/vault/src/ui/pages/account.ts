@@ -58,13 +58,14 @@ export function signinPage(next: string, origin?: string, opts?: { firstAccount?
     ? html`<p class="muted" data-region="signin-no-invitation">${firstAccount ? html`Already started setup? Re-run <code>mehen up</code> in your terminal to reopen the setup link.` : html`Setting up this machine again? Run <code>mehen up</code> in your terminal to check status or open a fresh link.`}</p>
       <p class="muted">Lost your passkey? Use another passkey or <a href="/recover">a recovery code</a>. If you have neither on a local vault, follow the <a href="https://docs.mehen.dev/guides/remove" rel="noopener">remove and reset guide</a> (on Linux desktops, clear the old keyring entry with <code>secret-tool clear</code> only after deleting the data folder).</p>`
     : html`<p class="muted">New here? Open the invitation link you were sent to create your passkey.</p>
-      <p class="muted" data-region="signin-no-invitation">No invitation yet? Ask the person who runs your workspace to invite you; Mehen never creates accounts on its own.</p>
+      <p class="muted" data-region="signin-no-invitation">No invitation yet? Ask your workspace owner to invite you, <a href="mailto:hello@mehen.dev">request Mehen Cloud early access</a>, or run a free local vault on your own machine from <a href="https://mehen.dev" rel="noopener">mehen.dev</a> (<a href="https://docs.mehen.dev/start" rel="noopener">local quickstart</a>).</p>
       <p class="muted">Lost your passkey? Use another passkey or <a href="/recover">a recovery code</a>. If you have neither, contact the operator of this deployment for account recovery; a workspace owner cannot reset your account.</p>`
   return {
     title: "Sign in",
     viewer: null,
     boot: { page: "signin", next },
-    body: html`<section class="card narrow">
+    body: html`<div class="auth-emblem" aria-hidden="true">${vaultMark("emblem")}</div>
+      <section class="card narrow">
       <h1>Sign in</h1>
       ${setupLead}
       <p class="lead">${local && firstAccount ? "Once you have created your passkey, sign in here using Touch ID, Face ID, a security key or your device code." : "Use the passkey you created for this vault. Your phone or computer will ask for Face ID, Touch ID or your device code."}</p>
@@ -84,7 +85,8 @@ export function recoverPage(workspaces = false): PageInput {
     title: "Use a recovery code",
     viewer: null,
     boot: workspaces ? { page: "recover", workspaces: true } : { page: "recover" },
-    body: html`<section class="card narrow" data-region="recover">
+    body: html`<div class="auth-emblem" aria-hidden="true">${vaultMark("emblem")}</div>
+      <section class="card narrow" data-region="recover">
       <h1>Use a recovery code</h1>
       <p class="lead">Type one of the ten codes you saved. It signs you in once, for 15 minutes, so you can set up a new passkey.</p>
       <form class="stack" data-form="recover" novalidate>
@@ -111,12 +113,13 @@ export function recoverPasskeyPage(live: boolean): PageInput {
       <p class="lead">Your code has been used and the 15 minutes ran out. Use another code.</p>
       <p><a class="button primary" href="/recover">Use another code</a></p>
     </section>`
-  if (!live) return { title: "Set up a new passkey", viewer: null, boot: { page: "recover-passkey" }, body: gone }
+  if (!live) return { title: "Set up a new passkey", viewer: null, boot: { page: "recover-passkey" }, body: html`<div class="auth-emblem" aria-hidden="true">${vaultMark("emblem")}</div>${gone}` }
   return {
     title: "Set up a new passkey",
     viewer: null,
     boot: { page: "recover-passkey" },
-    body: html`<section class="card narrow" data-region="recover-passkey">
+    body: html`<div class="auth-emblem" aria-hidden="true">${vaultMark("emblem")}</div>
+      <section class="card narrow" data-region="recover-passkey">
         <h1>Set up a new passkey</h1>
         <p class="lead">Your code worked. Within 15 minutes, create a passkey on this device or on a security key. Your other sessions have been signed out.</p>
         <form class="stack" data-form="recover-passkey" novalidate>
