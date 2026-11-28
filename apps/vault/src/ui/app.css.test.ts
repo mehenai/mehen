@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from "vitest"
 
-const SOURCES = import.meta.glob<string>(["./client/app.css", "./client/shell.css", "./client/bar.css", "./client/intake.css", "./client/connect.css", "./client/brand-marks.css", "./client/pages/*.css", "./components.ts", "./pages/workspace-audit.ts", "./inbox-row.ts", "./layout.ts", "./pages/needs-you.ts", "./pages/workspace-pending.ts", "./pages/people.ts", "./pages/machines.ts", "./pages/workspaces.ts", "./pages/workspace-projects.ts", "./pages/oidc-verify.ts", "./pages/connect.ts", "./pages/workspace-settings.ts", "./pages/mandates.ts"], { query: "?raw", import: "default", eager: true })
+const SOURCES = import.meta.glob<string>(["./client/app.css", "./client/shell.css", "./client/bar.css", "./client/intake.css", "./client/connect.css", "./client/brand-marks.css", "./client/pages/*.css", "./components.ts", "./pages/workspace-audit.ts", "./pages/usage.ts", "./pages/widget.ts", "./inbox-row.ts", "./layout.ts", "./pages/needs-you.ts", "./pages/workspace-pending.ts", "./pages/people.ts", "./pages/machines.ts", "./pages/workspaces.ts", "./pages/workspace-projects.ts", "./pages/oidc-verify.ts", "./pages/connect.ts", "./pages/workspace-settings.ts", "./pages/mandates.ts"], { query: "?raw", import: "default", eager: true })
 
 function source(file: string): string {
   const text = SOURCES[file]
@@ -134,7 +134,7 @@ function usedClasses(file: string): string[] {
 describe("classes the markup uses have a rule", () => {
   const defined = definedClasses()
 
-  it.each(["./components.ts", "./pages/workspace-audit.ts", "./inbox-row.ts", "./layout.ts", "./pages/needs-you.ts", "./pages/workspace-pending.ts", "./pages/workspaces.ts", "./pages/workspace-settings.ts", "./pages/mandates.ts"])("every class in %s is styled", (file) => {
+  it.each(["./components.ts", "./pages/workspace-audit.ts", "./pages/usage.ts", "./pages/widget.ts", "./inbox-row.ts", "./layout.ts", "./pages/needs-you.ts", "./pages/workspace-pending.ts", "./pages/workspaces.ts", "./pages/workspace-settings.ts", "./pages/mandates.ts"])("every class in %s is styled", (file) => {
     expect(usedClasses(file).filter((c) => !defined.has(c))).toEqual([])
   })
 

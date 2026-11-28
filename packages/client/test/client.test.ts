@@ -727,3 +727,178 @@ describe("workloads", () => {
     expect(required.status).toBe(403)
   })
 })
+
+describe("audit, usage, conditional pending, and YOLO mandates", () => {
+  it("reads pending normally and supports conditional If-None-Match 304", async () => {
+    const { vault, client } = await setup()
+    const etag = '"pending-tag-0001"'
+    vault.on("GET /v1/pending", (seen) => {
+      if (seen.headers.get("if-none-match") === etag) {
+        return new Response(null, { status: 304, headers: { etag } })
+      }
+      return new Response(JSON.stringify({ pending: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8", etag },
+      })
+    })
+
+    const plain = await client.pending()
+    expect(plain).toEqual({ pending: [], notices: [], etag })
+
+    const first = await client.pending({ ifNoneMatch: '"stale"' })
+    expect(first).toEqual({ notModified: false, pending: [], notices: [], etag })
+    expect(vault.last.headers.get("if-none-match")).toBe('"stale"')
+
+    const cached = await client.pending({ ifNoneMatch: etag })
+    expect(cached).toEqual({ notModified: true, etag })
+    expect(vault.last.headers.get("if-none-match")).toBe(etag)
+  })
+
+  it("queries /v1/audit with filters and handles 304 ETag responses", async () => {
+    const { vault, client } = await setup()
+    const etag = '"audit-tag-0001"'
+    const page = {
+      events: [{ seq: 3, at: 1732752000000, actor: `device:${DEVICE}`, action: "relay.allow", target: "openai", detail: '{"outcome":"allowed"}', prev: "0".repeat(64), hash: "a".repeat(64) }],
+      head: null,
+      verified: true,
+      filtered: true,
+      next: null,
+    }
+    vault.on("GET /v1/audit", (seen) => {
+      if (seen.headers.get("if-none-match") === etag) {
+        return new Response(null, { status: 304, headers: { etag } })
+      }
+      return new Response(JSON.stringify(page), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8", etag },
+      })
+    })
+
+    const res = await client.audit({ item: "openai", outcome: "allowed", limit: 25, since: "24h", scope: "self" })
+    expect(res).toEqual({ ...page, etag })
+    const params = new URLSearchParams(vault.last.search)
+    expect(params.get("item")).toBe("openai")
+    expect(params.get("outcome")).toBe("allowed")
+    expect(params.get("limit")).toBe("25")
+    expect(params.get("since")).toBe("24h")
+    expect(params.get("scope")).toBe("self")
+
+    const condMiss = await client.audit({ ifNoneMatch: '"old-tag"' })
+    expect(condMiss).toEqual({ ...page, notModified: false, etag })
+
+    const notMod = await client.audit({ ifNoneMatch: etag })
+    expect(notMod).toEqual({ notModified: true, etag })
+  })
+
+  it("calls /v1/audit/verify and /v1/usage with strict schema decoding", async () => {
+    const { vault, client } = await setup()
+    vault.on("POST /v1/audit/verify", () => json({ verified: true, checked: 14, headSeq: 14, headHash: "deadbeef", partial: false }))
+    vault.on("GET /v1/usage", () => json({
+      range: "30d",
+      generatedAt: "2026-11-28T00:00:00.000Z",
+      totals: { allowed: 5, denied: 1, held: 0, error: 0, total: 6 },
+      days: [{ day: "2026-11-28", allowed: 5, denied: 1, held: 0, error: 0 }],
+      topItems: [],
+      topActors: [],
+      approvals: { approved: 1, denied: 0, expired: 0, pending: 0, medianMs: 500, p95Ms: 500 },
+      mandates: [],
+      runs: { active: 0, recent: 1, placeholderRatio: 1 },
+      hygiene: { idleCount: 0, neverUsedCount: 0, reviewCount: 0, items: [] },
+    }))
+
+    const verified = await client.auditVerify({ scope: "workspace" })
+    expect(verified).toEqual({ verified: true, checked: 14, headSeq: 14, headHash: "deadbeef", partial: false })
+    expect(vault.last.json).toEqual({ scope: "workspace" })
+
+    const summary = await client.usage({ range: "30d", scope: "self" })
+    expect(summary.range).toBe("30d")
+    expect(summary.totals.total).toBe(6)
+    const params = new URLSearchParams(vault.last.search)
+    expect(params.get("range")).toBe("30d")
+    expect(params.get("scope")).toBe("self")
+
+    await client.usage({ days: 7 })
+    expect(new URLSearchParams(vault.last.search).get("days")).toBe("7")
+  })
+
+  it("proposes, polls, lists, pauses, and revokes YOLO session mandates", async () => {
+    const { vault, client } = await setup()
+    const mandateView = {
+      id: "mdt_yolo0001",
+      device: { id: DEVICE, name: "globex-broker" },
+      signer: { name: "Alex" },
+      state: "active" as const,
+      rev: 1,
+      items: "all" as const,
+      hiddenItems: 0,
+      classes: ["change", "read"] as const,
+      caps: { read: 500, change: 100, send: 0, delete: 0 },
+      today: { read: 2, change: 1, send: 0, delete: 0 },
+      ttlDays: 1 as const,
+      duration: "2h" as const,
+      preset: "dev" as const,
+      sessionId: "sess-yolo-1",
+      maxPerMinute: 30,
+      schedule: null,
+      note: "YOLO dev session (2h)",
+      createdAt: "2026-11-28T00:00:00.000Z",
+      expiresAt: "2026-11-28T02:00:00.000Z",
+      endedReason: null,
+      proposal: "mdp_yolo0001",
+    }
+
+    vault.on("POST /v1/mandates/yolo", () => json({
+      id: "mdp_yolo0001",
+      url: "/w/acme/mandates/proposals/mdp_yolo0001",
+      expiresAt: "2026-11-28T00:15:00.000Z",
+      sessionId: "sess-yolo-1",
+      preset: "dev",
+      duration: "2h",
+      maxPerMinute: 30,
+    }, 201))
+    vault.on("GET /v1/mandates/proposals/mdp_yolo0001", () => json({
+      proposal: "mdp_yolo0001",
+      state: "signed",
+      mandate: "mdt_yolo0001",
+      expiresAt: "2026-11-28T00:15:00.000Z",
+    }))
+    vault.on("GET /v1/mandates", () => json({ mandates: [mandateView], proposals: [] }))
+    vault.on("POST /v1/mandates/mdt_yolo0001/pause", () => json({ mandate: { ...mandateView, state: "paused", rev: 2 } }))
+    vault.on("POST /v1/mandates/mdt_yolo0001/revoke", () => json({ mandate: { ...mandateView, state: "stopped", rev: 3, endedReason: "stopped" } }))
+
+    const created = await client.proposeYoloMandate({ preset: "dev", duration: "2h", sessionId: "sess-yolo-1", maxPerMinute: 30 })
+    expect(created.id).toBe("mdp_yolo0001")
+    expect(created.url).toBe(`${ORIGIN}/w/acme/mandates/proposals/mdp_yolo0001`)
+
+    const status = await client.mandateProposalStatus("mdp_yolo0001")
+    expect(status).toMatchObject({ state: "signed", mandate: "mdt_yolo0001" })
+
+    const list = await client.mandates()
+    expect(list.mandates).toHaveLength(1)
+    expect(list.mandates[0]?.preset).toBe("dev")
+
+    const paused = await client.pauseMandate("mdt_yolo0001", 1)
+    expect(paused.mandate.state).toBe("paused")
+    expect(vault.last.json).toEqual({ rev: 1 })
+
+    const revoked = await client.revokeMandate("mdt_yolo0001", { rev: 2 })
+    expect(revoked.mandate.state).toBe("stopped")
+    expect(revoked.mandate.endedReason).toBe("stopped")
+    expect(vault.last.json).toEqual({ rev: 2 })
+
+    await expect(client.revokeMandate("bad_id")).rejects.toBeInstanceOf(TypeError)
+    await expect(client.mandateProposalStatus("bad_id")).rejects.toBeInstanceOf(TypeError)
+
+    // Rejects off-origin approval links from a hostile vault.
+    vault.on("POST /v1/mandates/yolo", () => json({
+      id: "mdp_yolo0002",
+      url: "https://evil.example/phish",
+      expiresAt: "2026-11-28T00:15:00.000Z",
+      sessionId: "sess-yolo-2",
+      preset: "dev",
+      duration: "2h",
+      maxPerMinute: 30,
+    }, 201))
+    expect(await caught(client.proposeYoloMandate({ preset: "dev" }))).toBeInstanceOf(MehenTransport)
+  })
+})

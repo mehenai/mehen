@@ -32,6 +32,8 @@
 @import "./pages/needs-you.css";
 @import "./pages/adopt.css";
 @import "./pages/review.css";
+@import "./pages/usage.css";
+@import "./pages/widget.css";
 @import "./shell.css";
 @import "./bar.css";
 
@@ -1447,12 +1449,18 @@ html[data-theme="system"] .theme-icon-system {
   opacity: 0.85;
 }
 
-.sp-approved {
+.sp-approved,
+.sp-held {
   fill: var(--warn);
 }
 
-.sp-refused {
+.sp-refused,
+.sp-denied {
   fill: var(--danger);
+}
+
+.sp-error {
+  fill: var(--primary);
 }
 
 .sp-empty {
@@ -1500,7 +1508,8 @@ html[data-theme="system"] .theme-icon-system {
 
 .legend {
   display: flex;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   list-style: none;
   margin: 0 0 10px;
   padding: 0;
@@ -1519,11 +1528,139 @@ html[data-theme="system"] .theme-icon-system {
   height: 10px;
   border-radius: 3px;
   display: inline-block;
+  flex: none;
 }
 
 .sw.allowed { background: var(--ok); }
-.sw.approved { background: var(--warn); }
-.sw.refused { background: var(--danger); }
+.sw.approved,
+.sw.held { background: var(--warn); }
+.sw.refused,
+.sw.denied { background: var(--danger); }
+.sw.error { background: var(--primary); }
+
+.usage-chart-week .lbl {
+  font-size: 10.5px;
+  text-align: center;
+}
+
+.usage-series {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+
+.usage-svg-chart {
+  display: block;
+  width: 100%;
+  height: 96px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.usage-chart-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.outcome-bar-block {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.outcome-bar-svg {
+  display: block;
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--active);
+}
+
+.outcome-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px 12px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.outcome-stats li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  min-width: 0;
+}
+
+.outcome-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  min-width: 0;
+}
+
+.cap-meter {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cap-meter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.cap-meter-label {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.cap-meter-nums {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cap-meter-svg {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.cap-track {
+  fill: var(--active);
+}
+
+.cap-fill.ok {
+  fill: var(--ok);
+}
+
+.cap-fill.warn {
+  fill: var(--warn);
+}
+
+.cap-fill.danger {
+  fill: var(--danger);
+}
 
 .by-machine {
   list-style: none;

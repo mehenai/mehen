@@ -7,7 +7,7 @@
 // the terms cover it. Behind MANDATES (mandatesOn); a managed workspace has
 // none.
 
-import { MANDATE_CLASSES, MANDATE_ENDING_NOTICE_MS, MANDATE_LIST_MAX, MANDATE_LIVE_STATES, MANDATE_PROPOSAL_TTL_MS, MANDATE_PROPOSALS_DAY_MAX, MANDATE_PROPOSALS_OPEN_MAX, MANDATE_RATE_LIMIT, MANDATE_RATE_WINDOW_MS, MANDATE_RECEIPT_KEEP_MS, MANDATE_USES_PAGE, MANDATE_ASKED_WINDOW_MS, MANDATE_MAX_ITEMS, mandateScheduleText, MANDATE_PROPOSAL_CAP_DEFAULTS, MANDATE_PROPOSAL_DEFAULT_TTL_DAYS, MandateActionRequestSchema, MandateIdSchema, MandateProposalIdSchema, MandateProposeSchema, MandateRevSchema, MandateSignSchema, mandateReceiptsCursor, parseMandateReceiptsCursor, type Binding, type CredentialHome, type MandateCandidateNever, type Share, type MandateChanged, type MandateClass, type MandateCounts, type MandateList, type MandateOpenProposal, type MandateProposalCreated, type MandateProposalView, type MandateProposedTerms, type MandateReceiptsPage, type MandateReceiptView, type MandateState, type MandateTerms, type MandateView, type MandateActionAnswer, type MandateAsked, type MandateProposalRefusal, type MandateCandidates, type MandateCappedAsk, type MandateCoverAsk, type MandateCoverHint, type MandateCoverState, type SessionIdentityCheck, type WorkspaceRole, type WorkspaceStepUpAction, type MandateProposalStatus } from "@mehen/protocol"
+import { MANDATE_CLASSES, MANDATE_ENDING_NOTICE_MS, MANDATE_LIST_MAX, MANDATE_LIVE_STATES, MANDATE_PROPOSAL_TTL_MS, MANDATE_PROPOSALS_DAY_MAX, MANDATE_PROPOSALS_OPEN_MAX, MANDATE_RATE_LIMIT, MANDATE_RATE_WINDOW_MS, MANDATE_RECEIPT_KEEP_MS, MANDATE_USES_PAGE, MANDATE_ASKED_WINDOW_MS, MANDATE_MAX_ITEMS, mandateScheduleText, MANDATE_PROPOSAL_CAP_DEFAULTS, MANDATE_PROPOSAL_DEFAULT_TTL_DAYS, MandateActionRequestSchema, MandateIdSchema, MandateProposalIdSchema, MandateProposeSchema, MandateRevSchema, MandateSignSchema, YoloMandateProposeSchema, YoloMandateRevokeSchema, mandateReceiptsCursor, parseMandateReceiptsCursor, yoloDurationMs, yoloPresetSpec, type Binding, type CredentialHome, type MandateCandidateNever, type Share, type MandateChanged, type MandateClass, type MandateCounts, type MandateList, type MandateOpenProposal, type MandateProposalCreated, type MandateProposalView, type MandateProposedTerms, type MandateReceiptsPage, type MandateReceiptView, type MandateState, type MandateTerms, type MandateView, type MandateActionAnswer, type MandateAsked, type MandateProposalRefusal, type MandateCandidates, type MandateCappedAsk, type MandateCoverAsk, type MandateCoverHint, type MandateCoverState, type SessionIdentityCheck, type WorkspaceRole, type WorkspaceStepUpAction, type MandateProposalStatus, type YoloMandateProposalCreated } from "@mehen/protocol"
 import { canonicalJson } from "@mehen/protocol/canonical-json"
 import { mandateClassesOf, mandateCovers, mandateCredentialNever, mandateDigest, mandateHeadersNameOperation, mandateHostNamed, mandateRequestFacts, mandateScheduleOpen } from "@mehen/protocol/mandates"
 import { policyCatalogueVerdict } from "@mehen/protocol/policy-safety"
@@ -217,6 +217,19 @@ const readerState = (ctx: VaultContext, invocation: WorkspaceInvocationContext):
 const memberName = (state: AccessState, member: string): string => state.members.find((m) => m.id === member)?.name ?? "someone who has left"
 const deviceName = (ctx: VaultContext, device: string): string => devicePolicyState(ctx, device)?.name ?? device
 
+function yoloMeta(terms: Pick<MandateTerms, "duration" | "preset" | "sessionId" | "maxPerMinute">): Pick<MandateView, "duration" | "preset" | "sessionId" | "maxPerMinute"> {
+  return {
+    ...(terms.duration !== undefined ? { duration: terms.duration } : {}),
+    ...(terms.preset !== undefined ? { preset: terms.preset } : {}),
+    ...(terms.sessionId !== undefined ? { sessionId: terms.sessionId } : {}),
+    ...(terms.maxPerMinute !== undefined ? { maxPerMinute: terms.maxPerMinute } : {}),
+  }
+}
+
+function isSessionMandate(terms: Pick<MandateTerms, "duration" | "preset" | "sessionId">): boolean {
+  return terms.duration !== undefined || terms.sessionId !== undefined || terms.preset !== undefined
+}
+
 // One projection for every reader (5.4), computed now from their access;
 // whether the signer still stands behind it only for a person reading a
 // live one, and whether they signed it only for a person.
@@ -230,7 +243,7 @@ function mandateView(ctx: VaultContext, state: AccessState, reader: AccessPrinci
     id: row.id, device: { id: row.device, name: deviceName(ctx, row.device) }, signer: { name: memberName(state, row.signer_member), ...(reader.kind === "member" ? { self: reader.memberId === row.signer_member } : {}) },
     state: current, rev: row.rev, ...(reader.kind === "member" && MANDATE_LIVE_STATES.includes(current) ? { signerCurrent: mandateSignerStands(ctx, accessState(ctx), row, now) } : {}),
     items: listed ?? "all", hiddenItems: terms.items === "all" || listed === null ? 0 : terms.items.length - listed.length,
-    classes: terms.classes, caps: terms.caps, today: todayCounts(ctx, row.id, now), ttlDays: terms.ttlDays, schedule: terms.schedule, note: terms.note,
+    classes: terms.classes, caps: terms.caps, today: todayCounts(ctx, row.id, now), ttlDays: terms.ttlDays, ...yoloMeta(terms), schedule: terms.schedule, note: terms.note,
     createdAt: iso(row.created_at), expiresAt: iso(row.expires_at), endedReason: current === "expired" ? "expired" : row.ended_reason,
     proposal: one(ctx.sql.exec<{ id: string }>("SELECT id FROM mandate_proposals WHERE mandate_id=?", row.id))?.id ?? null,
   }
@@ -285,7 +298,7 @@ function openProposalView(ctx: VaultContext, state: AccessState, reader: AccessP
   })
   return {
     id: row.id, url: proposalUrl(ctx, invocation, row.id), expiresAt: iso(row.expires_at), createdAt: iso(row.created_at), device: { id: row.device, name: deviceName(ctx, row.device) },
-    classes: terms.classes, items: seen ?? "all", hiddenItems: terms.items === "all" || seen === null ? 0 : terms.items.length - seen.length, reason: row.reason,
+    classes: terms.classes, items: seen ?? "all", hiddenItems: terms.items === "all" || seen === null ? 0 : terms.items.length - seen.length, reason: row.reason, ...yoloMeta(terms),
   }
 }
 // What a machine asked for in the window (now - MANDATE_ASKED_WINDOW_MS,
@@ -381,6 +394,124 @@ function propose(ctx: VaultContext, p: AccessPrincipal, raw: unknown, invocation
   })
 }
 
+const YOLO_PROPOSAL_TTL_MS = 3_600_000
+
+// Human-initiated YOLO session mandate draft (POST /v1/mandates/yolo): creates
+// a bounded pending proposal (30m..8h) that ALWAYS requires human passkey
+// signing before activation. Never self-signed by the agent.
+function proposeYolo(ctx: VaultContext, p: AccessPrincipal, raw: unknown, invocation: WorkspaceInvocationContext): YoloMandateProposalCreated {
+  mandatesAvailable(ctx)
+  const principal = machineOnly(p)
+  if (frozen(ctx)) throw new VaultError("frozen", "This workspace is frozen.")
+  const input = parseOpInput(YoloMandateProposeSchema, raw)
+  const now = ctx.now(), state = accessState(ctx)
+  const device = state.devices.find((d) => d.id === principal.deviceId && d.status === "active")
+  if (!device) throw new VaultError("not_found", "No such machine.")
+  if (device.owner.kind !== "member") {
+    throw new VaultError("forbidden", "A team's machine cannot have a YOLO session mandate yet.")
+  }
+  if (!ownerCouldSign(state, device.id, now)) {
+    throw new VaultError("forbidden", "This machine's owner cannot sign a mandate for it.")
+  }
+  const spec = yoloPresetSpec(input.preset)
+  const duration = input.duration ?? spec.defaultDuration
+  const maxPerMinute = input.maxPerMinute ?? spec.maxPerMinute
+  const sessionId = input.sessionId ?? randomId("yolo")
+  let items: "all" | string[]
+  let itemIds: Record<string, string>
+  if (input.items === undefined || input.items === "all") {
+    items = "all"
+    itemIds = {}
+  } else {
+    const unique = [...new Set(input.items)].sort()
+    itemIds = {}
+    for (const slug of unique) {
+      const credential = state.credentials.find((c) => c.slug === slug)
+      if (!credential || !seesCredential(state, principal, credential.id, now)) {
+        throw new VaultError("not_found", `No credential called "${slug}" is available to this machine.`)
+      }
+      itemIds[slug] = credential.id
+    }
+    items = unique
+  }
+  const note = (input.note ?? `YOLO ${input.preset} session (${duration})`).trim()
+  const reason = (input.reason ?? `YOLO ${input.preset} session for ${duration}`).trim()
+  const terms: MandateProposedTerms = {
+    items,
+    classes: spec.classes,
+    caps: spec.caps,
+    ttlDays: 1,
+    duration,
+    preset: input.preset,
+    sessionId,
+    maxPerMinute,
+    schedule: null,
+    note,
+  }
+  return ctx.storage.transactionSync(() => {
+    const open = openProposalRows(ctx, device.id, now)
+    const same = open.find((row) => row.reason === reason && canonicalJson(JSON.parse(row.terms)) === canonicalJson(terms))
+    if (same) {
+      return {
+        id: same.id,
+        url: proposalUrl(ctx, invocation, same.id),
+        expiresAt: iso(same.expires_at),
+        sessionId,
+        preset: input.preset,
+        duration,
+        maxPerMinute,
+        existing: true,
+      }
+    }
+    const newest = open[0]
+    if (open.length >= MANDATE_PROPOSALS_OPEN_MAX && newest) {
+      throw new VaultError("conflict", `This machine already has ${open.length} mandates waiting for a person; wait for one to be signed or to expire.`, {
+        next: { url: proposalUrl(ctx, invocation, newest.id), say: `Open the pending mandate link to review and sign it.` },
+      })
+    }
+    const today = one(ctx.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mandate_proposals WHERE device=? AND created_at>=?", device.id, dayOf(now) * DAY_MS))?.n ?? 0
+    if (today >= MANDATE_PROPOSALS_DAY_MAX) throw new VaultError("rate_limited", `This machine has proposed ${MANDATE_PROPOSALS_DAY_MAX} mandates today; try again tomorrow.`)
+    const id = randomId("mdp")
+    const expiresAt = now + YOLO_PROPOSAL_TTL_MS
+    ctx.sql.exec(
+      "INSERT INTO mandate_proposals(id,device,terms,reason,created_at,expires_at,item_ids) VALUES (?,?,?,?,?,?,?)",
+      id,
+      device.id,
+      JSON.stringify(terms),
+      reason,
+      now,
+      expiresAt,
+      JSON.stringify(itemIds),
+    )
+    ctx.audit({
+      actor: `device:${device.id}`,
+      action: "mandate.propose",
+      target: id,
+      detail: {
+        device: device.id,
+        classes: terms.classes,
+        ttlDays: terms.ttlDays,
+        duration,
+        preset: input.preset,
+        sessionId,
+        maxPerMinute,
+        yolo: true,
+        items: terms.items === "all" ? "all" : terms.items.length,
+      },
+    })
+    scheduleMandateSweep(ctx)
+    return {
+      id,
+      url: proposalUrl(ctx, invocation, id),
+      expiresAt: iso(expiresAt),
+      sessionId,
+      preset: input.preset,
+      duration,
+      maxPerMinute,
+    }
+  })
+}
+
 // The state of a machine's own proposal, read-only, for its wait.
 function ownProposalStatus(ctx: VaultContext, p: AccessPrincipal, raw: unknown): MandateProposalStatus {
   mandatesAvailable(ctx)
@@ -415,7 +546,7 @@ function proposalView(ctx: VaultContext, p: AccessPrincipal, raw: unknown, invoc
     id: row.id, device: { id: row.device, name: deviceName(ctx, row.device) },
     items: refs ?? "all", hiddenItems: terms.items === "all" || refs === null || ids === null ? 0 : terms.items.length - refs.length, ...unbound,
     ...(row.closed_reason === "unbound" ? { closedReason: "unbound" as const } : {}),
-    classes: terms.classes, caps: terms.caps, ttlDays: terms.ttlDays, schedule: terms.schedule, note: terms.note, reason: row.reason,
+    classes: terms.classes, caps: terms.caps, ttlDays: terms.ttlDays, ...yoloMeta(terms), schedule: terms.schedule, note: terms.note, reason: row.reason,
     state: proposalState(ctx, row), mandate: row.mandate_id ?? row.closed_by,
     createdAt: iso(row.created_at), expiresAt: iso(row.expires_at),
   }
@@ -486,7 +617,7 @@ async function sign(ctx: VaultContext, p: AccessPrincipal, raw: unknown, invocat
     const before = liveRow(ctx, terms.device)
     if (before) endRow(ctx, before, now >= before.expires_at ? "expired" : "stopped", now >= before.expires_at ? "expired" : "replaced", `member:${p.memberId}`)
     const id = randomId("mdt")
-    const expiresAt = now + terms.ttlDays * DAY_MS
+    const expiresAt = terms.duration !== undefined ? now + yoloDurationMs(terms.duration) : now + terms.ttlDays * DAY_MS
     if (action.type !== "mandate.sign") throw new Error("unreachable")
     // One no longer than the notice window has no moment before its end to
     // be told of, and is never told.
@@ -496,7 +627,7 @@ async function sign(ctx: VaultContext, p: AccessPrincipal, raw: unknown, invocat
     // What the machine asked for before is settled by this signature.
     ctx.sql.exec("UPDATE mandate_proposals SET closed_at=?,closed_by=? WHERE device=? AND closed_at IS NULL AND expires_at>?", now, id, terms.device, now)
     const row = mandateRow(ctx, id) as MandateRow
-    ctx.audit({ actor: `member:${p.memberId}`, action: "mandate.sign", target: id, detail: { device: terms.device, classes: terms.classes, caps: terms.caps, ttlDays: terms.ttlDays, schedule: terms.schedule !== null, items: terms.items === "all" ? "all" : terms.items.length, proposal: proposal ?? null, replaced: before?.id ?? null } })
+    ctx.audit({ actor: `member:${p.memberId}`, action: "mandate.sign", target: id, detail: { device: terms.device, classes: terms.classes, caps: terms.caps, ttlDays: terms.ttlDays, ...yoloMeta(terms), schedule: terms.schedule !== null, items: terms.items === "all" ? "all" : terms.items.length, proposal: proposal ?? null, replaced: before?.id ?? null } })
     notice(ctx, "mandate_signed", row, state)
     scheduleMandateSweep(ctx)
     return { mandate: mandateView(ctx, readerState(ctx, invocation), p, row) }
@@ -569,6 +700,27 @@ function machinePause(ctx: VaultContext, p: AccessPrincipal, raw: unknown): Mand
   const { id, rev } = parseOpInput(MandateRevSchema.extend({ id: z.string().max(80) }), raw)
   return ctx.storage.transactionSync(() => {
     pauseRow(ctx, ownRow(ctx, principal, id), rev, `device:${principal.deviceId}`, "machine", principal.workload)
+    return { mandate: mandateView(ctx, accessState(ctx), principal, mandateRow(ctx, id) as MandateRow) }
+  })
+}
+
+// Instant session kill-switch for the originating device's own bounded YOLO
+// session mandate. Stopping only narrows authority; standing non-session
+// mandates remain pause-only from the machine.
+function machineRevoke(ctx: VaultContext, p: AccessPrincipal, raw: unknown): MandateChanged {
+  mandatesAvailable(ctx)
+  const principal = machineOnly(p)
+  const { id, rev } = parseOpInput(YoloMandateRevokeSchema.extend({ id: z.string().max(80) }), raw)
+  return ctx.storage.transactionSync(() => {
+    const row = ownRow(ctx, principal, id)
+    if (!isSessionMandate(termsOf(row))) {
+      throw new VaultError("forbidden", "Only a session mandate can be revoked by its machine; pause a standing mandate instead.")
+    }
+    const state = stateNow(row, ctx.now())
+    if (state !== "stopped" && state !== "expired") {
+      if (rev !== undefined && row.rev !== rev) throw mandateChanged()
+      endRow(ctx, row, "stopped", "stopped", `device:${principal.deviceId}`)
+    }
     return { mandate: mandateView(ctx, accessState(ctx), principal, mandateRow(ctx, id) as MandateRow) }
   })
 }
@@ -821,7 +973,9 @@ export function coveringMandate(ctx: VaultContext, principal: Extract<AccessPrin
   const state = accessState(ctx)
   if (!mandateSignerCurrent(ctx, state, row, credential, now)) return false
   const union = new Set([...reservation.classes, ...classes])
-  if (writesBeyondRead(union) && rateCount(ctx, row.id, now) + 1 > MANDATE_RATE_LIMIT) {
+  const rateLimit = terms.maxPerMinute ?? MANDATE_RATE_LIMIT
+  const rateChecked = terms.maxPerMinute !== undefined || writesBeyondRead(union)
+  if (rateChecked && rateCount(ctx, row.id, now) + 1 > rateLimit) {
     if (!options.plan) trip(ctx, row, state)
     return false
   }
@@ -886,7 +1040,7 @@ function trip(ctx: VaultContext, row: MandateRow, state: AccessState): void {
     const live = mandateRow(ctx, row.id)
     if (!live || live.rev !== row.rev || live.state !== "active") return
     ctx.sql.exec("UPDATE mandates SET state='tripped',rev=rev+1 WHERE id=?", row.id)
-    ctx.audit({ actor: "system", action: "mandate.trip", target: row.id, detail: { device: row.device, limit: MANDATE_RATE_LIMIT, windowSeconds: MANDATE_RATE_WINDOW_MS / 1000 } })
+    ctx.audit({ actor: "system", action: "mandate.trip", target: row.id, detail: { device: row.device, limit: termsOf(row).maxPerMinute ?? MANDATE_RATE_LIMIT, windowSeconds: MANDATE_RATE_WINDOW_MS / 1000 } })
     notice(ctx, "mandate_tripped", mandateRow(ctx, row.id) as MandateRow, state)
   })
 }
@@ -912,24 +1066,32 @@ export function assertMandateCurrent(ctx: VaultContext, reservation: MandateRese
   if (shareExpiryDue(ctx)) throw changed()
   const state = accessState(ctx)
   for (const slug of reservation.covered.keys()) if (!mandateSignerCurrent(ctx, state, row, live(slug), now)) throw changed()
+  const terms = termsOf(row)
   if (cappedClasses(ctx, row, reservation.classes, now).length > 0) throw changed()
-  if (writesBeyondRead(reservation.classes) && rateCount(ctx, row.id, now) + 1 > MANDATE_RATE_LIMIT) throw changed()
+  const rateLimit = terms.maxPerMinute ?? MANDATE_RATE_LIMIT
+  const rateChecked = terms.maxPerMinute !== undefined || writesBeyondRead(reservation.classes)
+  if (rateChecked && rateCount(ctx, row.id, now) + 1 > rateLimit) throw changed()
 }
 
 // The use (5.1): a receipt per covered credential, each class of the union
-// counted once, the rate for a request beyond a read, and, for a credential
-// that is not member-private, a mandate.use audit row without the path.
+// counted once, the rate for a request beyond a read (or any request under
+// an explicit session burst limit), and a mandate.use audit row for every
+// covered credential (minimal private event with privateOwner for member-
+// private credentials so member privacy holds with zero audit gaps).
 export function recordMandateUse(ctx: VaultContext, principal: Extract<AccessPrincipal, { kind: "device" }>, reservation: MandateReservation, run: string | null): void {
   if (reservation.mandate === null) return
   const now = ctx.now(), mandate = reservation.mandate
+  const row = mandateRow(ctx, mandate)
+  const hasExplicitRate = row ? termsOf(row).maxPerMinute !== undefined : false
   for (const use of reservation.covered.values()) {
     const owned = use.item.home.kind === "member"
     ctx.sql.exec("INSERT INTO mandate_uses(id,mandate_id,at,item_id,item_private,classes,method,host,entry,run,approval_shape) VALUES (?,?,?,?,?,?,?,?,?,?,?)", randomId("mdu"), mandate, now, use.item.id, owned ? 1 : 0, JSON.stringify(use.classes), use.method, use.host, use.entry, run, use.shape)
-    if (!owned) credentialAudit(ctx, principal, use.item, "mandate.use", use.classes.join(","), { mandate, classes: use.classes, method: use.method, host: use.host, entry: use.entry }, run)
+    if (owned) credentialAudit(ctx, principal, use.item, "mandate.use", "allowed", {}, run)
+    else credentialAudit(ctx, principal, use.item, "mandate.use", use.classes.join(","), { mandate, classes: use.classes, method: use.method, host: use.host, entry: use.entry }, run)
   }
   const day = dayOf(now)
   for (const cls of reservation.classes) ctx.sql.exec("INSERT INTO mandate_counts(mandate_id,day,cls,n) VALUES (?,?,?,1) ON CONFLICT(mandate_id,day,cls) DO UPDATE SET n=n+1", mandate, day, cls)
-  if (writesBeyondRead(reservation.classes)) {
+  if (hasExplicitRate || writesBeyondRead(reservation.classes)) {
     ctx.sql.exec("INSERT INTO mandate_rate(mandate_id,at) VALUES (?,?)", mandate, now)
     ctx.sql.exec("DELETE FROM mandate_rate WHERE mandate_id=? AND at<=?", mandate, now - MANDATE_RATE_WINDOW_MS)
   }
@@ -1075,6 +1237,7 @@ function list(ctx: VaultContext, p: AccessPrincipal, invocation: WorkspaceInvoca
 
 export const workspaceMandateOps: NonNullable<Area["workspaceOps"]> = {
   "mandates.propose": { auth: ["device"], handler: (ctx, p, raw, invocation) => propose(ctx, p as AccessPrincipal, raw, invocation) },
+  "mandates.propose_yolo": { auth: ["device"], handler: (ctx, p, raw, invocation) => proposeYolo(ctx, p as AccessPrincipal, raw, invocation) },
   "mandates.mine": { auth: ["device"], handler: (ctx, p, _raw, invocation) => mine(ctx, p as AccessPrincipal, invocation) },
   "mandates.mine_asked": { auth: ["device"], handler: (ctx, p) => askedView(ctx, p as AccessPrincipal) },
   "mandates.mine_one": { auth: ["device"], handler(ctx, p, raw) {
@@ -1088,6 +1251,7 @@ export const workspaceMandateOps: NonNullable<Area["workspaceOps"]> = {
     return receiptsPage(ctx, accessState(ctx), principal, ownRow(ctx, principal, id).id, before)
   } },
   "mandates.mine_pause": { auth: ["device"], handler: (ctx, p, raw) => machinePause(ctx, p as AccessPrincipal, raw) },
+  "mandates.mine_revoke": { auth: ["device"], handler: (ctx, p, raw) => machineRevoke(ctx, p as AccessPrincipal, raw) },
   "mandates.mine_proposal": { auth: ["device"], handler: (ctx, p, raw) => ownProposalStatus(ctx, p as AccessPrincipal, raw) },
   "mandates.list": { auth: ["account"], handler: (ctx, p, _raw, invocation) => list(ctx, p as AccessPrincipal, invocation) },
   "mandates.show": { auth: ["account"], handler(ctx, p, raw, invocation) {

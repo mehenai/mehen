@@ -74,7 +74,7 @@ It enrols this machine in your new workspace, named after its host name, and ope
 
 ### 4. It wires your agents
 
-It registers Mehen with every agent it finds on this machine: an MCP server called `mehen` and the Mehen skill, in Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline and Zed ([Register mehen with each agent](guides/harnesses.md)). Then it installs the guard hooks in Claude Code, pi, Cursor and Codex, which check for `.env` and other key files or keys pasted into commands and files, and tell the agent what to use instead ([The guard hooks](guides/guard.md)). On a fresh machine with no saved guard level, `mehen up` starts the guard in `warn` mode so your existing `.env` repos keep working until you move their keys into Mehen; pass `--guard block` to block immediately, or run `mehen guard block` once your keys are in the vault. Restart each agent so it picks Mehen up. In Codex, open `/hooks` and trust Mehen's two hooks; Codex runs a new or changed hook only once you do. `--no-agents` leaves the agents alone.
+It registers Mehen with every agent it finds on this machine: an MCP server called `mehen` and the Mehen skill, in Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline and Zed ([Register mehen with each agent](guides/harnesses.md)). Then it installs the guard hooks in Claude Code, pi, Cursor, Codex, OpenCode, Gemini CLI and Windsurf, which check for `.env` and other key files or keys pasted into commands and files, and tell the agent what to use instead ([The guard hooks](guides/guard.md)). On a fresh machine with no saved guard level, `mehen up` starts the guard in `warn` mode so your existing `.env` repos keep working until you move their keys into Mehen; pass `--guard block` to block immediately, or run `mehen guard block` once your keys are in the vault. Restart each agent so it picks Mehen up. In Codex, open `/hooks` and trust Mehen's two hooks; Codex runs a new or changed hook only once you do. `--no-agents` leaves the agents alone.
 
 > [!NOTE]
 > **Using Codex on macOS?** Codex's macOS shell sandbox blocks the Secure Enclave and loopback networking. Run `mehen up` in your own terminal (not inside a sandboxed shell), then restart Codex and use the `vault_*` MCP tools, which Codex launches outside its shell sandbox.
@@ -132,8 +132,11 @@ If you prefer not to pipe a remote script directly into `sh`:
 
 ## Where next
 
+- [Bounded YOLO mode](guides/yolo.md): run autonomous agents with `mehen yolo`, time limits, call caps, forced guards and session receipts.
+- [Widgets, statuslines and live HUD](guides/widgets.md): add live status to Claude Code, SwiftBar, Waybar, tmux, Starship, `mehen watch --notify` and `/widget`.
+- [Auditing, usage analytics and compliance](guides/audit-usage.md): view 7d/30d/90d usage dashboards, verify the SHA-256 chain and export logs.
 - [Troubleshooting a local vault](start/troubleshooting.md): fix `PATH`, Linux keyring, macOS Secure Enclave, port `7787`, upgrades and sandboxes.
-- [Back up a local vault](guides/backup.md#backing-up-a-local-vault): portable age backups that survive losing a Mac or Linux laptop.
+- [Back up a local vault](guides/backup.md#backing-up-a-local-vault): portable age backups, `mehen local backup` and `mehen local rotate-keys`.
 - [Run it on another machine](start/another-machine.md): keep the vault on a machine you own and enrol your laptops in it.
 - [Use it with a team](start/team.md): Mehen Cloud, for shared workspaces. Invite only for now.
 - [Local or Cloud](start/local-or-cloud.md): where the keys are in each, who can reach them, and how to use both.

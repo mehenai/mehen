@@ -37,10 +37,12 @@ To join a workspace on Mehen Cloud instead, its Connect an agent page writes the
 ## Choose your path
 
 - [New to Mehen / Non-technical](start.md): One command sets up a private vault on your Mac or Linux laptop, creates your passkey and wires your agents.
-- [Claude Code, Codex, pi and OpenCode](guides/harnesses.md): Wire MCP tools, the skill and `.env` guard hooks across twelve supported coding agents.
-- [Run YOLO safely](guides/unattended-agents.md): Pair full-auto or overnight runs with guard hooks, sandboxes, capped mandates and the unbreakable floor.
+- [Claude Code, Codex, pi and OpenCode](guides/harnesses.md): Wire MCP tools, native skills, guard hooks across seven harnesses and live HUDs in 60 seconds.
+- [Run bounded YOLO safely](guides/yolo.md): Wrap full-auto agents in a 30m to 8h passkey-signed session with `mehen yolo`, forced guards, scrubbed env and session receipts.
+- [Widgets, statuslines and live HUD](guides/widgets.md): Put live vault status, pending approvals and YOLO stop brakes in Claude Code, SwiftBar, Waybar, tmux, Starship and `/widget`.
+- [Auditing, usage analytics and compliance](guides/audit-usage.md): Track 7d/30d/90d usage, approval SLA and credential hygiene, verify the SHA-256 chain and export NDJSON/JSON/CSV logs.
 - [Teams and Mehen Cloud](start/team.md): Shared workspaces, roles, team projects and phone approvals on Mehen Cloud (early access).
-- [Self-host](start/another-machine.md): Keep vault files off your agent's machine on a home server, Tailscale box or Docker container.
+- [Self-host](start/another-machine.md): Keep vault files off your agent's machine on a home server, Tailscale box or hardened Docker Compose stack.
 
 ## How it works
 

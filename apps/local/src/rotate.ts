@@ -17,7 +17,7 @@ import { ensureSafeDirectory } from "../../cli/src/home.ts"
 import { type Custody, type CustodyHost, loadSecrets, readPrivateFile, saveSecrets, storedData } from "./custody.ts"
 import { LocalD1 } from "./d1.ts"
 import { LocalNamespace, LocalObjectId } from "./durable-objects.ts"
-import { acquireDataLock } from "./host.ts"
+import { acquireDataLock } from "./lock.ts"
 
 export type RotateLocalRootKeyOptions = {
   custody?: CustodyHost

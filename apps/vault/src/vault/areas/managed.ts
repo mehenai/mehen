@@ -232,7 +232,7 @@ async function ensureSubject(ctx: VaultContext, invocation: WorkspaceInvocationC
 // answered revoked or ended. Those rows keep only their key and its
 // ending: step 4 scrubs a device's name and label and a workload's label
 // and scope.
-const DELETION_TABLES = ["protected_use_grants", "grants", "run_authorisations", "workspace_run_contexts", "run_placeholders", "runs", "consent_lineage", "approvals", "exposures", "removal_exposures", "notice_outbox", "item_secret_history", "item_secrets", "items", "workspace_oauth_connections", "workspace_oauth_client_rejections", "credential_dependencies", "workspace_credential_requests", "vars", "environments", "remotes", "project_shares", "projects", "overrides", "platform_connect_states"]
+const DELETION_TABLES = ["protected_use_grants", "grants", "run_authorisations", "workspace_run_contexts", "run_placeholders", "runs", "consent_lineage", "approvals", "exposures", "removal_exposures", "notice_outbox", "item_secret_history", "item_secrets", "items", "workspace_oauth_connections", "workspace_oauth_client_rejections", "credential_dependencies", "workspace_credential_requests", "vars", "environments", "remotes", "project_shares", "projects", "overrides", "platform_connect_states", "usage_daily", "usage_daily_private"]
 
 // Steps 2 to 4 of D0 1.9: every device revoked (ending its workloads, asks
 // and runs), every open intake and connect cancelled; then each connection's
@@ -279,6 +279,8 @@ export async function deleteSubject(ctx: VaultContext, actor: string): Promise<{
     ctx.sql.exec("UPDATE workloads SET label='',scope='{}'")
     bumpAccessRevision(ctx)
     ctx.audit({ actor, action: "workspace.delete", target: ctx.tenant, detail: removed })
+    if (present.has("usage_daily")) ctx.sql.exec("DELETE FROM usage_daily")
+    if (present.has("usage_daily_private")) ctx.sql.exec("DELETE FROM usage_daily_private")
     setSetting(ctx, "managed_status", "deleted")
     setSetting(ctx, "managed_purge_after", purgeAfter)
     ctx.schedule("managed", PURGE_KEY, Math.max(purgeAfter, ctx.now() + PURGE_MIN_DELAY_MS))

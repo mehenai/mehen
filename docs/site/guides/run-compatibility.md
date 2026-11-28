@@ -12,8 +12,14 @@ When the vault delivers a variable as a **placeholder**, the program never holds
 
 That only works when the program's HTTP client does two things:
 
-1. **It sends HTTPS through `HTTPS_PROXY`** (or `https_proxy`). `mehen run` sets both, with `HTTP_PROXY`, `http_proxy`, an empty `NO_PROXY`, and `NODE_USE_ENV_PROXY=1` for Node.
-2. **It trusts the run's CA** from one of the variables `mehen run` sets: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE` and `DENO_CERT` name a bundle of the system roots plus the run CA; `NODE_EXTRA_CA_CERTS` names the run CA alone.
+1. **It sends HTTPS through `HTTPS_PROXY`** (or `https_proxy`). `mehen run` sets both, with `HTTP_PROXY`, `http_proxy`, `NODE_USE_ENV_PROXY=1` for Node, and strips ambient `ALL_PROXY`/`all_proxy`. When no intercepted or fenced host is loopback, `NO_PROXY` keeps `localhost,127.0.0.1,::1` direct so local dev servers, Vite/Next.js HMR WebSockets and local HTTP services keep working cleanly.
+2. **It trusts the run's CA** from one of the variables `mehen run` sets: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE`, `DENO_CERT`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`, `npm_config_cafile`, and `NODE_EXTRA_CA_CERTS` (merging your existing custom/corporate CA bundles with the system roots and the run CA, plus setting `UV_NATIVE_TLS=true` for Rust `uv`).
+
+Additional relay compatibility handled automatically:
+
+- **Long-running AI / reasoning calls:** upstream header timeouts allow 120 seconds by default (and honour `--max-time` up to 600 seconds on `mehen fetch`), with streaming support for `application/ndjson`, `application/json-seq`, SSE and chunked text/JSON streams (`--stream-writes` streams write replies immediately).
+- **Compressed replies and Basic Auth Bearer clients:** decodes `gzip`, `x-gzip` and `deflate` responses safely (including 0-byte chunked gzip responses) before echo scrubbing, and accepts Stripe-style empty-password Basic Auth (`curl -u "$STRIPE_API_KEY:"`) on Bearer templates without false tripwires.
+- **Ambient secret scrubbing:** strips unrelated parent-shell credentials before starting the child; pass `--pass-env <VAR>` or `--inherit-secrets` when an explicit opt-in is required ([Project variables with mehen run](projects.md#run)).
 
 A client that skips the proxy sends the placeholder straight to the API, which answers 401: the call fails, and the real key was never on the machine. A client that reaches the relay but does not trust the CA fails its TLS handshake.
 

@@ -21,6 +21,7 @@ import { codexAnswer } from "./codex.ts"
 import { cursorAnswer, cursorFailure } from "./cursor.ts"
 import { geminiAnswer } from "./gemini.ts"
 import { appendGuardLog, guardLogPath } from "./guard-log.ts"
+import { recordGuardStat } from "../widget/stats.ts"
 import { type GuardResult, installGuards } from "./install.ts"
 import { type Finding, commandFindings, globMatchesSecret, protectedWritePath, secretFile, secretInText, toolPath } from "./rules.ts"
 import { windsurfAnswer } from "./windsurf.ts"
@@ -84,12 +85,19 @@ function recordGuardDecision(env: Env, harness: Harness, tool: ToolCall["tool"],
   if (!first) return
   try {
     const { root } = resolveHome(env)
+    const now = new Date()
     appendGuardLog(guardLogPath(root), {
-      at: new Date().toISOString(),
+      at: now.toISOString(),
       harness,
       tool,
       rule: first.rule,
       action: verdict.decision,
+    })
+    recordGuardStat(root, {
+      harness,
+      action: verdict.decision,
+      target: `${tool}:${first.rule}`,
+      now,
     })
   } catch {
     // Logging must never break or override a guard decision.

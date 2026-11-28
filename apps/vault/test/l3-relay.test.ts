@@ -880,6 +880,43 @@ describe("relay upstream forwarding", () => {
     await expect(forwardRelay(material, utf8('{"query":{}}'))).rejects.toThrow(TypeError)
     expect(called).toBe(false)
   })
+
+  it("invokes onUpstreamError only on upstream 5xx, network errors, and timeouts, never on 2xx/3xx/4xx", async () => {
+    const events: { status: number | null; errorCode: string }[] = []
+    const onUpstreamError = (info: { status: number | null; errorCode: string }) => {
+      events.push(info)
+    }
+
+    for (const status of [200, 302, 404, 429]) {
+      setUpstreamFetch(async () => new Response("ok", { status }))
+      const res = await forwardRelay(material, null, { onUpstreamError })
+      expect(res.status).toBe(status)
+    }
+    expect(events).toEqual([])
+
+    setUpstreamFetch(async () => new Response("bad gateway body", { status: 502 }))
+    const badGw = await forwardRelay(material, null, { onUpstreamError })
+    expect(badGw.status).toBe(502)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ status: 502, errorCode: "http_502" })
+
+    setUpstreamFetch(async () => {
+      throw new Error("socket hang up")
+    })
+    await expect(forwardRelay(material, null, { onUpstreamError })).rejects.toMatchObject({ code: "upstream_failed" })
+    expect(events).toHaveLength(2)
+    expect(events[1]).toMatchObject({ status: null, errorCode: "network" })
+
+    setUpstreamFetch(
+      async (req) =>
+        new Promise<Response>((_resolve, reject) => {
+          req.signal.addEventListener("abort", () => reject(new Error("timed-out")), { once: true })
+        }),
+    )
+    await expect(forwardRelay(material, null, { onUpstreamError, timeoutMs: 10 })).rejects.toMatchObject({ code: "upstream_failed" })
+    expect(events).toHaveLength(3)
+    expect(events[2]).toMatchObject({ status: null, errorCode: "timeout" })
+  })
 })
 
 describe("relay route", () => {

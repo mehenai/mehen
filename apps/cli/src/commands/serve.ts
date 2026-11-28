@@ -14,7 +14,7 @@ import { ensureHelper, helperOverride } from "../mehen-se.ts"
 import { note, printJson, printLine } from "../output.ts"
 import { VERSION, isCompiledBinary } from "../version.ts"
 
-const USAGE = "mehen serve [--port <port>] [--data <dir>] [--origin https://<name>] [--bind <address>] [--custody auto|strict] [--kek-file <path>] [--trusted-proxy <cidr|loopback>]..."
+const USAGE = "mehen serve [--port <port>] [--data <dir>] [--origin https://<name>] [--bind <address>] [--custody auto|strict|keychain] [--kek-file <path>] [--trusted-proxy <cidr|loopback>]..."
 const SOURCE_HELPER = join(import.meta.dir, "../../native/mehen-se/build/mehen-se")
 
 const CUSTODY_LINE: Record<"secure-enclave" | "keychain" | "keyring" | "kek-file" | "file", string> = {
@@ -62,11 +62,11 @@ export const serveCommand: Command = {
     },
     positionals: { min: 0, max: 0 },
   },
-  examples: [["serve"], ["serve", "--port", "7788", "--data", "/srv/mehen"], ["serve", "--origin", "https://vault.example.com", "--trusted-proxy", "loopback"], ["serve", "--custody", "strict"], ["serve", "--custody", "strict", "--kek-file", "/run/secrets/mehen_kek"]],
+  examples: [["serve"], ["serve", "--port", "7788", "--data", "/srv/mehen"], ["serve", "--origin", "https://vault.example.com", "--trusted-proxy", "loopback"], ["serve", "--custody", "strict"], ["serve", "--custody", "keychain"], ["serve", "--custody", "strict", "--kek-file", "/run/secrets/mehen_kek"]],
   notes: [
     "Without --origin the vault answers on this machine's loopback only, at http://localhost:<port> (7787 by default).",
     "With --origin it answers that https name only; put TLS in front of it (tailscale serve, Caddy). Pass --trusted-proxy <cidr|loopback> to trust X-Forwarded-For from your reverse proxy.",
-    "--custody strict refuses to fall back to plaintext keys.json when neither Secure Enclave, login keychain/keyring, nor --kek-file is available.",
+    "--custody strict refuses to fall back to plaintext keys.json when neither Secure Enclave, login keychain/keyring, nor --kek-file is available. --custody keychain selects macOS login Keychain custody (for non-Enclave Macs such as Intel Macs or macOS VMs) and refuses plaintext fallback.",
     "--kek-file <path> (or MEHEN_SERVE_KEK_FILE) wraps the vault's root key with a 0600 32-byte key file (e.g. Docker secrets or systemd LoadCredential) so keys.json is not stored plaintext on disk.",
     "--json prints one line, { origin, data, bootstrap, dumpable, custody }, once it is listening; custody is secure-enclave, keychain, keyring, kek-file or file, what keeps the vault's root key.",
   ],
@@ -75,7 +75,17 @@ export const serveCommand: Command = {
     // backups) is this user's alone, however it was started.
     process.umask(0o077)
     const custodyMode = args.string("custody") ?? env.MEHEN_CUSTODY ?? "auto"
-    if (custodyMode !== "auto" && custodyMode !== "strict") throw usageError("--custody must be auto or strict.", USAGE)
+    if (custodyMode !== "auto" && custodyMode !== "strict" && custodyMode !== "keychain") {
+      throw usageError("--custody must be auto, strict or keychain.", USAGE)
+    }
+    const helper = await enclaveHelper(env)
+    if (custodyMode === "keychain" && (process.platform !== "darwin" || helper === null)) {
+      throw new CliError(
+        "failed",
+        "--custody keychain requires macOS login Keychain and the mehen-se helper, which is unavailable on this machine.",
+        { say: "On macOS ensure the mehen-se helper is installed; on Linux use --custody strict with a login keyring (secret-tool) or --kek-file <path>." },
+      )
+    }
     const kekFileArg = args.string("kek-file")
     if (kekFileArg !== null && !kekFileArg.trim()) throw usageError("--kek-file takes a path to a key file.", USAGE)
     const kekFile = kekFileArg?.trim() ?? (env.MEHEN_SERVE_KEK_FILE?.trim() || undefined)
@@ -107,11 +117,12 @@ export const serveCommand: Command = {
         custody: {
           platform: process.platform,
           env,
-          helper: await enclaveHelper(env),
-          strict: custodyMode === "strict",
+          helper,
+          strict: custodyMode === "strict" || custodyMode === "keychain",
+          ...(custodyMode === "keychain" ? { preferKeychain: true } : {}),
           ...(kekFile ? { kekFile } : {}),
         },
-        strictCustody: custodyMode === "strict",
+        strictCustody: custodyMode === "strict" || custodyMode === "keychain",
         version: VERSION,
       })
     } catch (error) {

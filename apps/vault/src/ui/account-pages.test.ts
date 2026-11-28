@@ -169,20 +169,23 @@ describe("sign in", () => {
 })
 
 describe("auditOutcome", () => {
-  it("classifies present- and past-tense vault audit actions and detail outcomes accurately", () => {
-    for (const action of ["relay.deny", "relay.refuse", "relay.tripwire", "relay.echo", "approval.deny", "policy.deny", "device.revoke", "workspace.freeze", "policy.cancel", "adoption.expire", "mandate.stop", "mandate.trip", "push.not_sent"]) {
-      expect(auditOutcome(action), action).toBe("refused")
+  it("classifies vault audit actions and detail outcomes into canonical allowed/denied/held/error buckets", () => {
+    for (const action of ["relay.deny", "relay.refuse", "relay.tripwire", "approval.deny", "policy.deny", "device.revoke", "workspace.freeze", "policy.cancel", "adoption.expire", "mandate.stop", "mandate.trip", "push.not_sent"]) {
+      expect(auditOutcome(action), action).toBe("denied")
+    }
+    for (const action of ["relay.upstream_error", "relay.echo", "management_guard.leftover"]) {
+      expect(auditOutcome(action), action).toBe("error")
     }
     for (const action of ["approval.request", "policy.propose", "rule.propose", "mandate.propose", "intake.create", "adoption.create", "oauth.connect_create"]) {
-      expect(auditOutcome(action), action).toBe("pending")
+      expect(auditOutcome(action), action).toBe("held")
     }
     for (const action of ["relay.allow", "approval.approve", "member.confirm", "workload.created"]) {
       expect(auditOutcome(action), action).toBe("allowed")
     }
-    expect(auditOutcome("item.fill", JSON.stringify({ outcome: "refused:origin_mismatch" }))).toBe("refused")
-    expect(auditOutcome("item.fill", JSON.stringify({ outcome: "denied" }))).toBe("refused")
+    expect(auditOutcome("item.fill", JSON.stringify({ outcome: "refused:origin_mismatch" }))).toBe("denied")
+    expect(auditOutcome("item.fill", JSON.stringify({ outcome: "denied" }))).toBe("denied")
     expect(auditOutcome("item.fill", JSON.stringify({ outcome: "typed" }))).toBe("allowed")
-    expect(auditOutcome("relay.echo", JSON.stringify({ host: "api.github.com" }))).toBe("refused")
+    expect(auditOutcome("relay.echo", JSON.stringify({ host: "api.github.com" }))).toBe("error")
   })
 })
 

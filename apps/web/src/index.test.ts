@@ -332,3 +332,20 @@ test("all Papyrus (light) and Lapis (dark) token pairs pass WCAG AA contrast", a
   expect(brandResult.failures).toEqual([])
   expect(brandResult.checked).toBeGreaterThanOrEqual(24)
 })
+
+test("Wave 2B bounded YOLO, widgets/live HUD and audit/usage highlights are synced on HTML and Markdown", async () => {
+  const html = await (await request("/")).text()
+  expect(html).toContain("Bounded YOLO mode")
+  expect(html).toContain("Widgets &amp; live HUD")
+  expect(html).toContain("Audit &amp; usage analytics")
+  expect(html).toContain("https://docs.mehen.dev/guides/yolo")
+  expect(html).toContain("https://docs.mehen.dev/guides/widgets")
+  expect(html).toContain("https://docs.mehen.dev/guides/audit-usage")
+  expect(html).toContain("OpenCode, Gemini CLI and Windsurf")
+
+  const md = await (await request("/index.md")).text()
+  expect(md).toContain("Bounded YOLO mode")
+  expect(md).toContain("Widgets, statuslines & live HUD")
+  expect(md).toContain("Audit & usage analytics")
+  expect(md).toContain("https://docs.mehen.dev/llms-core.txt")
+})

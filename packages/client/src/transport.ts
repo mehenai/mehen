@@ -72,7 +72,7 @@ export function failure(transport: Transport, deadline: Deadline, error: unknown
   return new MehenTransport("network", `Could not reach the vault at ${transport.origin} for ${what}: ${detail}`)
 }
 
-export type SendOptions = { timeoutMs?: number; signal?: AbortSignal; maxResponseBytes?: number }
+export type SendOptions = { timeoutMs?: number; signal?: AbortSignal; maxResponseBytes?: number; ifNoneMatch?: string }
 
 export function send(transport: Transport, credentials: Credentials, method: Method, path: string, body: string | null, options: SendOptions = {}): Promise<Sent> {
   const prove: RequestProver = async (request) => ({ header: PROOF_HEADER, proof: await createProof(credentials.signer, request, { tenant: credentials.tenant, ...(credentials.session ? { session: credentials.session } : {}) }) })
@@ -84,6 +84,7 @@ export async function sendProved(transport: Transport, prove: RequestProver, met
   const { header, proof } = await prove({ method, url, body })
   const headers = new Headers({ [header]: proof, accept: "application/json", "user-agent": transport.userAgent })
   if (body !== null) headers.set("content-type", "application/json")
+  if (options.ifNoneMatch !== undefined && options.ifNoneMatch !== "") headers.set("if-none-match", options.ifNoneMatch)
   const timeoutMs = options.timeoutMs ?? transport.timeoutMs
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError("timeoutMs must be a positive number of milliseconds.")
   const maxResponseBytes = options.maxResponseBytes ?? transport.maxResponseBytes

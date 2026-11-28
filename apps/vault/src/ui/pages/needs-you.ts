@@ -11,6 +11,7 @@ import type { InboxResponse, InboxWorkspace } from "@mehen/protocol/inbox"
 import type { WorkspaceNotice } from "@mehen/protocol/workspace"
 import { cardText, emptyState, notice, pageHead, pill, timeTag } from "../components.ts"
 import { type Html, html, isVaultPath } from "../html.ts"
+import { icon } from "../icons.ts"
 import { inboxRow, inboxRowOf } from "../inbox-row.ts"
 import type { PageInput } from "../layout.ts"
 import { type AccountShell, workspaceHref } from "../shell.ts"
@@ -121,7 +122,11 @@ export function needsYouPage(account: AccountShell, load: NeedsYouLoad, now: num
     account,
     current: "needs",
     boot: { page: "needs-you", account: account.account, etag: load.ok ? load.etag : null },
-    body: html`${pageHead({ title: "Needs you", lead: "What waits for you in every workspace, soonest first. Each one opens the exact page where you decide." })}
+    body: html`${pageHead({
+        title: "Needs you",
+        lead: "What waits for you in every workspace, soonest first. Each one opens the exact page where you decide.",
+        actions: html`<button type="button" class="btn secondary sm" data-action="popout-hud" data-href="/widget">${icon("external")}<span>Pop out HUD</span></button>`,
+      })}
       <span class="sr" data-region="needs-announce" aria-live="polite"></span>
       <p class="muted small needs-status" data-region="needs-status"><span data-region="needs-updated">Updated just now</span><span data-region="needs-checking" hidden> · Checking...</span></p>
       <p class="muted small" data-region="needs-retrying" role="status" hidden>${RETRYING_WORDS}</p>

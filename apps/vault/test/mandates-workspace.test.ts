@@ -2176,7 +2176,13 @@ describe("what each reader sees", () => {
       ctx.sql.exec("UPDATE devices SET scope=json_set(scope,'$.privateCredentials',json('true')) WHERE id='dev_member'")
       const { mandate } = await signMandate(ctx, "member", terms({ device: "dev_member", items: [item.id] }))
       expect((await relayAs(ctx, "dev_member", READ_ISSUES, "github-mine")).error).toBeNull()
-      expect(audits(ctx, "mandate.use")).toEqual([])
+      const useRows = ctx.sql.exec<{ seq: number; actor: string; target: string; detail: string; member: string | null }>(
+        "SELECT a.seq, a.actor, a.target, a.detail, p.member FROM audit a LEFT JOIN audit_private_owners p ON p.seq = a.seq WHERE a.action='mandate.use' ORDER BY a.seq",
+      ).toArray()
+      expect(useRows).toHaveLength(1)
+      expect(useRows[0]?.member).toBe("mem_member")
+      expect(useRows[0]?.detail).not.toContain("api.github.com")
+      expect(JSON.parse(useRows[0]!.detail)).toMatchObject({ action: "mandate.use", slug: "github-mine", outcome: "allowed" })
       const admin = await mandateOp(ctx, "mandates.uses", "admin", { id: mandate.id }) as MandateReceiptsPage
       expect(admin.receipts).toEqual([{ id: expect.any(String), at: expect.any(String), classes: ["read"], method: "GET", credential: null }])
       expect(await mandateOp(ctx, "mandates.show", "admin", { id: mandate.id })).toMatchObject({ items: [], hiddenItems: 1 })

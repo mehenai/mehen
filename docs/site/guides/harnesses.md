@@ -27,7 +27,67 @@ The report lists, per agent, `mcp`, `reason`, `skill`, `skillReason` and `restar
 
 Reload or restart each agent as `restart` says; the `vault_*` tools arrive then. If they are missing after the restart, run `mehen setup --json` again and restart once more.
 
-`mehen up` runs `mehen setup` for you on a machine with a local vault, then `mehen guard install`, which adds the [guard hooks](guard.md) to Claude Code, pi, Cursor and Codex. On any other machine, run `mehen guard install` yourself after setup. Then open `/hooks` in Codex and trust Mehen's two hooks: Codex runs a new or changed hook only once you do.
+`mehen up` runs `mehen setup` for you on a machine with a local vault, then `mehen guard install`, which adds the [guard hooks](guard.md) to Claude Code, `pi`, Cursor, Codex, OpenCode, Gemini CLI and Windsurf. On any other machine, run `mehen guard install` yourself after setup. Then open `/hooks` in Codex and trust Mehen's two hooks: Codex runs a new or changed hook only once you do.
+
+## 60-second setup by harness
+
+Once `mehen up` (or `mehen enrol`) has enrolled your machine, each major harness takes one short flow to wire normal MCP mode, guard hooks, bounded YOLO mode and live status feedback:
+
+### Claude Code
+
+```sh
+mehen setup --agent claude-code --json
+mehen guard install
+mehen widget install claude-code
+```
+
+- **Normal mode:** restart Claude Code and ask it to call `vault_status`. Turn on `/sandbox` inside Claude Code and re-run `mehen guard install` so the local vault folder is added to `denyRead` and `denyWrite`.
+- **YOLO mode:** run `mehen yolo claude` (launches `claude --dangerously-skip-permissions` under a 2-hour `dev` mandate with forced `MEHEN_GUARD=block`, scrubbed ambient secrets and no leases).
+- **Widget / HUD:** `mehen widget install claude-code` adds the sub-15 ms Mehen statusline directly to `~/.claude/settings.json` (honouring `$CLAUDE_CONFIG_DIR` when set).
+
+### Codex (CLI and app)
+
+```sh
+mehen setup --agent codex --json
+mehen guard install
+```
+
+- **Normal mode:** restart Codex (both `mehen setup` and `mehen guard` honour `$CODEX_HOME`), open `/hooks` and trust Mehen's two hooks, then verify with `vault_status`. On macOS, Codex's shell sandbox blocks the Secure Enclave and loopback networking, so use the `vault_*` MCP tools rather than shell calls to `mehen`.
+- **YOLO mode:** run `mehen yolo codex --for 1h` (launches `codex --full-auto` inside a bounded, scrubbed session).
+- **Widget / HUD:** pair with `mehen watch --notify` or the live `/widget` browser HUD ([Widgets, statuslines and live HUD](widgets.md)).
+
+### pi
+
+```sh
+mehen setup --agent pi --json
+mehen guard install
+```
+
+- **Normal mode:** run `/reload` (or restart `pi`); honours `$PI_CODING_AGENT_DIR` when set.
+- **Guard and live HUD:** `mehen guard install` installs the async guard extension into `~/.pi/agent/extensions`, injecting session context, updating `pi`'s live status bar (`setStatus`), surfacing pending-approval or tripped-mandate banners (`setWidget`), and adding the `/mehen` command.
+- **YOLO mode:** run `mehen yolo pi --for 2h --preset dev`.
+
+### OpenCode
+
+```sh
+mehen setup --agent opencode --json
+mehen guard install
+```
+
+- **Normal mode:** restart OpenCode. Setup honours `$XDG_CONFIG_HOME` and updates `opencode.jsonc` when present (otherwise `opencode.json`).
+- **Guard and live toasts:** `mehen guard install` writes the async Mehen guard plugin into `~/.config/opencode/plugins` (under `$XDG_CONFIG_HOME` when set), checking `tool.execute.before`, injecting vault context, and showing TUI toast notifications whenever a secret read or write is caught.
+- **YOLO mode:** run `mehen yolo opencode --for 2h --preset dev`.
+
+### Gemini CLI and Windsurf
+
+```sh
+mehen setup --agent gemini --agent windsurf --json
+mehen guard install
+```
+
+- **Gemini CLI:** setup writes MCP settings to `~/.gemini/settings.json` and installs the skill natively into `~/.gemini/skills`; `mehen guard install` adds `BeforeTool` (`read_file`, `write_file`, `replace`, `run_shell_command`, `grep_search`, `glob`) and `SessionStart` hooks to `~/.gemini/settings.json`. Restart Gemini CLI and trust your working folder (user-level MCP servers stay off in untrusted folders).
+- **Windsurf:** setup writes MCP settings to `~/.codeium/windsurf/mcp_config.json` and installs the skill natively into `~/.codeium/windsurf/skills`; `mehen guard install` writes `pre_read_code`, `pre_write_code` and `pre_run_command` hooks into `~/.codeium/windsurf/hooks.json` (blocking via exit 2). Reload Windsurf after setup.
+- **YOLO / unattended runs and HUD:** wrap CLI sessions with `mehen yolo --for 2h --preset dev -- <command>`, and monitor approvals with `mehen watch --notify` or `/widget`.
 
 ## One named agent
 
@@ -44,23 +104,23 @@ Other options:
 
 ## Per-agent paths and verification
 
-| Agent | Setup method | Config file / skills folder | Guard hooks | After setup |
+| Agent | Setup method | Config file / skills folder | Guard hooks and live HUD | After setup |
 | --- | --- | --- | --- | --- |
-| Claude Code | Auto (`--agent claude-code`) | `~/.claude.json`, `~/.claude/skills` | Yes (`mehen guard install` + `/sandbox`) | Restart Claude Code; check `vault_status` |
-| Codex (CLI and app) | Auto (`--agent codex`) | `~/.codex/config.toml`, `~/.agents/skills` | Yes (`~/.codex/hooks.json`; trust in `/hooks`; use MCP tools outside shell sandbox) | Restart Codex; trust `/hooks`; check `vault_status` |
-| Cursor | Auto (`--agent cursor`) | `~/.cursor/mcp.json`, `~/.agents/skills` | Yes (`~/.cursor/hooks.json`, fail-closed) | Reload Cursor window; check MCP tools |
-| Gemini CLI | Auto (`--agent gemini`) | `~/.gemini/settings.json`, `~/.agents/skills` | No | Restart Gemini CLI; check `vault_status` |
-| OpenCode | Auto (`--agent opencode`) | `~/.config/opencode/opencode.json`, `~/.agents/skills` | No | Restart OpenCode; check `vault_status` |
-| pi | Auto (`--agent pi`) | `~/.pi/agent/mcp.json`, `~/.agents/skills` | Yes (`~/.pi/agent/extensions`) | Run `/reload` or restart pi |
-| VS Code | Auto (`--agent vscode`) | Default user profile `mcp.json` | No | Reload VS Code window |
-| Claude Desktop | Auto (`--agent claude-desktop`) | `claude_desktop_config.json` (no skill folder; draws MCP cards; `inspect,connect` toolsets) | No | Quit and reopen Claude Desktop |
-| Antigravity | Auto (`--agent antigravity`) | `~/.gemini/antigravity/mcp_config.json`, `~/.agents/skills` | No | Reload MCP servers in Antigravity |
-| Windsurf | Auto (`--agent windsurf`) | `~/.codeium/windsurf/mcp_config.json`, `~/.agents/skills` | No | Reload Windsurf MCP servers |
-| Cline | Auto (`--agent cline`) | `cline_mcp_settings.json` (VS Code globalStorage), `~/.agents/skills` | No | Reload Cline MCP servers |
-| Zed | Auto (`--agent zed`) | `~/.config/zed/settings.json` (`context_servers`), `~/.agents/skills` | No | Restart Zed |
-| Roo Code / other JSON MCP clients | `mehen setup --mcp-file <path> --json` | Client's `mcpServers` JSON file | No | Reload client MCP servers |
-| Other non-standard clients | `mehen setup --print --json` | Add the printed stdio command to client settings | No | Restart client |
-| Generic shell agents and cron jobs | CLI directly (no MCP needed) | Uses `~/.local/bin/mehen` (or Homebrew path) directly; set `MEHEN_SESSION` | Optional (`mehen hook check`) | Run `mehen status --json` and `mehen doctor` |
+| Claude Code | Auto (`--agent claude-code`) | `~/.claude.json` (`$CLAUDE_CONFIG_DIR`), `~/.claude/skills` | Guard (`~/.claude/settings.json` + `/sandbox`) + `mehen widget install claude-code` + `mehen yolo claude` | Restart Claude Code; check `vault_status` |
+| Codex (CLI and app) | Auto (`--agent codex`) | `~/.codex/config.toml` (`$CODEX_HOME`), `~/.agents/skills` | Guard (`$CODEX_HOME/hooks.json`; trust in `/hooks`) + `mehen yolo codex` | Restart Codex; trust `/hooks`; check `vault_status` |
+| Cursor | Auto (`--agent cursor`) | `~/.cursor/mcp.json`, `~/.agents/skills` | Guard (`~/.cursor/hooks.json`, fail-closed, checks Write/Edit/StrReplace/MultiEdit) | Reload Cursor window; check MCP tools |
+| Gemini CLI | Auto (`--agent gemini`) | `~/.gemini/settings.json`, `~/.gemini/skills` | Guard (`~/.gemini/settings.json`, `BeforeTool` + `SessionStart`) | Restart Gemini CLI; trust workspace folder; check `vault_status` |
+| OpenCode | Auto (`--agent opencode`) | `~/.config/opencode/opencode.json` (or `.jsonc`, `$XDG_CONFIG_HOME`), `~/.agents/skills` | Guard plugin (`~/.config/opencode/plugins`) with TUI toasts + `mehen yolo opencode` | Restart OpenCode; check `vault_status` |
+| pi | Auto (`--agent pi`) | `~/.pi/agent/mcp.json` (`$PI_CODING_AGENT_DIR`), `~/.agents/skills` | Guard extension (`~/.pi/agent/extensions`) with live `setStatus`/`setWidget` + `/mehen` + `mehen yolo pi` | Run `/reload` or restart pi |
+| VS Code | Auto (`--agent vscode`) | Default user profile `mcp.json`, `~/.agents/skills` | Pair with `mehen adopt`, `mehen watch --notify` and `/widget` | Reload VS Code window |
+| Claude Desktop | Auto (`--agent claude-desktop`) | `claude_desktop_config.json` (no skill folder; draws MCP cards; `inspect,connect` toolsets) | Vault boundary + `/widget` HUD | Quit and reopen Claude Desktop |
+| Antigravity | Auto (`--agent antigravity`, detects `agy`) | `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/antigravity/skills` | Vault boundary + `mehen adopt` + `/widget` HUD | Reload MCP servers in Antigravity |
+| Windsurf | Auto (`--agent windsurf`) | `~/.codeium/windsurf/mcp_config.json`, `~/.codeium/windsurf/skills` | Guard (`~/.codeium/windsurf/hooks.json`, `pre_read_code`/`pre_write_code`/`pre_run_command`) | Reload Windsurf MCP servers |
+| Cline | Auto (`--agent cline`) | `cline_mcp_settings.json` (VS Code globalStorage), `~/.cline/skills` | Vault boundary + `mehen adopt` + `/widget` HUD | Reload Cline MCP servers |
+| Zed | Auto (`--agent zed`) | `~/.config/zed/settings.json` (`context_servers`, `$XDG_CONFIG_HOME`) | Vault boundary + `mehen adopt` + `/widget` HUD | Restart Zed |
+| Roo Code / other JSON MCP clients | `mehen setup --mcp-file <path> --json` | Client's `mcpServers` JSON file | Optional (`mehen hook check`) | Reload client MCP servers |
+| Other non-standard clients | `mehen setup --print --json` | Add the printed stdio command to client settings | Optional (`mehen hook check`) | Restart client |
+| Generic shell agents and cron jobs | CLI directly (no MCP needed) | Uses `~/.local/bin/mehen` (or Homebrew path) directly; set `MEHEN_SESSION` | Optional (`mehen hook check`) + `mehen yolo -- <cmd>` | Run `mehen status --json` and `mehen doctor` |
 
 To verify any MCP client after restarting, ask the agent to call `vault_status` (or `vault_doctor` when the `inspect` toolset is enabled). It should return your active workspace with `check.ok: true` and no error.
 

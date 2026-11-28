@@ -71,6 +71,40 @@ describe("the terms a form choice builds", () => {
       expect(mandateTermsOf(DEVICE, { ...CHOICE, schedule })).toEqual({ refusal: MANDATE_BAD_SCHEDULE })
     }
   })
+
+  it("preserves bounded YOLO duration, preset, sessionId and maxPerMinute and refuses out-of-bounds combinations", () => {
+    const built = mandateTermsOf(DEVICE, {
+      classes: ["read", "change"],
+      caps: { read: 500, change: 100, send: 0, delete: 0 },
+      items: ["itm_github000000001"],
+      ttlDays: 30,
+      schedule: null,
+      note: "YOLO Dev session",
+      duration: "2h",
+      preset: "dev",
+      sessionId: "yolo_sess_42",
+      maxPerMinute: 30,
+    })
+    expect(built).toEqual({
+      terms: {
+        device: DEVICE,
+        items: ["itm_github000000001"],
+        classes: ["change", "read"],
+        caps: { read: 500, change: 100, send: 0, delete: 0 },
+        ttlDays: 1,
+        schedule: null,
+        note: "YOLO Dev session",
+        duration: "2h",
+        preset: "dev",
+        sessionId: "yolo_sess_42",
+        maxPerMinute: 30,
+      },
+    })
+    expect(mandateTermsOf(DEVICE, { ...CHOICE, classes: ["read", "delete"], preset: "dev", duration: "2h", maxPerMinute: 30 })).toHaveProperty("refusal")
+    expect(mandateTermsOf(DEVICE, { ...CHOICE, classes: ["read", "change"], preset: "read-only", duration: "4h", maxPerMinute: 60 })).toHaveProperty("refusal")
+    expect(mandateTermsOf(DEVICE, { ...CHOICE, classes: ["read"], caps: { read: 500, change: 0, send: 0, delete: 0 }, duration: "2h", maxPerMinute: 121 })).toHaveProperty("refusal")
+    expect(mandateTermsOf(DEVICE, { ...CHOICE, classes: ["read"], caps: { read: 500, change: 0, send: 0, delete: 0 }, duration: "2h", maxPerMinute: 0 })).toHaveProperty("refusal")
+  })
 })
 
 const TERMS = (mandateTermsOf(DEVICE, CHOICE) as { terms: MandateTerms }).terms
@@ -88,6 +122,35 @@ describe("signMandate", () => {
       { path: `${API}/mandates`, body: { terms: TERMS, proposal: "mdp_proposal000000001", stepUp: { nonce: "n", assertion: { signed: true } } } },
     ])
     expect(passkey).toHaveBeenCalledTimes(1)
+  })
+
+  it("binds and forwards YOLO duration, preset, sessionId and maxPerMinute into mandateDigest and POST /mandates", async () => {
+    const built = mandateTermsOf(DEVICE, {
+      classes: ["read", "change"],
+      caps: { read: 500, change: 100, send: 0, delete: 0 },
+      items: ["itm_github000000001"],
+      ttlDays: 1,
+      schedule: null,
+      note: "YOLO Dev session",
+      duration: "2h",
+      preset: "dev",
+      sessionId: "yolo_sess_99",
+      maxPerMinute: 30,
+    })
+    if ("refusal" in built) throw new Error(built.refusal)
+    const yoloTerms = built.terms
+    const action = await mandateSignAction(WORKSPACE.id, SIGNER, yoloTerms)
+    expect(action.digest).toBe(await mandateDigest({ terms: yoloTerms, workspace: WORKSPACE.id, signer: SIGNER }))
+    const withoutBounds = await mandateSignAction(WORKSPACE.id, SIGNER, { ...yoloTerms, duration: undefined, preset: undefined, sessionId: undefined, maxPerMinute: undefined })
+    expect(action.digest).not.toBe(withoutBounds.digest)
+    const v = vault({ [`${API}/mandates/action`]: action, [API]: WORKSPACE, [`${API}/stepup/start`]: STEPUP, [`${API}/mandates`]: { mandate: { id: MANDATE } } })
+    await signMandate(shell(), { signer: SIGNER, proposal: "mdp_yolo0000000000001" }, yoloTerms, passkey)
+    expect(v.calls[0]?.body).toEqual({ op: "sign", terms: yoloTerms, proposal: "mdp_yolo0000000000001" })
+    expect(v.calls[3]?.body).toEqual({
+      terms: yoloTerms,
+      proposal: "mdp_yolo0000000000001",
+      stepUp: { nonce: "n", assertion: { signed: true } },
+    })
   })
 
   it("refuses a vault action over other terms or for another signer before the step-up starts", async () => {

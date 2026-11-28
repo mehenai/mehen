@@ -7,7 +7,7 @@ import { type MandateCandidates, type MandateList, type MandateProposalView, typ
 import type { WorkspaceDeviceView } from "@mehen/protocol/workspace"
 import { pageResponse } from "../ui/layout.ts"
 import { workspaceApiGet } from "../ui/load.ts"
-import { type MandateSignStart, mandateSignDefaults, liveMandateOf, mandatePage, mandateSignPage, mandatesPage } from "../ui/pages/mandates.ts"
+import { type MandateSignStart, YOLO_PRESETS, liveMandateOf, mandatePage, mandateSignDefaults, mandateSignPage, mandatesPage, parseYoloDuration, parseYoloPreset, yoloProposalMetaOf } from "../ui/pages/mandates.ts"
 import { mandatesOn } from "../vault/areas/mandates-workspace.ts"
 import { refused } from "./ui-people.ts"
 import { viewerOf } from "./ui-projects.ts"
@@ -28,11 +28,34 @@ const read = <T,>(rc: RequestContext, page: WorkspacePageContext, path: string) 
 // machine's owner; a renewed mandate's by the slugs this person sees now,
 // matched to the credentials they may name.
 function proposalStart(p: MandateProposalView): MandateSignStart {
-  return { classes: p.classes, caps: p.caps, items: p.items === "all" ? "all" : p.items.map((i) => i.id), ttlDays: p.ttlDays, schedule: p.schedule, note: p.note }
+  const meta = yoloProposalMetaOf(p)
+  return {
+    classes: p.classes,
+    caps: p.caps,
+    items: p.items === "all" ? "all" : p.items.map((i) => i.id),
+    ttlDays: p.ttlDays,
+    schedule: p.schedule,
+    note: p.note,
+    ...(meta.duration !== null ? { duration: meta.duration } : {}),
+    ...(meta.preset !== null ? { preset: meta.preset } : {}),
+    ...(meta.sessionId !== null ? { sessionId: meta.sessionId } : {}),
+    ...(meta.maxPerMinute !== null ? { maxPerMinute: meta.maxPerMinute } : {}),
+  }
 }
 function renewStart(m: MandateView, candidates: MandateCandidates | null): MandateSignStart {
   const slugs = new Set(m.items === "all" ? [] : m.items)
-  return { classes: m.classes, caps: m.caps, items: m.items === "all" ? "all" : (candidates?.items ?? []).filter((c) => slugs.has(c.slug)).map((c) => c.id), ttlDays: m.ttlDays, schedule: m.schedule, note: m.note }
+  const meta = yoloProposalMetaOf(m)
+  return {
+    classes: m.classes,
+    caps: m.caps,
+    items: m.items === "all" ? "all" : (candidates?.items ?? []).filter((c) => slugs.has(c.slug)).map((c) => c.id),
+    ttlDays: m.ttlDays,
+    schedule: m.schedule,
+    note: m.note,
+    ...(meta.duration !== null ? { duration: meta.duration } : {}),
+    ...(meta.preset !== null ? { preset: meta.preset } : {}),
+    ...(meta.maxPerMinute !== null ? { maxPerMinute: meta.maxPerMinute } : {}),
+  }
 }
 
 // The reader's other machines, which they may sign the same terms for;
@@ -87,14 +110,47 @@ async function signPage(rc: RequestContext, page: WorkspacePageContext): Promise
   // A mandate renewed or copied only names a source: its terms wait behind
   // Use these terms, and the form opens narrow. So does a proposal that is
   // not open and bound (mandateSignPage).
-  const start = proposal !== null ? proposalStart(proposal) : mandateSignDefaults(machine.value.name)
+  const queryPreset = parseYoloPreset(q.get("preset"))
+  const queryDuration = parseYoloDuration(q.get("for"))
+  const proposalMeta = proposal !== null ? yoloProposalMetaOf(proposal) : null
+  const baseStart = proposal !== null ? proposalStart(proposal) : mandateSignDefaults(machine.value.name)
+  const resolvedDuration = proposal !== null
+    ? proposalMeta?.duration ?? null
+    : queryDuration ?? (queryPreset !== null ? YOLO_PRESETS[queryPreset].duration : null)
+  const resolvedPreset = proposal !== null ? proposalMeta?.preset ?? null : queryPreset
+  const resolvedBurst = proposal !== null
+    ? proposalMeta?.maxPerMinute ?? null
+    : queryPreset !== null
+      ? YOLO_PRESETS[queryPreset].maxPerMinute
+      : null
+  const resolvedSessionId = proposal !== null ? proposalMeta?.sessionId ?? null : null
+  const start: MandateSignStart =
+    proposal === null && (queryPreset !== null || queryDuration !== null)
+      ? {
+          ...baseStart,
+          ...(queryPreset !== null ? { classes: [...YOLO_PRESETS[queryPreset].classes], caps: { ...YOLO_PRESETS[queryPreset].caps } } : {}),
+          ttlDays: 1,
+          ...(resolvedDuration !== null ? { duration: resolvedDuration } : {}),
+          ...(resolvedPreset !== null ? { preset: resolvedPreset } : {}),
+          ...(resolvedBurst !== null ? { maxPerMinute: resolvedBurst } : {}),
+          ...(queryPreset !== null ? { note: `YOLO ${YOLO_PRESETS[queryPreset].label} session on ${machine.value.name}`.slice(0, 200) } : {}),
+        }
+      : baseStart
+  const yolo = resolvedPreset !== null || resolvedDuration !== null || resolvedSessionId !== null || resolvedBurst !== null
+    ? {
+        preset: resolvedPreset,
+        duration: resolvedDuration,
+        sessionId: resolvedSessionId,
+        maxPerMinute: resolvedBurst,
+      }
+    : null
   const sourced = renews ?? from
   const source = proposal === null && sourced !== null ? { kind: renews !== null ? "renew" as const : "from" as const, mandate: sourced, start: renewStart(sourced, named) } : null
   const replaces = liveMandateOf(list.ok ? list.value : null, device)
   return pageResponse(mandateSignPage(page.shell, {
     viewer: viewerOf(page), device: machine.value, candidates: named,
     start,
-    proposal, renews, source, replaces, now: Date.now(),
+    proposal, renews, source, replaces, yolo, now: Date.now(),
   }))
 }
 

@@ -1,0 +1,237 @@
+/* Chromeless 400px live browser HUD (/widget): Papyrus and Midnight tokens,
+   single-column compact cards, zero overflow from 360 px to 1280 px. */
+
+body.hud {
+  background: var(--canvas);
+  min-height: 100dvh;
+}
+
+.hud-page {
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hud-page > * {
+  min-width: 0;
+}
+
+.hud-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.hud-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hud-top-tools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.hud-notify-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-color: var(--accent);
+}
+
+.hud-status {
+  margin-left: auto;
+  min-width: 0;
+}
+
+.hud-body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hud-body > * {
+  min-width: 0;
+}
+
+.hud-card {
+  padding: 12px 14px;
+  margin: 0;
+}
+
+.hud-card .card-head {
+  margin-bottom: 8px;
+}
+
+.hud-card .card-head h2 {
+  font-size: 14px;
+  margin: 0;
+}
+
+.hud-empty {
+  margin: 2px 0 0;
+}
+
+.hud-more {
+  margin: 8px 0 0;
+}
+
+.hud-list,
+.hud-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.hud-ask-item,
+.hud-mandate-item {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  min-width: 0;
+}
+
+.hud-ask-item {
+  border-left: 3px solid var(--primary);
+}
+
+.hud-ask-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hud-ask-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.hud-ask-sub {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hud-ask-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+
+.hud-ask-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hud-ask-actions,
+.hud-mandate-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-mandate-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.hud-mandate-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.hud-mandate-name > a {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.hud-mandate-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.hud-meters {
+  display: grid;
+  gap: 6px;
+}
+
+.hud-event-item {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.hud-event-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.hud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 6px;
+  background: var(--ink-faint);
+}
+
+.hud-dot.ok { background: var(--ok); }
+.hud-dot.warn { background: var(--warn); }
+.hud-dot.danger { background: var(--danger); }
+
+.hud-event-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hud-event-text {
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}

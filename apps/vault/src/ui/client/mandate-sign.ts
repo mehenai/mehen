@@ -10,15 +10,39 @@
 import type { MandateChanged, MandateClass, MandateSchedule, MandateTerms, WorkspaceStepUpAction } from "@mehen/protocol"
 import { MANDATE_CLASSES, MandateTermsSchema, isMandateTimeZone, mandateCapsFit } from "@mehen/protocol/mandate-terms"
 import { mandateDigest } from "@mehen/protocol/mandates"
+import {
+  YOLO_DURATION_MS,
+  YOLO_MAX_PER_MINUTE_MAX,
+  YOLO_MAX_PER_MINUTE_MIN,
+  YOLO_PRESETS,
+  YoloSessionIdSchema,
+  type YoloDuration,
+  type YoloPreset,
+  isYoloDuration as isProtocolYoloDuration,
+  yoloPresetClassesValid,
+} from "@mehen/protocol/usage"
 import { MANDATE_BAD_CAPS, MANDATE_BAD_SCHEDULE, MANDATE_NO_NOTE, MANDATE_NOTHING_TICKED } from "../wording.ts"
 import { VaultFailure, workspaceApi } from "./api.ts"
 import type { ShellState } from "./shell-logic.ts"
 import { CHANGED_SINCE_SHOWN, sameAction } from "./workspace-logic.ts"
 import { type Passkey, browserPasskey, signAction, signed } from "./workspace-sign.ts"
 
+export { YOLO_DURATION_MS, YOLO_MAX_PER_MINUTE_MAX, YOLO_MAX_PER_MINUTE_MIN, yoloPresetClassesValid, type YoloDuration, type YoloPreset }
+
+export const MANDATE_BAD_YOLO_BOUNDS = "Check the YOLO session preset, duration and burst limit (1 to 120 req/min)."
+
+export function isYoloDuration(value: string | null | undefined): value is YoloDuration {
+  return typeof value === "string" && isProtocolYoloDuration(value)
+}
+
+export function isYoloPreset(value: string | null | undefined): value is YoloPreset {
+  return typeof value === "string" && (YOLO_PRESETS as readonly string[]).includes(value)
+}
+
 // What the form holds now: the classes ticked (read always), a cap per
 // class as typed, the credentials ticked by id or all, the length, the
-// windows when Only at certain times is ticked, and the note.
+// windows when Only at certain times is ticked, the note, and any bounded
+// YOLO session fields.
 export type MandateFormChoice = {
   classes: readonly MandateClass[]
   caps: Readonly<Record<MandateClass, number>>
@@ -26,6 +50,10 @@ export type MandateFormChoice = {
   ttlDays: number
   schedule: { tz: string; windows: readonly { days: readonly number[]; from: string; to: string }[] } | null
   note: string
+  duration?: YoloDuration | null
+  preset?: YoloPreset | null
+  sessionId?: string | null
+  maxPerMinute?: number | null
 }
 
 const sorted = <T extends string | number>(values: readonly T[]): T[] => [...new Set(values)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -50,8 +78,38 @@ export function mandateTermsOf(device: string, choice: MandateFormChoice): { ter
   if (note === "") return { refusal: MANDATE_NO_NOTE }
   const when = schedule(choice.schedule)
   if (when === "bad") return { refusal: MANDATE_BAD_SCHEDULE }
-  const parsed = MandateTermsSchema.safeParse({ device, items, classes, caps, ttlDays: choice.ttlDays, schedule: when, note })
-  return parsed.success ? { terms: parsed.data } : { refusal: parsed.error.issues[0]?.message ?? MANDATE_BAD_CAPS }
+
+  const rawDuration = choice.duration ?? undefined
+  if (rawDuration !== undefined && !isYoloDuration(rawDuration)) return { refusal: MANDATE_BAD_YOLO_BOUNDS }
+  const rawPreset = choice.preset ?? undefined
+  if (rawPreset !== undefined && !isYoloPreset(rawPreset)) return { refusal: MANDATE_BAD_YOLO_BOUNDS }
+  if (!yoloPresetClassesValid(rawPreset, classes)) return { refusal: "Selected classes exceed the YOLO preset bounds." }
+  const rawSession = choice.sessionId === undefined || choice.sessionId === null || choice.sessionId === "" ? undefined : choice.sessionId.trim()
+  if (rawSession !== undefined && !YoloSessionIdSchema.safeParse(rawSession).success) return { refusal: MANDATE_BAD_YOLO_BOUNDS }
+  const rawBurst = choice.maxPerMinute === undefined || choice.maxPerMinute === null ? undefined : choice.maxPerMinute
+  if (rawBurst !== undefined && (!Number.isInteger(rawBurst) || rawBurst < YOLO_MAX_PER_MINUTE_MIN || rawBurst > YOLO_MAX_PER_MINUTE_MAX)) {
+    return { refusal: MANDATE_BAD_YOLO_BOUNDS }
+  }
+
+  // A bounded YOLO session keeps ttlDays: 1 to satisfy the required base field
+  // while carrying its exact bounded `duration` (30m..8h) so the vault expires
+  // it at createdAt + yoloDurationMs(duration) and recognises it as a session.
+  const ttlDays = rawDuration !== undefined ? 1 : choice.ttlDays
+  const parsed = MandateTermsSchema.safeParse({
+    device,
+    items,
+    classes,
+    caps,
+    ttlDays,
+    schedule: when,
+    note,
+    ...(rawDuration !== undefined ? { duration: rawDuration } : {}),
+    ...(rawPreset !== undefined ? { preset: rawPreset } : {}),
+    ...(rawSession !== undefined ? { sessionId: rawSession } : {}),
+    ...(rawBurst !== undefined ? { maxPerMinute: rawBurst } : {}),
+  })
+  if (!parsed.success) return { refusal: parsed.error.issues[0]?.message ?? MANDATE_BAD_CAPS }
+  return { terms: parsed.data }
 }
 
 // The mandate.sign action the vault should build for these terms.

@@ -22,7 +22,24 @@ export {
   type LocalConfig,
 } from "./config.ts"
 export {
+  LOCAL_BACKUP_FORMAT,
+  MAX_LOCAL_BACKUP_BYTES,
+  createLocalBackup,
+  restoreLocalBackup,
+  verifyLocalBackup,
+  type BackupKeyOptions,
+  type CreateLocalBackupOptions,
+  type CreateLocalBackupResult,
+  type LocalBackupEntryInfo,
+  type RestoreLocalBackupOptions,
+  type RestoreLocalBackupResult,
+  type VerifyLocalBackupOptions,
+  type VerifyLocalBackupResult,
+} from "./backup.ts"
+export {
   ENCLAVE_KEY_FILE,
+  KEYCHAIN_MARKER,
+  KEYCHAIN_SERVICE,
   KEYRING_MARKER,
   KEYRING_SERVICE,
   KEYS_FILE,

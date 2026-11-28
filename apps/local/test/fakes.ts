@@ -82,9 +82,38 @@ async function keyFrom(path: string, create: boolean): Promise<CryptoKey> {
 }
 
 async function enclave(args: string[]): Promise<void> {
-  const [command, flag, key, create] = args
+  const [command, ...rest] = args
   if (process.env.FAKE_ENCLAVE_LOG) appendFileSync(process.env.FAKE_ENCLAVE_LOG, `${command}\n`)
+  if (process.env.FAKE_KEYCHAIN_ARGS_LOG) appendFileSync(process.env.FAKE_KEYCHAIN_ARGS_LOG, `${args.join(" ")}\n`)
   if (command === "available") process.exit(process.env.FAKE_ENCLAVE === "off" ? 1 : 0)
+  if (command === "keychain-store" || command === "keychain-load" || command === "keychain-delete") {
+    const dir = process.env.FAKE_KEYCHAIN_DIR
+    if (!dir || process.env.FAKE_KEYCHAIN === "off") fail("mehen-se: keychain unavailable", 1)
+    let service = ""
+    let account = ""
+    for (let i = 0; i + 1 < rest.length; i += 2) {
+      if (rest[i] === "--service") service = rest[i + 1] ?? ""
+      if (rest[i] === "--account") account = rest[i + 1] ?? ""
+    }
+    if (!service || !account) fail("mehen-se: usage", 2)
+    const keyFile = join(dir, `${encodeURIComponent(service)}__${encodeURIComponent(account)}.json`)
+    if (command === "keychain-store") {
+      if (process.env.FAKE_KEYCHAIN_STORE === "fail") fail("mehen-se: keychain locked", 1)
+      const secret = new TextDecoder().decode(await stdin())
+      writeFileSync(keyFile, JSON.stringify({ service, account, secret }))
+      return
+    }
+    if (command === "keychain-load") {
+      if (process.env.FAKE_KEYCHAIN_LOAD === "fail") fail("mehen-se: keychain load failed", 1)
+      if (!Bun.file(keyFile).size && !(await Bun.file(keyFile).exists())) fail("mehen-se: item not found", 1)
+      const parsed = JSON.parse(readFileSync(keyFile, "utf8")) as { secret: string }
+      process.stdout.write(parsed.secret)
+      return
+    }
+    rmSync(keyFile, { force: true })
+    return
+  }
+  const [flag, key, create] = rest
   if (flag !== "--key" || !key) fail("mehen-se: usage", 2)
   if (command === "wrap") {
     const aes = await keyFrom(key, create === "--create-if-missing")

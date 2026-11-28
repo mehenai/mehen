@@ -4,8 +4,7 @@
 
 import { createHash } from "node:crypto"
 import { canonicalJson } from "@mehen/protocol/api"
-import { ERROR_CODES, PrivateEventSchema } from "@mehen/protocol"
-import type { PrivateEvent } from "@mehen/protocol"
+import { ERROR_CODES, PrivateEventSchema, classifyAuditOutcome, type AuditVerifyResponse, type PrivateEvent } from "@mehen/protocol"
 import type { VaultContext } from "./core.ts"
 import type { AuditEvent } from "./core.ts"
 
@@ -32,6 +31,27 @@ export const AUDIT_MIGRATIONS = [
      hash TEXT NOT NULL,
      verified_at INTEGER NOT NULL
    );`,
+  `CREATE TABLE usage_daily (
+     day TEXT NOT NULL,
+     item TEXT NOT NULL DEFAULT '',
+     actor TEXT NOT NULL,
+     outcome TEXT NOT NULL,
+     n INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (day, item, actor, outcome)
+   );
+   CREATE INDEX usage_daily_day ON usage_daily (day);
+   CREATE INDEX usage_daily_item_day ON usage_daily (item, day);
+   CREATE INDEX usage_daily_actor_day ON usage_daily (actor, day);
+   CREATE TABLE usage_daily_private (
+     day TEXT NOT NULL,
+     owner TEXT NOT NULL,
+     item TEXT NOT NULL DEFAULT '',
+     actor TEXT NOT NULL,
+     outcome TEXT NOT NULL,
+     n INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (day, owner, item, actor, outcome)
+   );
+   CREATE INDEX usage_daily_private_owner_day ON usage_daily_private (owner, day);`,
 ]
 
 export const INLINE_AUDIT_VERIFY_MAX_SEQ = 2000
@@ -66,7 +86,109 @@ export function auditHash(prev: string, entry: Omit<AuditRow, "hash" | "prev">):
 // next row, so concurrent requests on the DO cannot fork the chain.
 function privateOutcomeValid(outcome: string): boolean { return /^[a-z_]+$/.test(outcome) || /^refused:[a-z_]+$/.test(outcome) && (ERROR_CODES as readonly string[]).includes(outcome.slice(8)) }
 
-export function appendAudit(sql: SqlStorage, at: number, event: AuditEvent, genesis = GENESIS): void {
+const NON_ITEM_TARGET_PREFIX = /^(apr|mdt|mdp|run|dev|wl|prj|tm|mem|enr|tn|bnd|grp|adp|con|int|rul|psh|vri|apb)_/
+const USAGE_BACKFILL_WINDOW_MS = 90 * 86_400_000
+const USAGE_BACKFILL_KEY = "usage_daily_backfilled"
+
+export function utcDayKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10)
+}
+
+export function extractAuditUsageItem(
+  action: string,
+  target: string | null,
+  detail: Record<string, unknown> | null,
+  privateEvent?: Omit<PrivateEvent, "action" | "at">,
+): string {
+  if (privateEvent) return privateEvent.slug || privateEvent.item || ""
+  if (detail && typeof detail.slug === "string" && detail.slug.length > 0) return detail.slug
+  if (
+    target !== null &&
+    target.length > 0 &&
+    !NON_ITEM_TARGET_PREFIX.test(target) &&
+    (action.startsWith("relay.") || action === "mandate.use" || action.startsWith("item.") || action.startsWith("lease.") || action.startsWith("oauth."))
+  ) {
+    return target
+  }
+  if (detail && typeof detail.item === "string" && detail.item.length > 0) return detail.item
+  return ""
+}
+
+export function recordUsageDaily(
+  sql: SqlStorage,
+  at: number,
+  actor: string,
+  action: string,
+  target: string | null,
+  detail: Record<string, unknown> | null,
+  privateEvent?: Omit<PrivateEvent, "action" | "at">,
+  privateOwner?: string,
+): void {
+  const day = utcDayKey(at)
+  const outcome = classifyAuditOutcome(action, privateEvent ?? detail)
+  const item = extractAuditUsageItem(action, target, detail, privateEvent)
+  if (privateEvent && privateOwner) {
+    sql.exec(
+      "INSERT INTO usage_daily_private (day, owner, item, actor, outcome, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT (day, owner, item, actor, outcome) DO UPDATE SET n = n + 1",
+      day,
+      privateOwner,
+      item,
+      actor,
+      outcome,
+    )
+  } else {
+    sql.exec(
+      "INSERT INTO usage_daily (day, item, actor, outcome, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT (day, item, actor, outcome) DO UPDATE SET n = n + 1",
+      day,
+      item,
+      actor,
+      outcome,
+    )
+  }
+}
+
+export function backfillUsageDailyIfNeeded(sql: SqlStorage, now: number): boolean {
+  const done = sql.exec<{ value: string }>("SELECT value FROM tenant_state WHERE key = ?", USAGE_BACKFILL_KEY).toArray()[0]
+  if (done) return false
+
+  // Rebuild 90d rollups cleanly from audit so post-upgrade rows written before
+  // the first usage read never skip historical backfill or get double-counted.
+  sql.exec("DELETE FROM usage_daily")
+  sql.exec("DELETE FROM usage_daily_private")
+
+  const since = now - USAGE_BACKFILL_WINDOW_MS
+  const rows = sql
+    .exec<{ at: number; actor: string; action: string; target: string | null; detail: string; private_owner: string | null }>(
+      "SELECT a.at, a.actor, a.action, a.target, a.detail, p.member AS private_owner FROM audit a LEFT JOIN audit_private_owners p ON p.seq = a.seq WHERE a.at >= ? ORDER BY a.seq ASC",
+      since,
+    )
+    .toArray()
+  for (const row of rows) {
+    let parsed: Record<string, unknown> | null = null
+    try {
+      const value: unknown = JSON.parse(row.detail)
+      if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+        parsed = value as Record<string, unknown>
+      }
+    } catch {
+      parsed = null
+    }
+    const minimal = row.private_owner !== null ? PrivateEventSchema.safeParse(parsed) : null
+    if (row.private_owner !== null && minimal?.success) {
+      const { action: _action, at: _at, ...priv } = minimal.data
+      recordUsageDaily(sql, row.at, row.actor, row.action, row.target, null, priv, row.private_owner)
+    } else {
+      recordUsageDaily(sql, row.at, row.actor, row.action, row.target, parsed)
+    }
+  }
+  sql.exec(
+    "INSERT INTO tenant_state (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    USAGE_BACKFILL_KEY,
+  )
+  return true
+}
+
+export function appendAudit(sql: SqlStorage, at: number, event: AuditEvent, genesis = GENESIS): number {
   if (event.private && !privateOutcomeValid(event.private.outcome)) throw new Error("Invalid private audit outcome.")
   const head = sql.exec<{ seq: number; hash: string }>("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").toArray()[0]
   const seq = (head?.seq ?? 0) + 1
@@ -91,7 +213,9 @@ export function appendAudit(sql: SqlStorage, at: number, event: AuditEvent, gene
     auditHash(prev, entry),
   )
   if (event.private && event.privateOwner) sql.exec("INSERT INTO audit_private_owners(seq,member) VALUES (?,?)", seq, event.privateOwner)
+  recordUsageDaily(sql, at, entry.actor, entry.action, entry.target, event.detail ?? null, event.private, event.privateOwner)
   if (seq % AUDIT_CHECKPOINT_INTERVAL === 0) maybeCheckpointOnAppend(sql, genesis, at, seq)
+  return seq
 }
 
 function maybeCheckpointOnAppend(sql: SqlStorage, genesis: string, at: number, seq: number): void {
@@ -127,7 +251,7 @@ export function verifyAuditChain(rowsInOrder: AuditRow[], startPrev = GENESIS): 
 
 export type StreamAuditVerifyResult =
   | { ok: true; checked: number; head: { seq: number; hash: string } | null }
-  | { ok: false; seq: number; checked: number }
+  | { ok: false; seq: number; checked: number; reason: "seq_gap" | "prev_mismatch" | "hash_mismatch" }
 
 // Streams the audit chain in fixed-size batches (O(1) memory) from afterSeq
 // forward, verifying exact sequence continuity (no gaps), prev pointer, and
@@ -150,9 +274,9 @@ export function verifyAuditChainStreaming(
     if (batch.length === 0) break
     for (const row of batch) {
       const { hash, prev: rowPrev, ...entry } = row
-      if (row.seq !== cursor + 1 || rowPrev !== prev || auditHash(prev, entry) !== hash) {
-        return { ok: false, seq: row.seq, checked }
-      }
+      if (row.seq !== cursor + 1) return { ok: false, seq: row.seq, checked, reason: "seq_gap" }
+      if (rowPrev !== prev) return { ok: false, seq: row.seq, checked, reason: "prev_mismatch" }
+      if (auditHash(prev, entry) !== hash) return { ok: false, seq: row.seq, checked, reason: "hash_mismatch" }
       prev = hash
       cursor = row.seq
       head = { seq: row.seq, hash: row.hash }
@@ -231,7 +355,7 @@ export function advanceAuditCheckpoint(
     .toArray()[0]
   if (latest) {
     const anchor = sql.exec<{ hash: string }>("SELECT hash FROM audit WHERE seq = ?", latest.seq).toArray()[0]
-    if (!anchor || anchor.hash !== latest.hash) return { ok: false, seq: latest.seq, checked: 0 }
+    if (!anchor || anchor.hash !== latest.hash) return { ok: false, seq: latest.seq, checked: 0, reason: "hash_mismatch" }
   }
   const startSeq = latest?.seq ?? 0
   const startPrev = latest?.hash ?? genesis
@@ -258,6 +382,71 @@ export function checkpointAuditChain(sql: SqlStorage, genesis = GENESIS, now = D
     )
   }
   return result
+}
+
+export function verifyAuditChainFull(sql: SqlStorage, genesis = GENESIS, now = Date.now()): AuditVerifyResponse {
+  const head = sql.exec<{ seq: number; hash: string }>("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").toArray()[0]
+  if (!head) {
+    const stale = sql.exec<{ seq: number }>("SELECT seq FROM audit_checkpoints ORDER BY seq DESC LIMIT 1").toArray()[0]
+    if (stale) {
+      return {
+        verified: false,
+        checked: 0,
+        headSeq: 0,
+        headHash: null,
+        partial: false,
+        firstFailure: { seq: stale.seq, reason: "checkpoint_beyond_head" },
+      }
+    }
+    return { verified: true, checked: 0, headSeq: 0, headHash: null, partial: false }
+  }
+  const result = verifyAuditChainStreaming(sql, genesis, 0)
+  if (!result.ok) {
+    return {
+      verified: false,
+      checked: result.checked,
+      headSeq: head.seq,
+      headHash: head.hash,
+      partial: false,
+      firstFailure: { seq: result.seq, reason: result.reason },
+    }
+  }
+  if (result.head === null || result.head.seq !== head.seq || result.head.hash !== head.hash) {
+    return {
+      verified: false,
+      checked: result.checked,
+      headSeq: head.seq,
+      headHash: head.hash,
+      partial: false,
+      firstFailure: { seq: head.seq, reason: "head_mismatch" },
+    }
+  }
+  const beyond = sql
+    .exec<{ seq: number }>("SELECT seq FROM audit_checkpoints WHERE seq > ? ORDER BY seq DESC LIMIT 1", head.seq)
+    .toArray()[0]
+  if (beyond) {
+    return {
+      verified: false,
+      checked: result.checked,
+      headSeq: head.seq,
+      headHash: head.hash,
+      partial: false,
+      firstFailure: { seq: beyond.seq, reason: "checkpoint_beyond_head" },
+    }
+  }
+  sql.exec(
+    "INSERT INTO audit_checkpoints (seq, hash, verified_at) VALUES (?, ?, ?) ON CONFLICT (seq) DO UPDATE SET hash = excluded.hash, verified_at = excluded.verified_at",
+    head.seq,
+    head.hash,
+    now,
+  )
+  return {
+    verified: true,
+    checked: result.checked,
+    headSeq: head.seq,
+    headHash: head.hash,
+    partial: false,
+  }
 }
 
 // The resource owner supplies the privacy marker; arbitrary rich detail never

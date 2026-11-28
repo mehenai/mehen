@@ -212,7 +212,7 @@ const ASK_URL_MAX_LENGTH = 2048
 // hand to a human. Notice-only mode accepts just /settings#security, not
 // an ask route. `vaultUrl` is the resolved vault URL (resolveVaultUrl:
 // https, no trailing slash, no query or fragment).
-export function askUrl(raw: unknown, vaultScope: AskVault | null | undefined, options: { purpose?: "security-notice" } = {}): AskLink | null {
+export function askUrl(raw: unknown, vaultScope: AskVault | null | undefined, options: { purpose?: "security-notice" | "widget" } = {}): AskLink | null {
   const vaultUrl = askVaultUrl(vaultScope)
   const slug = askVaultSlug(vaultScope)
   if (typeof raw !== "string" || !vaultUrl || raw.length === 0 || raw.length > ASK_URL_MAX_LENGTH) return null
@@ -227,11 +227,16 @@ export function askUrl(raw: unknown, vaultScope: AskVault | null | undefined, op
   }
   if (link.username !== "" || link.password !== "") return null
   if (link.origin !== vault.origin || link.origin === "null") return null
-  // Only notice delivery may hand over the security anchor; ordinary asks
-  // and error links keep their existing fragment-free contract.
+  // Only notice delivery may hand over the security anchor, and only widget
+  // surfaces may open the live /widget HUD; ordinary asks and error links keep
+  // their existing fragment-free workspace contract.
   if (options.purpose === "security-notice") {
     const base = vault.pathname.replace(/\/+$/, "")
     return raw === `${vault.origin}${base}/settings#security` ? { url: raw as AskUrl, route: null, workspace: null } : null
+  }
+  if (options.purpose === "widget") {
+    const base = vault.pathname.replace(/\/+$/, "")
+    return raw === `${vault.origin}${base}/widget` ? { url: raw as AskUrl, route: null, workspace: null } : null
   }
   // A query is a mandate proposal's alone, exactly ?proposal=<mdp_ id>.
   const proposal = link.search === "" ? null : MANDATE_PROPOSAL_QUERY.exec(link.search)

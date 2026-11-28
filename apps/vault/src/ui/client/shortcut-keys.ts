@@ -9,6 +9,7 @@ const WORKSPACE_GO: Record<string, { page: string; path: string }> = {
   m: { page: "machines", path: "/devices" },
   p: { page: "projects", path: "/projects" },
   a: { page: "audit", path: "/audit" },
+  u: { page: "usage", path: "/usage" },
   c: { page: "credentials", path: "/credentials" },
 }
 

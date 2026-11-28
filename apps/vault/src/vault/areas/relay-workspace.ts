@@ -273,6 +273,13 @@ async function workspaceRelay(ctx: VaultContext, principal: AccessPrincipal, inp
   return { ...material, workspaceAudit: auditContext, ...(allowedBy.length ? { rules: allowedBy } : {}), ...(postures.length ? { postures } : {}), ...(reservation.mandate !== null ? { mandate: reservation.mandate } : {}) }
 }
 const Echo = z.object({ items: z.array(z.string()).max(16), host: z.string().max(253), workspaceAudit: z.array(z.object({ item: z.object({ id: z.string(), slug: z.string(), home: CredentialHomeSchema }), device: z.string(), owner: ShareSubjectSchema, session: z.string().nullable(), run:z.string().nullable(), workload: z.object({ id: z.string().max(80), label: z.string().max(120) }).optional() })).max(16) })
+const UpstreamErrorEvent = z.strictObject({
+  items: z.array(z.string().max(128)).max(16),
+  status: z.number().int().min(500).max(599).nullable(),
+  errorCode: z.string().regex(/^[a-z0-9_]{1,32}$/),
+  latencyBucket: z.enum(["<100ms", "100ms-500ms", "500ms-2s", "2s-10s", "10s-30s", ">30s"]),
+  workspaceAudit: Echo.shape.workspaceAudit.optional(),
+})
 
 function bundlesUnavailable(): VaultError {
   return new VaultError("forbidden", "Asking for several requests at once is not available yet.")
@@ -364,6 +371,44 @@ export const workspaceRelayOps: NonNullable<import("../core.ts").Area["workspace
             ctx.audit({ actor: `device:${captured.device}`, action: "relay.echo", target: slug, detail: { host: event.host, ...(captured.workload ? { by: { workload: captured.workload } } : {}) } })
           if (items.getItem(ctx, slug)?.id === captured.item.id)
             items.flagForReview(ctx, slug, captured.item.home.kind === "member" ? "The provider echoed this credential; the vault removed it." : `${event.host} echoed this credential; the vault removed it.`)
+        }
+        return { recorded: event.items.length }
+      })
+    } },
+  "relay.upstream_error": { auth: ["system"], handler(ctx, _principal, input) {
+      const event = UpstreamErrorEvent.parse(input)
+      return ctx.storage.transactionSync(() => {
+        for (const slug of event.items) {
+          const captured = event.workspaceAudit?.find((c) => c.item.slug === slug)
+          if (captured?.item.home.kind === "member") {
+            auditPrivateEvent(
+              ctx,
+              {
+                action: "relay.upstream_error",
+                at: ctx.now(),
+                actor: { kind: "device", device: captured.device, owner: captured.owner, ...(captured.workload ? { workload: captured.workload } : {}) },
+                session: captured.session,
+                item: captured.item.id,
+                slug,
+                outcome: "upstream_error",
+                run: captured.run,
+              },
+              captured.item.home.member,
+            )
+          } else {
+            ctx.audit({
+              actor: captured ? `device:${captured.device}` : "system",
+              action: "relay.upstream_error",
+              target: slug,
+              detail: {
+                item: slug,
+                status: event.status,
+                errorCode: event.errorCode,
+                latencyBucket: event.latencyBucket,
+                ...(captured?.workload ? { by: { workload: captured.workload } } : {}),
+              },
+            })
+          }
         }
         return { recorded: event.items.length }
       })

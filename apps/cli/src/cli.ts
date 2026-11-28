@@ -5,6 +5,7 @@ import { EXIT } from "@mehen/protocol/api"
 import { parseArgs } from "./args.ts"
 import type { Command } from "./command.ts"
 import { adoptCommand } from "./commands/adopt.ts"
+import { auditCommand } from "./commands/audit.ts"
 import { backupCommand } from "./commands/backup.ts"
 import { RECIPIENTS_ENV } from "./backup/snapshot.ts"
 import { checkCommand } from "./commands/check.ts"
@@ -16,6 +17,7 @@ import { fillCommand } from "./commands/fill.ts"
 import { MCP_HELP, MCP_SUMMARY, MCP_USAGE, guideCommand, versionCommand } from "./commands/info.ts"
 import { connectCommand, requestCommand, waitCommand } from "./commands/intake.ts"
 import { lsCommand, showCommand } from "./commands/items.ts"
+import { localCommand } from "./commands/local.ts"
 import { mandateCommand } from "./commands/mandate.ts"
 import { pendingCommand } from "./commands/pending.ts"
 import { planCommand } from "./commands/plan.ts"
@@ -23,7 +25,12 @@ import { policyCommand } from "./commands/policy.ts"
 import { pushCommand } from "./commands/push.ts"
 import { serveCommand } from "./commands/serve.ts"
 import { templatesCommand } from "./commands/templates.ts"
+import { usageCommand } from "./commands/usage.ts"
+import { watchCommand } from "./commands/watch.ts"
+import { widgetCommand } from "./commands/widget.ts"
 import { workloadCommand } from "./commands/workload.ts"
+import { WORKSPACE_SUMMARY, workspaceCommand } from "./commands/workspace.ts"
+import { executeYolo, yoloCommand } from "./commands/yolo.ts"
 import { type Env } from "./config.ts"
 import { knownVault } from "./slots.ts"
 import { resolveHome } from "./home.ts"
@@ -40,7 +47,6 @@ import { healInForeground, homebrewOutdated, preDispatchHeal, scheduleBackground
 import { setupCommand } from "./setup/index.ts"
 import { upCommand } from "./up/index.ts"
 import { guardCommand, hookCommand } from "./hook/index.ts"
-import { WORKSPACE_SUMMARY, workspaceCommand } from "./commands/workspace.ts"
 import { VERSION } from "./version.ts"
 import { shellWord } from "./shell-word.ts"
 
@@ -62,6 +68,11 @@ export const COMMANDS: Record<string, Command> = {
   pending: pendingCommand,
   policy: policyCommand,
   mandate: mandateCommand,
+  yolo: yoloCommand,
+  audit: auditCommand,
+  usage: usageCommand,
+  watch: watchCommand,
+  widget: widgetCommand,
   fetch: fetchCommand,
   plan: planCommand,
   fill: fillCommand,
@@ -70,6 +81,7 @@ export const COMMANDS: Record<string, Command> = {
   workload: workloadCommand,
   backup: backupCommand,
   serve: serveCommand,
+  local: localCommand,
   hook: hookCommand,
   guard: guardCommand,
   revoke: revokeCommand,
@@ -193,7 +205,7 @@ export function withoutWorkspaceFlag(argv: string[]): string[] {
 // migrated yet rather than migrate it. backup mostly runs offline on a
 // machine that may hold no enrolment at all; its export and status only
 // observe, as status does.
-const EXEMPT = new Set(["update", "version", "--version", "help", "--help", "-h", "guide", "doctor", "status", "whoami", "backup", "hook", "guard", "serve"])
+const EXEMPT = new Set(["update", "version", "--version", "help", "--help", "-h", "guide", "doctor", "status", "whoami", "backup", "hook", "guard", "serve", "widget", "watch", "local"])
 
 function migrates(name: string, rest: string[], env: Env): boolean {
   if (env.MEHEN_UPDATE_CHILD === "1" || EXEMPT.has(name)) return false
@@ -208,7 +220,7 @@ function migrates(name: string, rest: string[], env: Env): boolean {
 // as it is. Of backup, export and status do, and snapshot
 // does when it asks for your backup keys: no --recipient and no
 // MEHEN_BACKUP_RECIPIENTS.
-const LOCAL_ONLY = new Set(["version", "--version", "help", "--help", "-h", "guide", "setup", "update", "templates", "mcp", "hook", "guard", "serve", "up"])
+const LOCAL_ONLY = new Set(["version", "--version", "help", "--help", "-h", "guide", "setup", "update", "templates", "mcp", "hook", "guard", "serve", "up", "widget", "local"])
 const BACKUP_VAULT_ACTIONS = new Set(["export", "status"])
 
 function backupTalksToVault(afterName: string[], env: Env): boolean {
@@ -302,6 +314,17 @@ export async function main(argv: string[], parentEnv: Env): Promise<number> {
     }
     const command = COMMANDS[name]
     if (!command) throw usageError(`Unknown command ${JSON.stringify(name)}.`)
+    if (name === "yolo") {
+      // Only treat --help / -h before `--` and before a child command as yolo's own help.
+      const beforeDash = rest.includes("--") ? rest.slice(0, rest.indexOf("--")) : rest
+      const firstPos = beforeDash.findIndex((a, idx) => !a.startsWith("-") && (idx === 0 || !["--for", "--preset", "--on-hold", "--item", "--project", "--env", "--max-per-minute", "--timeout", "--workspace"].includes(beforeDash[idx - 1] ?? "")))
+      const ownHead = firstPos === -1 ? beforeDash : beforeDash.slice(0, firstPos)
+      if (ownHead.includes("--help") || ownHead.includes("-h")) {
+        printBlock(commandHelp(command))
+        return EXIT.ok
+      }
+      return await executeYolo(withoutWorkspaceFlag(rest), env)
+    }
     const args = parseArgs(rest, command.spec)
     if (args.bool("help")) {
       printBlock(commandHelp(command))
@@ -329,9 +352,9 @@ export async function main(argv: string[], parentEnv: Env): Promise<number> {
     return exitCodeFor(failure.code)
   } finally {
     await flushCliAdvice()
-    // Previews and every help form do no installation work at all:
-    // `setup --print`, `help`, `help <topic>`, `--help`, `-h`.
-    const helpOrPreview = name === "help" || rest.includes("--help") || rest.includes("-h") || (name === "setup" && rest.includes("--print"))
+    // Previews, statusline widgets and every help form do no installation work
+    // at all: `widget`, `setup --print`, `help`, `help <topic>`, `--help`, `-h`.
+    const helpOrPreview = name === "help" || name === "widget" || rest.includes("--help") || rest.includes("-h") || (name === "setup" && rest.includes("--print"))
     if (!helpOrPreview) await scheduleBackgroundUpdate(env, name, { outdated }).catch(() => "skipped")
   }
 }

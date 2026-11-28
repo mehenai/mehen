@@ -4,9 +4,27 @@
 import { z } from "zod"
 import { type ConnectCreated, type ConnectStatus, ERROR_HEADER, ITEM_HEADER, type IntakeCreated, type IntakeStatus, KindSchema, RelayRequest, type RelayRequestInput, RunCreate, Slug, UPSTREAM_HEADER, WorkspaceConnectCreate, WorkspaceIntakeCreate } from "@mehen/protocol/api"
 import { type Bytes, base64UrlEncode, utf8 } from "@mehen/protocol/bytes"
+import { MandateRevSchema, type MandateChanged, type MandateList, type MandateProposalStatus } from "@mehen/protocol/mandate-terms"
 import { type DeviceJwk, type ProofSigner, jwkThumbprint } from "@mehen/protocol/proof"
+import {
+  AuditScopeSchema,
+  AuditVerifyResponseSchema,
+  UsageOutcomeSchema,
+  UsageRangeSchema,
+  UsageSummarySchema,
+  YoloMandateProposeSchema,
+  YoloMandateRevokeSchema,
+  type AuditScope,
+  type AuditVerifyResponse,
+  type UsageOutcome,
+  type UsageRange,
+  type UsageSummary,
+  type YoloMandateProposalCreated,
+  type YoloMandatePropose,
+  type YoloMandateRevoke,
+} from "@mehen/protocol/usage"
 import { type WorkloadScope, type WorkloadView, WorkloadCreateSchema, WorkloadIdSchema, WorkloadRenewSchema, WorkloadViewSchema } from "@mehen/protocol/workload"
-import { type ItemUseContext, type WorkspaceItemDescription, type WorkspaceItemSummary, type WorkspaceNotice, WorkspaceNoticeSchema, type WorkspacePendingAsk, type WorkspaceRunCreated } from "@mehen/protocol/workspace"
+import { type ItemUseContext, type WorkspaceAuditPage, WorkspaceAuditPageSchema, type WorkspaceItemDescription, type WorkspaceItemSummary, type WorkspaceNotice, WorkspaceNoticeSchema, type WorkspacePendingAsk, type WorkspaceRunCreated } from "@mehen/protocol/workspace"
 import { MehenTransport } from "./errors.ts"
 import { vaultLink, vaultOrigin } from "./origin.ts"
 import {
@@ -19,10 +37,14 @@ import {
   INTAKE_ID,
   IntakeStatusSchema,
   ItemListSchema,
+  MANDATE_ID,
+  MANDATE_PROPOSAL_ID,
   type MachineIdentity,
   MachineIdentitySchema,
   type MachineProject,
   MachineProjectSchema,
+  MandateChangedSchema,
+  MandateProposalStatusSchema,
   PROJECT_ID,
   RUN_ID,
   type RunEnded,
@@ -93,7 +115,35 @@ export type WaitOption = { wait?: boolean }
 export type IntakeInput = z.input<typeof WorkspaceIntakeCreate>
 export type ConnectInput = z.input<typeof WorkspaceConnectCreate>
 
-export type PendingAsks = { pending: WorkspacePendingAsk[]; notices: WorkspaceNotice[] }
+export type PendingAsks = { pending: WorkspacePendingAsk[]; notices: WorkspaceNotice[]; etag?: string | null }
+export type PendingOptions = { ifNoneMatch?: string }
+export type PendingConditional =
+  | { notModified: true; etag: string | null }
+  | { notModified: false; pending: WorkspacePendingAsk[]; notices: WorkspaceNotice[]; etag: string | null }
+
+export type AuditOptions = {
+  cursor?: string
+  before?: number
+  after?: number
+  limit?: number
+  item?: string
+  actor?: string
+  action?: string
+  outcome?: UsageOutcome
+  since?: number | string
+  until?: number | string
+  q?: string
+  scope?: AuditScope
+  ifNoneMatch?: string
+}
+
+export type AuditPageWithEtag = WorkspaceAuditPage & { etag?: string | null }
+export type AuditConditional =
+  | { notModified: true; etag: string | null }
+  | (WorkspaceAuditPage & { notModified: false; etag: string | null })
+
+export type AuditVerifyOptions = { scope?: AuditScope }
+export type UsageOptions = { range?: UsageRange; days?: 7 | 30 | 90; scope?: AuditScope }
 
 export type WorkloadCreateInput = { jwk: DeviceJwk; label: string; ttlSeconds?: number; scope: WorkloadScope }
 
@@ -151,6 +201,18 @@ export type MehenClient = {
   connectStatus(id: string, options?: WaitOption): Promise<ConnectStatus>
   cancelConnect(id: string): Promise<void>
   pending(): Promise<PendingAsks>
+  pending(options: PendingOptions): Promise<PendingConditional>
+  audit(): Promise<AuditPageWithEtag>
+  audit(options: Omit<AuditOptions, "ifNoneMatch">): Promise<AuditPageWithEtag>
+  audit(options: AuditOptions & { ifNoneMatch: string }): Promise<AuditConditional>
+  audit(options?: AuditOptions): Promise<AuditPageWithEtag | AuditConditional>
+  auditVerify(options?: AuditVerifyOptions): Promise<AuditVerifyResponse>
+  usage(options?: UsageOptions): Promise<UsageSummary>
+  mandates(): Promise<MandateList>
+  proposeYoloMandate(input?: YoloMandatePropose): Promise<YoloMandateProposalCreated>
+  mandateProposalStatus(id: string, options?: WaitOption): Promise<MandateProposalStatus>
+  pauseMandate(id: string, rev: number): Promise<MandateChanged>
+  revokeMandate(id: string, options?: YoloMandateRevoke): Promise<MandateChanged>
   workloads: Workloads
   runs: Runs
   revokeSelf(): Promise<void>
@@ -283,16 +345,97 @@ export function createClient(options: ClientOptions): MehenClient {
     return { kind: "stream", status: response.status, headers: upstreamHeaders(response), body: deadlineBody(transport, sent), item: response.headers.get(ITEM_HEADER) }
   }
 
-  async function pending(): Promise<PendingAsks> {
-    const answer = await call("GET", "/v1/pending", undefined, linked.PendingAsks)
+  function parseNotices(rawNotices: unknown[] | undefined): WorkspaceNotice[] {
     // Notices are advisory and their kinds grow with the vault: ones this
     // client does not know, or that link off the vault, are left out.
-    const notices = (answer.notices ?? []).flatMap((value) => {
+    return (rawNotices ?? []).flatMap((value) => {
       const notice = WorkspaceNoticeSchema.safeParse(value)
       const link = notice.success ? vaultLink(transport.origin, notice.data.url) : null
       return notice.success && link !== null ? [{ ...notice.data, url: link }] : []
     })
-    return { pending: answer.pending, notices }
+  }
+
+  function pending(): Promise<PendingAsks>
+  function pending(options: PendingOptions): Promise<PendingConditional>
+  async function pending(options?: PendingOptions): Promise<PendingAsks | PendingConditional> {
+    const sendOptions: SendOptions = options?.ifNoneMatch !== undefined ? { ifNoneMatch: options.ifNoneMatch } : {}
+    const sent = await send(transport, credentials, "GET", "/v1/pending", null, sendOptions)
+    const etag = sent.response.headers.get("etag")
+    if (options !== undefined && sent.response.status === 304) {
+      await sent.response.body?.cancel().catch(() => undefined)
+      return { notModified: true, etag }
+    }
+    const answer = await readAnswer(transport, sent, linked.PendingAsks)
+    const notices = parseNotices(answer.notices)
+    if (options !== undefined) {
+      return { notModified: false, pending: answer.pending, notices, etag }
+    }
+    return { pending: answer.pending, notices, ...(etag !== null ? { etag } : {}) }
+  }
+
+  function auditPath(options: AuditOptions = {}): string {
+    const url = new URL("/v1/audit", transport.origin)
+    if (options.cursor !== undefined) url.searchParams.set("cursor", options.cursor)
+    if (options.before !== undefined) url.searchParams.set("before", String(options.before))
+    if (options.after !== undefined) url.searchParams.set("after", String(options.after))
+    if (options.limit !== undefined) url.searchParams.set("limit", String(options.limit))
+    if (options.item !== undefined) {
+      parsedInput(Slug, options.item, "item slug")
+      url.searchParams.set("item", options.item)
+    }
+    if (options.actor !== undefined) url.searchParams.set("actor", options.actor)
+    if (options.action !== undefined) url.searchParams.set("action", options.action)
+    if (options.outcome !== undefined) {
+      parsedInput(UsageOutcomeSchema, options.outcome, "audit outcome")
+      url.searchParams.set("outcome", options.outcome)
+    }
+    if (options.since !== undefined) url.searchParams.set("since", String(options.since))
+    if (options.until !== undefined) url.searchParams.set("until", String(options.until))
+    if (options.q !== undefined) url.searchParams.set("q", options.q)
+    if (options.scope !== undefined) {
+      parsedInput(AuditScopeSchema, options.scope, "audit scope")
+      url.searchParams.set("scope", options.scope)
+    }
+    return `${url.pathname}${url.search}`
+  }
+
+  function audit(): Promise<AuditPageWithEtag>
+  function audit(options: Omit<AuditOptions, "ifNoneMatch">): Promise<AuditPageWithEtag>
+  function audit(options: AuditOptions & { ifNoneMatch: string }): Promise<AuditConditional>
+  function audit(options?: AuditOptions): Promise<AuditPageWithEtag | AuditConditional>
+  async function audit(options?: AuditOptions): Promise<AuditPageWithEtag | AuditConditional> {
+    const path = auditPath(options)
+    const hasConditional = options?.ifNoneMatch !== undefined
+    const sendOptions: SendOptions = options?.ifNoneMatch !== undefined ? { ifNoneMatch: options.ifNoneMatch } : {}
+    const sent = await send(transport, credentials, "GET", path, null, sendOptions)
+    const etag = sent.response.headers.get("etag")
+    if (hasConditional && sent.response.status === 304) {
+      await sent.response.body?.cancel().catch(() => undefined)
+      return { notModified: true, etag }
+    }
+    const page = await readAnswer(transport, sent, WorkspaceAuditPageSchema)
+    if (hasConditional) {
+      return { ...page, notModified: false, etag }
+    }
+    return { ...page, ...(etag !== null ? { etag } : {}) }
+  }
+
+  async function auditVerify(options: AuditVerifyOptions = {}): Promise<AuditVerifyResponse> {
+    const body = options.scope !== undefined ? { scope: parsedInput(AuditScopeSchema, options.scope, "audit scope") } : {}
+    return call("POST", "/v1/audit/verify", body, AuditVerifyResponseSchema)
+  }
+
+  async function usage(options: UsageOptions = {}): Promise<UsageSummary> {
+    const url = new URL("/v1/usage", transport.origin)
+    if (options.range !== undefined) {
+      url.searchParams.set("range", parsedInput(UsageRangeSchema, options.range, "usage range"))
+    } else if (options.days !== undefined) {
+      url.searchParams.set("days", String(options.days))
+    }
+    if (options.scope !== undefined) {
+      url.searchParams.set("scope", parsedInput(AuditScopeSchema, options.scope, "usage scope"))
+    }
+    return call("GET", `${url.pathname}${url.search}`, undefined, UsageSummarySchema)
   }
 
   async function createWorkload(input: WorkloadCreateInput): Promise<WorkloadView> {
@@ -328,6 +471,14 @@ export function createClient(options: ClientOptions): MehenClient {
       await call("POST", idPath("/v1/connect/", CONNECT_ID, "a connect id (con_...)", id, "/cancel"), {}, EmptySchema)
     },
     pending,
+    audit,
+    auditVerify,
+    usage,
+    mandates: async () => call("GET", "/v1/mandates", undefined, linked.MandateList),
+    proposeYoloMandate: async (input = {}) => call("POST", "/v1/mandates/yolo", parsedInput(YoloMandateProposeSchema, input, "YOLO mandate proposal"), linked.YoloMandateProposalCreated),
+    mandateProposalStatus: async (id, options) => call("GET", idPath("/v1/mandates/proposals/", MANDATE_PROPOSAL_ID, "a mandate proposal id (mdp_...)", id, waitQuery(options)), undefined, MandateProposalStatusSchema, options?.wait === true),
+    pauseMandate: async (id, rev) => call("POST", idPath("/v1/mandates/", MANDATE_ID, "a mandate id (mdt_...)", id, "/pause"), parsedInput(MandateRevSchema, { rev }, "mandate pause"), MandateChangedSchema),
+    revokeMandate: async (id, options = {}) => call("POST", idPath("/v1/mandates/", MANDATE_ID, "a mandate id (mdt_...)", id, "/revoke"), parsedInput(YoloMandateRevokeSchema, options, "mandate revoke"), MandateChangedSchema),
     workloads: {
       create: createWorkload,
       list: async () => (await call("GET", "/v1/workloads", undefined, WorkloadListAnswerSchema)).workloads,

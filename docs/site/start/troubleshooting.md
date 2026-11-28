@@ -68,7 +68,8 @@ On Linux, a local vault checks for a desktop Secret Service login keyring (`DBUS
 ## macOS Secure Enclave, Intel Macs, Rosetta and sandboxes
 
 - **Apple Silicon and T2 Macs.** Device keys and local vault root/seal keys (`se-root.key` and `keys.sealed.json`) use the Secure Enclave through the embedded `mehen-se` helper.
-- **Intel Macs without a Secure Enclave.** Mehen falls back to mode `0600` software keys automatically.
+- **Intel Macs, macOS VMs and CI without a Secure Enclave.** Mehen uses the macOS login Keychain custody tier automatically (or pass `--custody keychain` explicitly) before falling back to mode `0600` software keys.
+- **Headless Linux servers and Docker.** Wrap `keys.sealed.json` with an external 32-byte key file (`--custody strict --kek-file /run/secrets/mehen_kek`, or `MEHEN_SERVE_KEK_FILE` + `MEHEN_CUSTODY=strict`) so plaintext `keys.json` is never written beside SQLite ([Run it on another machine](another-machine.md)).
 - **Rosetta.** If your terminal runs under Rosetta (`x64`) on Apple Silicon, the installer detects the Apple Silicon hardware and installs the native `arm64` binary.
 - **Sandboxed agent shells (Codex and similar harnesses).** Codex's macOS sandbox blocks both the Secure Enclave and loopback networking for shell commands. Run `mehen up` (or `mehen enrol`) in your own terminal, or approve an outside-sandbox escalation once. After restarting Codex, use the `vault_*` MCP tools: Codex launches MCP servers outside its shell sandbox, so `mehen mcp` reaches the Secure Enclave and local vault normally. For Codex guard hooks, open `/hooks` in Codex and trust Mehen's two hooks. Never enrol with `--backend software` just to bypass a sandbox refusal unless you deliberately want a key on disk.
 

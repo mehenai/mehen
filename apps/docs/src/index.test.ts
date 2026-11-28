@@ -291,6 +291,7 @@ test("/llms-core.txt, upgraded /llms.txt, clean /llms-full.txt and /index.json t
   const core = await coreRes.text()
   expect(core).toContain("# Mehen core docs")
   expect(core).toContain("URL: https://docs.mehen.dev/start")
+  expect(core).toContain("URL: https://docs.mehen.dev/guides/yolo")
   expect(core).toContain("URL: https://docs.mehen.dev/guides/unattended-agents")
   expect(core).not.toContain("URL: https://docs.mehen.dev/changelog")
   const coreBytes = Buffer.byteLength(core, "utf8")
@@ -299,6 +300,9 @@ test("/llms-core.txt, upgraded /llms.txt, clean /llms-full.txt and /index.json t
 
   const llms = await (await request("/llms.txt")).text()
   expect(llms).toContain("https://docs.mehen.dev/llms-core.txt")
+  for (const guide of ["yolo", "widgets", "audit-usage"]) {
+    expect(llms).toContain(`https://docs.mehen.dev/guides/${guide}.md`)
+  }
   for (const ref of ["cli", "errors", "mcp", "providers", "platform"]) {
     expect(llms).toContain(`https://docs.mehen.dev/reference/${ref}.json`)
   }

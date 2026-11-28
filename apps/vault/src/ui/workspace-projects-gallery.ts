@@ -55,7 +55,7 @@ export function galleryShell(viewer: Viewer): WorkspaceShell {
     identity: { origin: GALLERY_ORIGIN, account: "acc_4Hq9Tz2Lm7Vb1Nc8", workspace: GALLERY_WORKSPACE },
     accountName: GALLERY_MEMBERS.find((m) => m.member === viewer.member)?.name ?? "Alex",
     memberships: [{ workspace: GALLERY_WORKSPACE, member: viewer.member, role, pendingRole: null, status: "active" }],
-    pages: ["home", "credentials", "projects", "asks", "audit"],
+    pages: ["home", "credentials", "projects", "asks", "audit", "usage"],
     reads: [],
     accountPages: ["workspaces", "account"],
     accountHeld: viewer.held === true,

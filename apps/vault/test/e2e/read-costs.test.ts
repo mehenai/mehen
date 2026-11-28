@@ -170,10 +170,11 @@ it("counts what each read costs a full workspace", async () => {
   // nudges too (routes/ui.ts), one bounded query over daily counts, and with
   // MANDATES on the mandates list for its strip of machines carrying on
   // without asking, one bounded query that stops at 100 mandates
-  // (areas/mandates-workspace.ts), and /backup/recipients for the home's
-  // Security posture backup pill and local onboarding checklist.
+  // (areas/mandates-workspace.ts), /backup/recipients for the home's
+  // Security posture backup pill and local onboarding checklist, and
+  // /usage?days=7 for the home's 7-day activity sparkline.
   expect(Object.fromEntries(Object.entries(costs).map(([read, c]) => [read, [c.invocations, c.accessStates, c.credentialReads, c.projectReads]]))).toEqual({
-    inbox: [1, 1, 1, 1], needsYou: [1, 0, 0, 0], me: [1, 1, 1, 1], devices: [1, 0, 0, 0], items: [1, 0, 0, 0], projects: [1, 0, 0, 0], home: [11, 0, 0, 0], credentials: [3, 0, 0, 0],
+    inbox: [1, 1, 1, 1], needsYou: [1, 0, 0, 0], me: [1, 1, 1, 1], devices: [1, 0, 0, 0], items: [1, 0, 0, 0], projects: [1, 0, 0, 0], home: [12, 0, 0, 0], credentials: [3, 0, 0, 0],
   })
   // A page and the reads it dispatches look its session, its workspace and
   // its identity check up once each (page-reads.ts).
@@ -278,4 +279,22 @@ it("a machine's next call keeps its imported key and prunes nonces at most every
   } finally {
     exec.mockRestore()
   }
+}, 120_000)
+
+it("serves /api/w/:ws/usage in a single DO RPC with bounded storage reads", async () => {
+  const f = await fullWorkspace()
+  // First call runs the one-time usage_daily backfill write; the second rebuilds
+  // the cached evaluator state once; the third measures true steady-state cost.
+  const first = await cost(f, () => f.request("/api/w/northwind/usage?days=7", f.alex))
+  const second = await cost(f, () => f.request("/api/w/northwind/usage?days=7", f.alex))
+  const steady = await cost(f, () => f.request("/api/w/northwind/usage?days=7", f.alex))
+  const audit = await cost(f, () => f.request("/api/w/northwind/audit?limit=25", f.alex))
+  expect([first.status, second.status, steady.status, audit.status]).toEqual([200, 200, 200, 200])
+  expect([first.invocations, second.invocations, steady.invocations, audit.invocations]).toEqual([1, 1, 1, 1])
+  expect(steady.accessStates).toBe(0)
+  expect(steady.d1).toBe(4)
+  expect(audit.d1).toBe(4)
+  expect(second.rowsRead).toBeLessThan(2_000)
+  expect(steady.rowsRead).toBeLessThan(1_000)
+  expect(audit.rowsRead).toBeLessThan(1_000)
 }, 120_000)

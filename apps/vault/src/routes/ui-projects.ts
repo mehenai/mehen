@@ -5,7 +5,7 @@
 // page shows exactly what this account may see in this workspace.
 
 import type { WorkspaceAdoptionInventory, WorkspaceAdoptionView } from "@mehen/protocol/adopt"
-import type { ApiError } from "@mehen/protocol/api"
+import { type ApiError, Slug } from "@mehen/protocol/api"
 import { canonicalJson } from "@mehen/protocol/canonical-json"
 import type { TeamView, WorkspaceApprovalView, WorkspaceConnectView, WorkspaceDeviceView, WorkspaceIntakeView, WorkspaceItemSummary, WorkspaceMemberView, PolicyStandingProposalViewProjection, WorkspaceItemDescription, WorkspacePendingAsk, WorkspaceProject, WorkspaceSecurityNotice } from "@mehen/protocol/workspace"
 import { type PageInput, errorPageInput, pageResponse, redirect } from "../ui/layout.ts"
@@ -18,7 +18,10 @@ import type { PolicyRuleList } from "@mehen/protocol/policy-mode"
 import { workspaceAdoptionPage } from "../ui/pages/workspace-adopt.ts"
 import { workspaceAdoptInventoryPage } from "../ui/pages/workspace-adopt-inventory.ts"
 import { workspaceApprovalPage, workspaceConnectPage, workspaceIntakePage, workspaceProposalPage } from "../ui/pages/workspace-asks.ts"
-import { type WorkspaceAuditPage, workspaceAuditPage } from "../ui/pages/workspace-audit.ts"
+import { type AuditFilters, type WorkspaceAuditPage, workspaceAuditPage } from "../ui/pages/workspace-audit.ts"
+import { parseUsageRange, usagePage } from "../ui/pages/usage.ts"
+import { loadWorkspaceUsage } from "../ui/usage-load.ts"
+import { workspaceHref } from "../ui/shell.ts"
 import { type HumanItemDescription, workspaceCredentialPage, workspaceCredentialsPage } from "../ui/pages/workspace-credentials.ts"
 import { type ProjectOverride, workspaceProjectPage, workspaceProjectsPage } from "../ui/pages/workspace-projects.ts"
 import type { Viewer } from "../ui/workspace-rights.ts"
@@ -182,6 +185,17 @@ export const WORKSPACE_PROJECT_PAGES: WorkspacePage[] = [
     },
   },
   {
+    // Direct link alias (/w/:ws/credentials/:slug -> canonical /w/:ws/items/:slug).
+    key: "credentials",
+    path: "/credentials/:slug",
+    reads: ["/items/:slug"],
+    render: async (rc, page) => {
+      const parsed = Slug.safeParse(rc.params.slug ?? "")
+      if (!parsed.success) return failed(rc, page, 404, { error: "not_found", message: "No such credential." })
+      return redirect(workspaceHref(page.shell.identity.workspace.slug, `/items/${encodeURIComponent(parsed.data)}`))
+    },
+  },
+  {
     key: "asks",
     path: "/a/:id",
     reads: ["/approvals/:id"],
@@ -264,23 +278,69 @@ export const WORKSPACE_PROJECT_PAGES: WorkspacePage[] = [
   },
   {
     // ACCESS's filtered reader: which rows come back depends on the reader,
-    // never their bytes.
+    // never their bytes. Preserves all active filter params across pagination.
     key: "audit",
     path: "/audit",
     reads: ["/audit"],
     render: async (rc, page) => {
       const viewer = viewerOf(page)
-      const cursor = rc.url.searchParams.get("cursor")
-      const item = rc.url.searchParams.get("item")
-      const query = new URLSearchParams({ ...(cursor !== null && /^[1-9][0-9]{0,15}$/.test(cursor) ? { cursor } : {}), ...(item !== null && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(item) ? { item } : {}) }).toString()
+      const rawCursor = rc.url.searchParams.get("cursor")
+      const rawPrev = rc.url.searchParams.get("prev")
+      const cursor = rawCursor !== null && /^[1-9][0-9]{0,15}$/.test(rawCursor) ? rawCursor : null
+      const prevCursor = rawPrev !== null && /^[1-9][0-9]{0,15}$/.test(rawPrev) ? rawPrev : null
+      const rawItem = rc.url.searchParams.get("item") ?? rc.url.searchParams.get("target")
+      const item = rawItem !== null && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(rawItem) ? rawItem : null
+      const rawActor = rc.url.searchParams.get("actor")
+      const actor = rawActor !== null && /^[a-z0-9:._-]{1,128}$/i.test(rawActor) ? rawActor : null
+      const rawAction = rc.url.searchParams.get("action")
+      const action = rawAction !== null && /^[a-z0-9._-]{1,80}$/i.test(rawAction) ? rawAction : null
+      const rawOutcome = rc.url.searchParams.get("outcome")
+      const outcome =
+        rawOutcome === "allowed" || rawOutcome === "denied" || rawOutcome === "held" || rawOutcome === "error"
+          ? rawOutcome
+          : rawOutcome === "pending"
+            ? "held"
+            : rawOutcome === "refused"
+              ? "denied"
+              : null
+      const rawQ = rc.url.searchParams.get("q")?.trim() ?? ""
+      const q = rawQ !== "" ? rawQ.slice(0, 120) : null
+      const filters: AuditFilters = { item, actor, action, outcome, q }
+      const query = new URLSearchParams({
+        ...(cursor !== null ? { cursor } : {}),
+        ...(item !== null ? { item } : {}),
+        ...(actor !== null ? { actor } : {}),
+        ...(action !== null ? { action } : {}),
+        ...(outcome !== null ? { outcome } : {}),
+        ...(q !== null ? { q } : {}),
+      }).toString()
       const [audit, members, devices] = await Promise.all([
         read<WorkspaceAuditPage>(rc, page, `/audit${query ? `?${query}` : ""}`),
         viewer.role === "guest" ? Promise.resolve(null) : optional<WorkspaceMemberView[]>(rc, page, "/members"),
         optional<{ devices: WorkspaceDeviceView[] }>(rc, page, "/devices"),
       ])
       const names = { members: new Map((members ?? []).map((m) => [m.member, m.name])), devices: new Map((devices?.devices ?? []).map((d) => [d.device, d.name])) }
-      const hasCursor = cursor !== null && /^[1-9][0-9]{0,15}$/.test(cursor)
-      return render(rc, page, audit, (v) => workspaceAuditPage(page.shell, { viewer, page: v, names, item: query.includes("item=") ? item : null, hasCursor }))
+      return render(rc, page, audit, (v) => workspaceAuditPage(page.shell, {
+        viewer,
+        page: v,
+        names,
+        item,
+        filters,
+        currentCursor: cursor,
+        prevCursor,
+        hasCursor: cursor !== null,
+      }))
+    },
+  },
+  {
+    key: "usage",
+    path: "/usage",
+    reads: ["/usage"],
+    render: async (rc, page) => {
+      const range = parseUsageRange(rc.url.searchParams.get("days") ?? rc.url.searchParams.get("range"))
+      const now = Date.now()
+      const loaded = await loadWorkspaceUsage(rc, page.workspace, range)
+      return render(rc, page, loaded, (summary) => usagePage(page.shell, { viewer: viewerOf(page), range, summary, now }))
     },
   },
 ]
