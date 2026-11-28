@@ -10,7 +10,7 @@ import { type InstalledRecord, type McpHandover, bootId, freshInstallState, inst
 import { sha256 } from "../release-client.ts"
 import { scheduleBackgroundUpdate, updateTarget } from "../update.ts"
 import { MockVault } from "../testing/mock-vault.ts"
-import { MAIN } from "../testing/run-mehen.ts"
+import { MAIN, safeTempBase } from "../testing/run-mehen.ts"
 import { VERSION } from "../version.ts"
 import { IGNORE_MS, NOTICE_INTERVAL_MS, PrivateExecutables, SelfWatch, type VerifyHooks, probeVersion, restartText, sweepPrivateLeftovers } from "./self-watch.ts"
 
@@ -46,7 +46,7 @@ let logs: string[]
 let probes: string[]
 
 beforeEach(async () => {
-  dir = realpathSync(await mkdtemp(join(tmpdir(), "mehen-selfwatch-")))
+  dir = realpathSync(await mkdtemp(join(safeTempBase(), "mehen-selfwatch-")))
   await chmod(dir, 0o700)
   binary = join(dir, "mehen")
   await writeFile(binary, "#!/bin/sh\n# the running image\nexit 0\n", { mode: 0o755 })
@@ -70,7 +70,7 @@ afterAll(async () => {
   for (const home of serverHomes.splice(0)) await rm(home, { recursive: true, force: true })
 })
 function privateDir(prefix: string): string {
-  const path = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const path = realpathSync(mkdtempSync(join(safeTempBase(), prefix)))
   chmodSync(path, 0o700)
   return path
 }

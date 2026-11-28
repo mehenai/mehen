@@ -289,7 +289,7 @@ describe("synthetic filesystem verification", () => {
   }))
   test("bad permissions refuse, restored permissions pass", () => withFiles((root,options) => {
     const f=fixture(root)
-    for (const [path,unsafe,safe] of [[f.path,0o644,0o600],[f.catalogue,0o755,0o700],[f.value.configDir,0o755,0o700],[f.value.agentDir,0o750,0o700],[join(root,"config"),0o775,0o755]] as const) {
+    for (const [path,unsafe,safe] of [[f.path,0o644,0o600],[f.catalogue,0o755,0o700],[f.value.configDir,0o755,0o700],[f.value.agentDir,0o750,0o700],[join(root,"config"),0o777,0o755]] as const) {
       chmodSync(path,unsafe)
       expect(() => path===f.value.configDir || path===f.value.agentDir ? verifyVaultDirectory(path,options) : readVaultContextsFile(f.path,options)).toThrow()
       chmodSync(path,safe)
@@ -344,7 +344,7 @@ describe("synthetic filesystem verification", () => {
       const empty=join(root,"empty-home");mkdirSync(empty,{mode:0o700});process.env.HOME=empty
       expect(readManagedVaultMarker(undefined,options)).toBe(true)
     } finally { if(previous===undefined) delete process.env.HOME; else process.env.HOME=previous }
-    chmodSync(join(root,".config"),0o775)
+    chmodSync(join(root,".config"),0o777)
     expect(() => readManagedVaultMarker(undefined,options)).toThrow()
     chmodSync(join(root,".config"),0o755)
     expect(readManagedVaultMarker(undefined,options)).toBe(true)

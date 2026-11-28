@@ -22,7 +22,7 @@ import { addLedgerEntry } from "../ledger.ts"
 import { migrationJournalPath } from "../migration.ts"
 import { sha256 } from "../release-client.ts"
 import { MOCK_WORKSPACE, MockVault } from "../testing/mock-vault.ts"
-import { MAIN } from "../testing/run-mehen.ts"
+import { MAIN, safeTempBase } from "../testing/run-mehen.ts"
 import { ASK_CARD_URI, CARD_MIME_TYPE, MCP_APPS_EXTENSION } from "./ui/cards.ts"
 import { VERSION } from "../version.ts"
 import { mcpDeps } from "../mcp.ts"
@@ -69,7 +69,7 @@ afterEach(async () => {
 })
 
 async function makeFixture(): Promise<Fixture> {
-  const root = realpathSync(await mkdtemp(join(tmpdir(), "mehen-handover-")))
+  const root = realpathSync(await mkdtemp(join(safeTempBase(), "mehen-handover-")))
   await chmod(root, 0o700)
   const f: Fixture = { dir: root, binary: join(root, "mehen"), config: join(root, "config"), home: join(root, "home"), tmp: join(root, "tmp") }
   fixtures.push(f)

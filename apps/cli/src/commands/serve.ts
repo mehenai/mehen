@@ -12,9 +12,9 @@ import { resolveHome } from "../home.ts"
 import { localHost } from "../local-host.ts"
 import { ensureHelper, helperOverride } from "../mehen-se.ts"
 import { note, printJson, printLine } from "../output.ts"
-import { isCompiledBinary } from "../version.ts"
+import { VERSION, isCompiledBinary } from "../version.ts"
 
-const USAGE = "mehen serve [--port <port>] [--data <dir>] [--origin https://<name>] [--bind <address>]"
+const USAGE = "mehen serve [--port <port>] [--data <dir>] [--origin https://<name>] [--bind <address>] [--custody auto|strict] [--trusted-proxy <cidr|loopback>]..."
 const SOURCE_HELPER = join(import.meta.dir, "../../native/mehen-se/build/mehen-se")
 
 const CUSTODY_LINE = {
@@ -47,20 +47,47 @@ async function enclaveHelper(env: Env): Promise<string | null> {
 
 export const serveCommand: Command = {
   summary: "run a Mehen vault on this machine, or for other machines to reach with --origin (stops on Ctrl-C)",
-  spec: { usage: USAGE, flags: { port: { type: "string" }, data: { type: "string" }, origin: { type: "string" }, bind: { type: "string" } }, positionals: { min: 0, max: 0 } },
-  examples: [["serve"], ["serve", "--port", "7788", "--data", "/srv/mehen"], ["serve", "--origin", "https://vault.example.com"]],
+  spec: {
+    usage: USAGE,
+    flags: {
+      port: { type: "string" },
+      data: { type: "string" },
+      origin: { type: "string" },
+      bind: { type: "string" },
+      custody: { type: "string" },
+      "trusted-proxy": { type: "list" },
+    },
+    positionals: { min: 0, max: 0 },
+  },
+  examples: [["serve"], ["serve", "--port", "7788", "--data", "/srv/mehen"], ["serve", "--origin", "https://vault.example.com", "--trusted-proxy", "loopback"], ["serve", "--custody", "strict"]],
   notes: [
     "Without --origin the vault answers on this machine's loopback only, at http://localhost:<port> (7787 by default).",
-    "With --origin it answers that https name only; put TLS in front of it (tailscale serve, Caddy).",
+    "With --origin it answers that https name only; put TLS in front of it (tailscale serve, Caddy). Pass --trusted-proxy <cidr|loopback> to trust X-Forwarded-For from your reverse proxy.",
+    "--custody strict refuses to fall back to plaintext keys.json when neither Secure Enclave nor a login keyring is available.",
     "--json prints one line, { origin, data, bootstrap, dumpable, custody }, once it is listening; custody is secure-enclave, keyring or file, what keeps the vault's root key.",
   ],
   async run({ args, json, env }) {
     // Everything the vault writes (its databases and their journals, keys,
     // backups) is this user's alone, however it was started.
     process.umask(0o077)
+    const custodyMode = args.string("custody") ?? env.MEHEN_CUSTODY ?? "auto"
+    if (custodyMode !== "auto" && custodyMode !== "strict") throw usageError("--custody must be auto or strict.", USAGE)
+    const trustedProxies = args.list("trusted-proxy")
+    for (const proxy of trustedProxies) {
+      if (!proxy.trim()) throw usageError("--trusted-proxy takes a CIDR, IP or loopback.", USAGE)
+    }
     let config
     try {
-      config = resolveConfig({ dataDir: args.string("data") ?? undefined, port: args.string("port") ?? undefined, hostname: args.string("bind") ?? undefined, origin: args.string("origin") ?? undefined }, env)
+      config = resolveConfig(
+        {
+          dataDir: args.string("data") ?? undefined,
+          port: args.string("port") ?? undefined,
+          hostname: args.string("bind") ?? undefined,
+          origin: args.string("origin") ?? undefined,
+          ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
+        },
+        env,
+      )
     } catch (error) {
       if (error instanceof LocalConfigError) throw usageError(error.message, USAGE)
       throw error
@@ -68,7 +95,11 @@ export const serveCommand: Command = {
     const host = await localHost()
     let vault
     try {
-      vault = await host.startLocalVault(config, { custody: { platform: process.platform, env, helper: await enclaveHelper(env) } })
+      vault = await host.startLocalVault(config, {
+        custody: { platform: process.platform, env, helper: await enclaveHelper(env), strict: custodyMode === "strict" },
+        strictCustody: custodyMode === "strict",
+        version: VERSION,
+      } as Parameters<typeof host.startLocalVault>[1])
     } catch (error) {
       if (error instanceof CliError) throw error
       // The engine is bundled with its own copy of CliError, so its refusals

@@ -3,11 +3,44 @@
 // test entry that wraps it (main-under-test.ts: the passwd home is the
 // child's HOME unless MEHEN_TEST_PASSWD_HOME names another).
 
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { assertSafeRoot } from "../home.ts"
 
 export const MAIN = join(import.meta.dir, "main-under-test.ts")
+
+let cachedTempBase: string | null = null
+
+// On Linux, /tmp is mode 1777 (world-writable), which home.ts refuses as an
+// ancestor of HOME / MEHEN_HOME. When os.tmpdir() is world-writable, place
+// test directories under a private 0700 directory so `bun test apps/cli` works
+// out of the box without a custom TMPDIR.
+export function safeTempBase(): string {
+  if (cachedTempBase !== null) return cachedTempBase
+  const sys = tmpdir()
+  try {
+    const info = lstatSync(realpathSync(sys))
+    if ((info.mode & 0o002) === 0) return (cachedTempBase = sys)
+  } catch {
+    return (cachedTempBase = sys)
+  }
+  const candidates = [
+    process.env.XDG_RUNTIME_DIR ? join(process.env.XDG_RUNTIME_DIR, "mehen-test-tmp") : null,
+    process.env.XDG_CACHE_HOME ? join(process.env.XDG_CACHE_HOME, "mehen-test-tmp") : null,
+    join(homedir(), ".cache", "mehen-test-tmp"),
+  ].filter((p): p is string => p !== null)
+  for (const candidate of candidates) {
+    try {
+      mkdirSync(candidate, { recursive: true, mode: 0o700 })
+      chmodSync(candidate, 0o700)
+      assertSafeRoot(candidate)
+      return (cachedTempBase = candidate)
+    } catch {}
+  }
+  return (cachedTempBase = sys)
+}
 
 export type JvResult = { code: number; stdout: string; stderr: string; stdoutBytes: Uint8Array }
 
@@ -31,7 +64,7 @@ export async function runJv(args: string[], env: Record<string, string>, stdin?:
 }
 
 export async function tempDir(): Promise<{ path: string; remove(): Promise<void> }> {
-  const path = await mkdtemp(join(tmpdir(), "mehen-test-"))
+  const path = await mkdtemp(join(safeTempBase(), "mehen-test-"))
   return { path, remove: () => rm(path, { recursive: true, force: true }) }
 }
 

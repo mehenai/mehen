@@ -12,9 +12,12 @@ import { EXIT, type NextStep } from "@mehen/protocol/api"
 import { canonicalJson } from "@mehen/protocol/canonical-json"
 import type { SignedManifest } from "@mehen/protocol/release-manifest"
 import type { Command } from "./command.ts"
-import type { Env } from "./config.ts"
+import { type Env, homeDir } from "./config.ts"
 import { CliError, installedBinaryRequired, toCliError, usageError } from "./errors.ts"
+import { resolveHome } from "./home.ts"
 import { BREW_UPGRADE, type Homebrew, homebrewInstall } from "./homebrew.ts"
+import { readLocalRecord } from "./up/index.ts"
+import { restartService } from "./up/service.ts"
 import {
   type InstallState,
   type InstalledRecord,
@@ -93,6 +96,8 @@ export type UpdateOptions = {
   now?: () => number
   smoke?: (path: string) => Promise<unknown>
   refreshSkills?: (binary: string) => Promise<SkillReport[]>
+  extractHelper?: (binary: string) => Promise<void>
+  restartLocalVault?: (env: Env) => Promise<void>
   onStep?: (step: UpdateStep) => void | Promise<void>
   // A total deadline (the foreground heal's 90 s): every wait, download and
   // child stops at it; before the rename nothing has changed, after it the
@@ -146,7 +151,7 @@ const SMOKE_TIMEOUT_MS = 10_000
 const SKILLS_TIMEOUT_MS = 60_000
 const MAX_SKILLS = 32
 const STAGING_PREFIX = ".mehen-update."
-const JOURNAL_STEPS: JournalStep[] = ["record", "receipt", "retire-helper", "skills"]
+const JOURNAL_STEPS: JournalStep[] = ["record", "receipt", "retire-helper", "extract-helper", "restart-local-vault", "skills"]
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/
 
 const notChanged = "The installed binary was not changed."
@@ -269,6 +274,10 @@ async function completeJournal(options: UpdateOptions, state: InstallState): Pro
       await writePrivateAtomic(install.files.receipt, `${pending.target.sha256}\n`, 0o644)
     } else if (step === "retire-helper") {
       await retireHelper(install)
+    } else if (step === "extract-helper") {
+      await (options.extractHelper ?? ((b: string) => prepareHelperWith(b, options.env, options.platform ?? process.platform, options.signal)))(install.binary)
+    } else if (step === "restart-local-vault") {
+      await (options.restartLocalVault ?? ((env: Env) => restartManagedLocalVault(env)))(options.env)
     } else if (step === "skills") {
       skills = (await (options.refreshSkills ?? ((b: string) => refreshSkillsWith(b, options.env, options.signal)))(install.binary)).slice(0, MAX_SKILLS)
       guard(options)
@@ -288,6 +297,29 @@ async function completeJournal(options: UpdateOptions, state: InstallState): Pro
     await options.onStep?.(step)
   }
   return skills
+}
+
+// Best-effort extraction of the new binary's embedded macOS Secure Enclave
+// helper so read-only `mehen status` and `mehen doctor` never fail with
+// `not_available` after an update changes the helper hash.
+async function prepareHelperWith(binary: string, env: Env, platform: NodeJS.Platform, signal?: AbortSignal): Promise<void> {
+  if (platform !== "darwin") return
+  try {
+    await runChild([binary, "version", "--prepare-helper", "--json"], { ...env, MEHEN_UPDATE_CHILD: "1" }, SMOKE_TIMEOUT_MS, signal)
+  } catch (error) {
+    if (signal?.aborted) throw stopped()
+  }
+}
+
+// Best-effort restart of a launchd/systemd local vault service after an update
+// so `mehen serve` picks up the new binary immediately.
+async function restartManagedLocalVault(env: Env): Promise<void> {
+  try {
+    const { root } = resolveHome(env)
+    const { record } = readLocalRecord(root)
+    if (!record || (record.service !== "launchd" && record.service !== "systemd")) return
+    restartService(record.service, record.data, homeDir(env), env)
+  } catch {}
 }
 
 // The standalone helper 0.2.0 installed beside the binary: removed only

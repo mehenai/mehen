@@ -5,4 +5,5 @@ import type { LocalHost } from "../../../local/src/types.ts"
 
 export declare const BOOTSTRAP_FILE: LocalHost["BOOTSTRAP_FILE"]
 export declare const INSTANCE_FILE: LocalHost["INSTANCE_FILE"]
+export declare const LOCAL_TOKEN_FILE: LocalHost["LOCAL_TOKEN_FILE"]
 export declare const startLocalVault: LocalHost["startLocalVault"]

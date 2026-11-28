@@ -17,7 +17,7 @@
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs"
 import { userInfo } from "node:os"
 import { join, resolve, sep } from "node:path"
-import { type VaultFileOptions, defaultOwnerRoot, readManagedVaultMarker } from "./agent-profiles.ts"
+import { type VaultFileOptions, defaultOwnerRoot, isAncestorModeSafe, readManagedVaultMarker } from "./agent-profiles.ts"
 import { type Env, canonicalOrigin, homeDir } from "./config.ts"
 import { CliError, usageError } from "./errors.ts"
 
@@ -123,7 +123,7 @@ function walkRoot(
   create: boolean,
   refuse = (path: string, why: string) =>
     new CliError("key_insecure", `Refusing to use ${root}: ${path} ${why}, so the device keys under it could be moved or replaced by someone else.`, {
-      say: "Put MEHEN_HOME (or HOME) under a directory only this user can write, not below a world-writable one such as /tmp, then run the command again.",
+      say: `Tighten permissions with \`chmod go-w ${path}\`, or put MEHEN_HOME (or HOME) under a directory only this user can write, not below a world-writable one such as /tmp, then run the command again.`,
     }),
 ): void {
   const uid = userInfo().uid
@@ -166,7 +166,7 @@ function walkRoot(
       continue
     }
     if (info.uid !== uid && info.uid !== 0) throw refuse(current, `is owned by another user (uid ${info.uid})`)
-    if ((info.mode & 0o022) !== 0) throw refuse(current, "is writable by other users")
+    if (!isAncestorModeSafe(info, uid)) throw refuse(current, "is writable by other users")
   }
 }
 
@@ -213,7 +213,7 @@ function unsafeMarkerPath(files: VaultFileOptions): string | null {
     }
     const insideHome = current === ownerRoot || current.startsWith(ownerRoot + sep)
     const ownerOk = info.uid === uid || (!insideHome && info.uid === 0)
-    if (info.isSymbolicLink() || !info.isDirectory() || !ownerOk || (info.mode & 0o022) !== 0) return current
+    if (info.isSymbolicLink() || !info.isDirectory() || !ownerOk || !isAncestorModeSafe(info, uid)) return current
   }
   return join(target, "managed-agents")
 }

@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { sourceHelperIfSafe } from "../device-key.ts"
 import { CliError } from "../errors.ts"
 import { errorJson, errorLines } from "../output.ts"
 import { tempDir } from "../testing/run-mehen.ts"
 import { plainText, segments, styler } from "../tty.ts"
-import { STOP_WAIT_MS, isServeOf, LAUNCHD_LABEL, type Runner, SYSTEMD_UNIT, ServiceError, defaultRunner, installService, serviceEnvironment, systemdState, launchdPath, launchdPlist, removeService, serviceKind, systemdPath, systemdUnit } from "./service.ts"
+import { STOP_WAIT_MS, clearLinuxKeyring, findTrustedSecretTool, isServeOf, LAUNCHD_LABEL, type Runner, SYSTEMD_UNIT, ServiceError, defaultRunner, installService, serviceEnvironment, systemdState, launchdPath, launchdPlist, removeService, serviceKind, systemdPath, systemdUnit } from "./service.ts"
 import { openerFor, sshTunnel, tunnelLine } from "./browser.ts"
 import { agentLines, custodyLine, enrolContext, enrolLines, ensureUpGuardLevel, parseUpGuard, textLines, timedOut } from "./index.ts"
 import { keyringAdvice } from "../local-vault.ts"
@@ -29,19 +30,22 @@ describe("the launchd agent", () => {
 })
 
 describe("the systemd user unit", () => {
-  test("restarts mehen serve and runs it with a private umask and no new privileges", () => {
+  test("restarts mehen serve and runs it with a private umask, start-limit guards and no hardcoded DBUS override", () => {
     const unit = systemdUnit({ ...plan, kind: "systemd", command: ["/home/a/.local/bin/mehen", "serve", "--port", "7787", "--data", "/home/a/.local/share/mehen/vault"] })
     expect(unit).toContain("ExecStart=/home/a/.local/bin/mehen serve --port 7787 --data /home/a/.local/share/mehen/vault")
+    expect(unit).toContain("After=graphical-session.target")
+    expect(unit).toContain("StartLimitIntervalSec=60")
+    expect(unit).toContain("StartLimitBurst=5")
     expect(unit).toContain("Restart=always")
     expect(unit).toContain("UMask=0077")
     expect(unit).toContain("NoNewPrivileges=yes")
     expect(unit).toContain("WantedBy=default.target")
+    expect(unit).not.toContain("DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus")
   })
 
   test("waits for nothing on the network: the vault answers on loopback only", () => {
     const unit = systemdUnit({ ...plan, kind: "systemd" })
     expect(unit).not.toContain("network-online.target")
-    expect(unit).not.toContain("After=")
   })
 
   test("quotes arguments with spaces and escapes what systemd would expand", () => {
@@ -81,7 +85,7 @@ describe("the environment the service runs with", () => {
     expect(unit).toContain('Environment="MEHEN_NO_AUTO_UPDATE=1"\n')
     const bare = systemdUnit({ ...plan, kind: "systemd" })
     expect(bare).not.toContain("MEHEN_HOME")
-    expect(bare.match(/^Environment=/gm)).toHaveLength(1)
+    expect(bare.match(/^Environment=/gm)).toBeNull()
   })
 })
 
@@ -95,12 +99,16 @@ describe("which service", () => {
 })
 
 describe("the browser", () => {
-  test("MEHEN_BROWSER names the opener, none turns it off, a desktop session uses xdg-open", () => {
+  test("MEHEN_BROWSER names the opener, none turns it off, desktop uses xdg-open and WSL prefers Windows browser", () => {
     expect(openerFor({ MEHEN_BROWSER: "/usr/bin/firefox" }, "linux")).toEqual(["/usr/bin/firefox"])
     expect(openerFor({ MEHEN_BROWSER: "none" }, "darwin")).toBeNull()
     expect(openerFor({}, "darwin")).toEqual(["open"])
     expect(openerFor({ DISPLAY: ":0" }, "linux")).toEqual(["xdg-open"])
     expect(openerFor({}, "linux")).toBeNull()
+    // On WSL with WSLg (DISPLAY set), prefer wslview / explorer.exe so Windows Hello passkeys work.
+    expect(openerFor({ DISPLAY: ":0", WSL_DISTRO_NAME: "Ubuntu" }, "linux", (b) => (b === "wslview" ? "/usr/bin/wslview" : null))).toEqual(["wslview"])
+    expect(openerFor({ DISPLAY: ":0", WSL_DISTRO_NAME: "Ubuntu" }, "linux", (b) => (b === "explorer.exe" ? "/mnt/c/Windows/explorer.exe" : null))).toEqual(["explorer.exe"])
+    expect(openerFor({ DISPLAY: ":0", WSL_DISTRO_NAME: "Ubuntu" }, "linux", (b) => (b === "cmd.exe" ? "/mnt/c/Windows/System32/cmd.exe" : null))).toEqual(["cmd.exe", "/c", "start", ""])
   })
 
   test("over SSH, a loopback vault's page is reached through a tunnel on the same port", () => {
@@ -483,6 +491,51 @@ describe("mehen up guard defaults", () => {
       // Explicit --guard overrides.
       expect(ensureUpGuardLevel(dir.path, "off")).toBe("off")
       expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ level: "off" })
+    } finally {
+      await dir.remove()
+    }
+  })
+})
+
+describe("trusted secret-tool and source helper safety", () => {
+  test("findTrustedSecretTool ignores non-root user directories on PATH", async () => {
+    const dir = await tempDir()
+    try {
+      const fake = join(dir.path, "secret-tool")
+      writeFileSync(fake, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+      expect(findTrustedSecretTool([dir.path])).toBeNull()
+      // clearLinuxKeyring refuses to run a PATH-hijacked secret-tool.
+      const res = clearLinuxKeyring("/tmp/vault", { PATH: dir.path }, "linux", () => findTrustedSecretTool([dir.path]))
+      expect(res).toMatchObject({ cleared: false, attempted: false })
+    } finally {
+      await dir.remove()
+    }
+  })
+
+  test("sourceHelperIfSafe enforces darwin source-mode regular-file, mode and executable checks", async () => {
+    const dir = await tempDir()
+    try {
+      const helper = join(dir.path, "mehen-se")
+      writeFileSync(helper, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+      expect(sourceHelperIfSafe(helper, "darwin", false)).toBe(helper)
+      expect(sourceHelperIfSafe(helper, "darwin", true)).toBeNull()
+      expect(sourceHelperIfSafe(helper, "linux", false)).toBeNull()
+      // Group/world-writable helper is refused.
+      chmodSync(helper, 0o775)
+      expect(sourceHelperIfSafe(helper, "darwin", false)).toBeNull()
+      chmodSync(helper, 0o755)
+      // Symlinked helper is refused.
+      const link = join(dir.path, "mehen-se-link")
+      symlinkSync(helper, link)
+      expect(sourceHelperIfSafe(link, "darwin", false)).toBeNull()
+      // Non-executable helper is refused.
+      chmodSync(helper, 0o600)
+      expect(sourceHelperIfSafe(helper, "darwin", false)).toBeNull()
+      // Subdir not regular file is refused.
+      const sub = join(dir.path, "subdir")
+      mkdirSync(sub, { mode: 0o700 })
+      expect(sourceHelperIfSafe(sub, "darwin", false)).toBeNull()
+      rmSync(link, { force: true })
     } finally {
       await dir.remove()
     }

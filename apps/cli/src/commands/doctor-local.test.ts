@@ -45,12 +45,29 @@ describe("doctor's local vault check", () => {
     const keyring = await localVaultCheck(root.path, answering({ instance: "tok_local", custody: "keyring" }))
     expect(keyring).toMatchObject({ status: "ok" })
     expect(String(keyring?.detail)).toContain("in your login keyring")
-    const file = await localVaultCheck(root.path, answering({ instance: "tok_local", custody: "file" }))
+    const file = await localVaultCheck(root.path, answering({ instance: "tok_local", custody: "file" }), "linux")
     expect(file).toMatchObject({ status: "warn" })
     expect(String(file?.detail)).toContain("keys.json, a file only you can read")
     expect(String(file?.detail)).toContain("A Mac with the Secure Enclave helper (a released mehen), a Linux desktop with a login keyring and secret-tool, or a vault on another machine keeps it better.")
-    expect(file?.next).toBeUndefined()
+    expect(file?.next?.say).toContain("libsecret-tools")
     expect(asked).toEqual([`${ORIGIN}/local/v1/state`, `${ORIGIN}/local/v1/state`, `${ORIGIN}/local/v1/state`])
+  })
+
+  test("attaches X-Mehen-Local-Token from local-control.token and flags vault version drift", async () => {
+    await record()
+    await writeFile(join(data, "local-control.token"), "ctrl_secret_token\n", { mode: 0o600 })
+    let seenToken = ""
+    const drift = await localVaultCheck(root.path, async (request) => {
+      seenToken = request.headers.get("X-Mehen-Local-Token") ?? ""
+      return Response.json({ instance: "tok_local", custody: "keyring", version: "0.0.1" })
+    })
+    expect(seenToken).toBe("ctrl_secret_token")
+    expect(drift).toMatchObject({
+      check: "local_vault",
+      status: "warn",
+      detail: expect.stringContaining("running mehen 0.0.1"),
+      next: { command: "mehen up --restart" },
+    })
   })
 
   test("a vault that does not answer, an impostor, an older vault, and an origin off loopback", async () => {

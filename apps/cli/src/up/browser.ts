@@ -1,26 +1,66 @@
 // Opens a link in the person's browser. MEHEN_BROWSER names a program that
 // takes the link as its only argument (a headless box, a test); otherwise
-// the platform's own opener. Never through a shell, so a link cannot run
-// anything.
+// the platform's own opener (preferring the Windows host browser on WSL so
+// Windows Hello passkeys work). Never through a shell, so a link cannot run
+// anything, and launched detached so an inherited browser FD never blocks.
 
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
+import { existsSync } from "node:fs"
+import { isAbsolute } from "node:path"
 
-export function openerFor(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): string[] | null {
+export type WhichFn = (bin: string) => string | null
+
+function defaultWhich(env: Record<string, string | undefined>): WhichFn {
+  return (bin: string) => {
+    if (isAbsolute(bin)) return existsSync(bin) ? bin : null
+    return Bun.which(bin, { PATH: env.PATH ?? process.env.PATH ?? "" })
+  }
+}
+
+export function isWsl(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "linux" && Boolean(env.WSL_DISTRO_NAME || env.WSL_INTEROP)
+}
+
+export function openerFor(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
+  which: WhichFn = defaultWhich(env),
+): string[] | null {
   if (env.MEHEN_BROWSER === "none") return null
   if (env.MEHEN_BROWSER) return [env.MEHEN_BROWSER]
   if (platform === "darwin") return ["open"]
   if (platform === "win32") return ["rundll32", "url.dll,FileProtocolHandler"]
+  if (isWsl(env, platform)) {
+    if (which("wslview")) return ["wslview"]
+    if (which("explorer.exe")) return ["explorer.exe"]
+    if (which("/mnt/c/Windows/explorer.exe")) return ["/mnt/c/Windows/explorer.exe"]
+    if (which("cmd.exe")) return ["cmd.exe", "/c", "start", ""]
+  }
   if (env.DISPLAY || env.WAYLAND_DISPLAY) return ["xdg-open"]
   return null
 }
 
-export function openUrl(url: string, env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): boolean {
+export function openUrl(
+  url: string,
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
+  which: WhichFn = defaultWhich(env),
+): boolean {
   const parsed = new URL(url)
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false
-  const opener = openerFor(env, platform)
+  const opener = openerFor(env, platform, which)
   if (!opener) return false
-  const result = spawnSync(opener[0] as string, [...opener.slice(1), parsed.href], { stdio: "ignore", timeout: 10_000 })
-  return result.status === 0
+  const binary = opener[0] as string
+  const resolved = which(binary)
+  if (!resolved) return false
+  try {
+    const child = spawn(resolved, [...opener.slice(1), parsed.href], { detached: true, stdio: "ignore" })
+    child.on("error", () => {})
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
 }
 
 // The tunnel that brings a vault on this machine's loopback to the person's

@@ -98,13 +98,18 @@ func requireSecureEnclave() throws {
     guard SecureEnclave.isAvailable else { throw JvSeError.failure("Secure Enclave is not available") }
 }
 
-/// Writes the key blob with mode 0600, refusing to overwrite an existing file.
+/// Writes the key blob with mode 0600, refusing to overwrite an existing file,
+/// and unlinks any partial file if chmod, write or sync fails.
 func writeKeyBlob(_ blob: Data, to path: String) throws {
     let fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
     guard fd >= 0 else {
         throw JvSeError.failure("cannot create \(path): \(String(cString: strerror(errno)))")
     }
-    defer { close(fd) }
+    var committed = false
+    defer {
+        close(fd)
+        if !committed { _ = unlink(path) }
+    }
     // open() honours the umask; make the mode explicit regardless.
     guard fchmod(fd, 0o600) == 0 else {
         throw JvSeError.failure("cannot chmod \(path): \(String(cString: strerror(errno)))")
@@ -121,6 +126,7 @@ func writeKeyBlob(_ blob: Data, to path: String) throws {
     }
     defer { close(dirFd) }
     try syncDurably(dirFd, directory)
+    committed = true
 }
 
 /// fsync hands the data to the drive, which may keep it in its cache;
@@ -141,10 +147,41 @@ func base64urlDecode(_ text: String) -> Data? {
 }
 
 func readKeyBlob(_ path: String) throws -> Data {
-    guard let blob = FileManager.default.contents(atPath: path) else {
-        throw JvSeError.failure("cannot read key blob \(path)")
+    let fd = open(path, O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else {
+        throw JvSeError.failure("cannot open key blob \(path): \(String(cString: strerror(errno)))")
     }
-    return blob
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0 else {
+        throw JvSeError.failure("cannot stat key blob \(path): \(String(cString: strerror(errno)))")
+    }
+    guard (st.st_mode & S_IFMT) == S_IFREG else {
+        throw JvSeError.failure("key blob \(path) is not a regular file")
+    }
+    guard st.st_uid == getuid() else {
+        throw JvSeError.failure("key blob \(path) is not owned by this user")
+    }
+    guard (st.st_mode & 0o077) == 0 else {
+        throw JvSeError.failure("key blob \(path) is accessible to group or other users")
+    }
+    guard st.st_size > 0 && st.st_size <= maxSecret else {
+        throw JvSeError.failure("key blob \(path) has an unexpected size")
+    }
+    var data = Data(count: Int(st.st_size))
+    var total = 0
+    while total < Int(st.st_size) {
+        let n = data.withUnsafeMutableBytes { buf -> Int in
+            guard let base = buf.baseAddress else { return -1 }
+            return read(fd, base.advanced(by: total), Int(st.st_size) - total)
+        }
+        if n <= 0 { break }
+        total += n
+    }
+    guard total == Int(st.st_size) else {
+        throw JvSeError.failure("short read of key blob \(path)")
+    }
+    return data
 }
 
 func loadKey(_ path: String, context: LAContext? = nil) throws -> SecureEnclave.P256.Signing.PrivateKey {
@@ -205,7 +242,7 @@ func sign(_ args: ArraySlice<String>) throws {
     if options.bools.contains("--no-interaction") { context.interactionNotAllowed = true }
 
     let key = try loadKey(path, context: context)
-    let data = FileHandle.standardInput.readDataToEndOfFile()
+    let data = try readInput("data", limit: maxSecret, allowEmpty: true)
     do {
         let signature = try key.signature(for: data)  // ECDSA over SHA-256(data)
         print(base64url(signature.rawRepresentation))  // r || s, 64 bytes
@@ -214,7 +251,7 @@ func sign(_ args: ArraySlice<String>) throws {
     }
 }
 
-func readInput(_ what: String, limit: Int) throws -> Data {
+func readInput(_ what: String, limit: Int, allowEmpty: Bool = false) throws -> Data {
     var data = Data()
     while data.count <= limit {
         let chunk: Data?
@@ -227,7 +264,7 @@ func readInput(_ what: String, limit: Int) throws -> Data {
         data.append(chunk)
     }
     guard data.count <= limit else { throw JvSeError.failure("\(what) on stdin is over \(limit) bytes") }
-    guard !data.isEmpty else { throw JvSeError.failure("no \(what) on stdin") }
+    guard allowEmpty || !data.isEmpty else { throw JvSeError.failure("no \(what) on stdin") }
     return data
 }
 

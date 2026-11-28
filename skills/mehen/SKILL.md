@@ -13,7 +13,7 @@ description: >
 
 Credentials live in a **workspace** in a vault; use them by name through the `mehen mcp` tools or the `mehen` CLI, never reading, printing or storing a value. With the CLI, pass `--json` wherever supported and read it; `mehen run`, `mehen env set` and `mehen mcp` do not accept it. If `MEHEN_SESSION` is already set in your environment, leave it. Otherwise prefix each command with `MEHEN_SESSION=<label>` (letters, digits, `.:_-`, up to 120); an `export` may not survive between calls.
 
-Not set up (no `mehen`, or no workspace with `state: "active"`)? Follow https://docs.mehen.dev/setup.md, with the workspace slug the human gives; never guess one. Never reinstall over an installed `mehen`: `mehen update --json` updates it.
+Not set up (no `mehen` or active workspace)? Follow https://docs.mehen.dev/setup.md (local: `mehen up --json` exits 4 on asks, rerun to resume; remote: use the slug the human gives, never guess one). Never reinstall over `mehen`: `mehen update --json` updates it.
 
 ## The six tools
 
@@ -64,6 +64,6 @@ Every error carries `error`, `message` and `next`. Relay `next.say`, call `next.
 
 ## The rest, on demand
 
-The server lists these six by default. The rest come in toolsets the human adds with `mehen setup --toolsets inspect,connect` (`all` for every tool), then a restart. Another tool is refused `tool_not_served`, naming its toolset and the CLI command for it.
+The server lists these six by default; add more with `mehen setup --toolsets inspect,connect` (or `all`) and restart. Other tools refuse `tool_not_served`, naming their toolset and CLI command.
 
 Read one topic when you need it, with `mehen guide <topic>` or at https://docs.mehen.dev/guide.md. Topics: `never`, `request` (homes, OAuth, templates), `approvals`, `resume`, `plan` (several writes), `asking-less` (standing rules, task grants), `mandates`, `workspaces`, `enrol`, `projects` (`mehen.toml`, `mehen init`), `adopt` (keys already here), `sandbox` (Codex and others), `mcp` (toolsets, the setup report), `exit-codes` and `updating` (when to restart after an update).

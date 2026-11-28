@@ -7,7 +7,7 @@
 // from reading or writing keys by accident or because a page told it to.
 
 import { EXIT } from "@mehen/protocol/api"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { defaultDataDir } from "../../../local/src/config.ts"
@@ -16,7 +16,7 @@ import { usageError } from "../errors.ts"
 import { LOCKS_DIR, assertSafeRoot, ensureSafeRoot, resolveHome } from "../home.ts"
 import { withSlotLocks } from "../slot-lock.ts"
 import { printJson, printLine } from "../output.ts"
-import { selfLaunchPath } from "../install-state.ts"
+import { selfLaunchPath, writePrivateAtomic } from "../install-state.ts"
 import { codexAnswer } from "./codex.ts"
 import { cursorAnswer, cursorFailure } from "./cursor.ts"
 import { type GuardResult, installGuards } from "./install.ts"
@@ -261,7 +261,7 @@ export const guardCommand: Command = {
       if (!(GUARD_LEVELS as readonly string[]).includes(wanted)) throw usageError(`mehen guard takes install, remove, block, warn or off, not ${JSON.stringify(wanted)}.`, "mehen guard --help")
       const { root } = resolveHome(env)
       ensureSafeRoot(root)
-      writeFileSync(join(root, "guard.json"), `${JSON.stringify({ level: wanted })}\n`, { mode: 0o600 })
+      await writePrivateAtomic(join(root, "guard.json"), `${JSON.stringify({ level: wanted })}\n`, 0o600)
     }
     const level = guardLevel(env)
     if (json) printJson({ level, source: env.MEHEN_GUARD ? "MEHEN_GUARD" : "guard.json" })

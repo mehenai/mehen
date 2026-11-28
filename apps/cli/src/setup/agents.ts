@@ -4,7 +4,7 @@ import { WAIT_MAX_SECONDS } from "../mcp/constants.ts"
 import { info } from "./files.ts"
 import type { SkillBase } from "./skills.ts"
 
-export type AgentName = "claude-code" | "codex" | "cursor" | "pi" | "gemini" | "opencode" | "vscode" | "claude-desktop"
+export type AgentName = "claude-code" | "codex" | "cursor" | "pi" | "gemini" | "opencode" | "vscode" | "claude-desktop" | "antigravity" | "windsurf" | "cline" | "zed"
 // One harness setup writes the `mehen` entry into. `key` is its ownership
 // key in setup-state.json (the file relative to HOME, or absolute for an
 // --mcp-file outside it); `base` is the directory every read and write of
@@ -17,6 +17,7 @@ export function agents(home: string, platform = process.platform): Agent[] {
   const mac = platform === "darwin"
   const vscode = mac ? "Library/Application Support/Code/User" : ".config/Code/User"
   const desktop = mac ? "Library/Application Support/Claude" : ".config/Claude"
+  const cline = `${vscode}/globalStorage/saoudrizwan.claude-dev/settings`
   const list: Omit<Agent, "key" | "base">[] = [
     { name: "claude-code", binary: "claude", dir: ".claude", file: ".claude.json", section: "mcpServers", skills: ".claude", restart: "Restart Claude Code." },
     { name: "codex", binary: "codex", dir: ".codex", file: ".codex/config.toml", section: "mcp_servers", toml: true, skills: ".agents", restart: "Restart Codex." },
@@ -26,6 +27,10 @@ export function agents(home: string, platform = process.platform): Agent[] {
     { name: "opencode", binary: "opencode", dir: ".config/opencode", file: ".config/opencode/opencode.json", section: "mcp", skills: ".agents", restart: "Restart OpenCode." },
     { name: "vscode", binary: "code", dir: vscode, file: `${vscode}/mcp.json`, section: "servers", skills: ".agents", restart: "Run Developer: Reload Window in VS Code (default user profile)." },
     { name: "claude-desktop", binary: "claude-desktop", dir: desktop, file: `${desktop}/claude_desktop_config.json`, section: "mcpServers", skills: null, restart: "Quit and reopen Claude Desktop." },
+    { name: "antigravity", binary: null, dir: ".gemini/antigravity", file: ".gemini/antigravity/mcp_config.json", section: "mcpServers", skills: ".agents", restart: "Restart Antigravity (or refresh MCP servers)." },
+    { name: "windsurf", binary: "windsurf", dir: ".codeium/windsurf", file: ".codeium/windsurf/mcp_config.json", section: "mcpServers", skills: ".agents", restart: "Reload Windsurf." },
+    { name: "cline", binary: null, dir: cline, file: `${cline}/cline_mcp_settings.json`, section: "mcpServers", skills: ".agents", restart: "Reload VS Code / Cline." },
+    { name: "zed", binary: "zed", dir: ".config/zed", file: ".config/zed/settings.json", section: "context_servers", skills: ".agents", restart: "Restart Zed." },
   ]
   return list.map((agent) => ({ ...agent, dir: join(home, agent.dir!), file: join(home, agent.file), key: agent.file, base: home }))
 }

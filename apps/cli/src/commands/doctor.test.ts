@@ -473,9 +473,9 @@ describe("doctor's migration journal projection", () => {
 
   test("nothing is read through a root the safety check refuses: the journal there is not projected", async () => {
     const { writeFileSync, mkdirSync, chmodSync } = await import("node:fs")
-    const open = join(dir.path, "group-writable")
+    const open = join(dir.path, "world-writable")
     mkdirSync(open, { mode: 0o700 })
-    chmodSync(open, 0o770)
+    chmodSync(open, 0o777)
     const root = join(open, "mehen")
     mkdirSync(root, { mode: 0o700 })
     writeFileSync(join(root, "migration.json"), JSON.stringify({ v: 1, from: "contexts-v1", startedAt: "2026-10-28T12:00:00.000Z", pid: 1, steps: [] }), { mode: 0o600 })

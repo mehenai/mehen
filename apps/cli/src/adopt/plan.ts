@@ -753,7 +753,7 @@ export function buildPlan(scan: ScanResult, ctx: PlanContext, now = new Date()):
   }
 
   const services: PlanService[] = []
-  for (const unit of scan.units) {
+  for (const unit of [...scan.units].sort((a, b) => a.path.localeCompare(b.path))) {
     const entries = scan.entries.filter((e) => e.unit === unit.path && e.variable !== null)
     if (entries.length === 0 || skipped(dirname(unit.path))) continue
     const envFile = unit.envFiles.find((f) => entries.some((e) => e.path === f)) ?? null
