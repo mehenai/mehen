@@ -172,3 +172,72 @@ test("the 404 and search pages ask not to be indexed, as the lander's 404 does; 
   for (const file of ["404.html", "search.html"]) expect(await publicText(file), file).toContain('<meta name="robots" content="noindex">')
   for (const file of ["index.html", "start.html", "reference/errors.html"]) expect(await publicText(file), file).not.toContain("noindex")
 })
+
+test("local custody, backup portability, install one-liner and 0.5.0 features carry the corrected facts", async () => {
+  const security = await publicText("security.md")
+  expect(security).not.toContain("not wrapped by the Secure Enclave")
+  expect(security).toContain("Secure Enclave")
+  expect(security).toContain("login keyring")
+
+  const compare = await publicText("start/local-or-cloud.md")
+  expect(compare).not.toContain("encrypted under a root key kept in the same folder")
+  expect(compare).not.toContain("copy the folder elsewhere to survive losing it")
+  expect(compare).toContain("mehen backup export")
+
+  const backup = await publicText("guides/backup.md")
+  expect(backup).not.toContain("Every `mehen backup` command runs offline")
+  expect(backup).toContain("## Backing up a local vault")
+
+  const services = await publicText("guides/services.md")
+  expect(services).not.toContain("/usr/local/bin/mehen")
+  expect(services).toContain("/Users/sam/.local/bin/mehen")
+  expect(services).toContain("/home/sam/.local/bin/mehen")
+  expect(services).toContain("/opt/homebrew/bin/mehen")
+
+  const fill = await publicText("guides/fill.md")
+  expect(fill).not.toContain("github-alex")
+  expect(fill).not.toContain("alex@example.com")
+
+  const push = await publicText("guides/push.md")
+  expect(push).toContain("Push is on in a vault you run yourself")
+
+  const mcp = await publicText("reference/mcp.md")
+  expect(mcp).toContain("six core tools")
+  expect(mcp).not.toContain("Off on local vaults")
+
+  for (const file of ["index.md", "start.md"]) {
+    const text = await publicText(file)
+    expect(text, file).toContain("curl -fsSL https://mehen.dev/install | sh -s -- --up")
+    expect(text, file).not.toContain("curl -fsSL https://mehen.dev/install | sh && mehen up")
+  }
+
+  const start = await publicText("start.md")
+  expect(start).not.toContain("http://localhost:7787/signup#<code>")
+  expect(start).toContain("/local/v1/start")
+  expect(start).toContain("brew install mehenai/tap/mehen")
+  expect(start).toContain("npx @mehenai/cli up")
+
+  const troubleshooting = await publicText("start/troubleshooting.md")
+  expect(troubleshooting).toContain("# Troubleshooting a local vault")
+  expect(troubleshooting).toContain("secret-tool clear service mehen-local")
+  expect(troubleshooting).toContain("brew upgrade mehen")
+
+  const remove = await publicText("guides/remove.md")
+  expect(remove).not.toContain("clears its login keyring entry when removing the vault")
+  expect(remove).toContain("leaves **both** the vault's data folder")
+
+  const another = await publicText("start/another-machine.md")
+  expect(another).toContain("`secure-enclave`, `keyring` or `file`")
+  expect(another).toContain("ghcr.io/mehenai/mehen")
+
+  const keys = await publicText("security/keys-and-signing.md")
+  expect(keys).not.toContain("when `openssl` is installed")
+  expect(keys).toContain("requires `openssl`")
+
+  const ask = await publicText("reference/ask.md")
+  expect(ask).toContain("local_signup_<12-char-instance>")
+  expect(ask).toContain("Make your passkey")
+
+  const cli = await publicText("reference/cli.md")
+  expect(cli).not.toContain("MEHEN_INSECURE_SKIP_SIG")
+})

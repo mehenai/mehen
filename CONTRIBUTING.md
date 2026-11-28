@@ -13,7 +13,7 @@ bun install --frozen-lockfile
 bun run --cwd apps/vault build:ui   # the UI the vault serves
 ```
 
-Run the CLI from source with `bun apps/cli/src/main.ts <command>`, and a local vault with `bun apps/cli/src/main.ts serve --data ~/.cache/mehen-dev`.
+Run the CLI from source with `bun apps/cli/src/main.ts <command>`, a local vault with `bun apps/cli/src/main.ts serve --data ~/.cache/mehen-dev`, or compile and install a standalone binary to `~/.local/bin/mehen` with `bun run install:local`.
 
 ## The layout
 

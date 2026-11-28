@@ -8,7 +8,35 @@ order: 97
 
 # Back up a machine before adopting
 
-Before [`mehen adopt submit`](adopt.md) sends anything, take a snapshot (for a single file planned with `mehen adopt file`, before `mehen adopt retire` instead): one encrypted archive of every file the adopt plan names, byte for byte, with its permissions and times. It is encrypted with age, a small and widely packaged encryption tool, to a key whose private half is on no enrolled machine, and stock `age` opens it without Mehen. Every `mehen backup` command runs offline: none talks to the vault.
+Mehen gives you two kinds of age-encrypted backup you control yourself, both opened by stock `age` without Mehen:
+
+- **A pre-adopt snapshot (`mehen backup snapshot`)**: taken before [`mehen adopt submit`](adopt.md) sends anything (for a single file planned with `mehen adopt file`, before `mehen adopt retire` instead), archiving every file the adopt plan names, byte for byte, with its permissions and times.
+- **A portable workspace export (`mehen backup export`)**: an encrypted copy of the credentials inside your vault (local or Cloud), so you can survive losing a laptop or move to a new machine.
+
+`mehen backup keygen`, `check`, `restore`, `open` and `compare` run completely offline. `mehen backup export` and `mehen backup status` talk to the vault; `mehen backup snapshot` also talks to the vault if you leave out `--recipient` and `MEHEN_BACKUP_RECIPIENTS`, to fetch the backup keys registered in your workspace.
+
+## Backing up a local vault
+
+A local vault keeps daily workspace dumps in its data folder (`~/Library/Application Support/Mehen/vault/backups` on macOS, `~/.local/share/mehen/vault/backups` on Linux). Those dumps are encrypted under the local vault's root key, which only helps recover on the **same** machine:
+
+- **On macOS (Secure Enclave custody):** `keys.sealed.json` is sealed to that Mac's hardware key (`se-root.key`). A copy of the vault folder in Time Machine, iCloud or a NAS **cannot be opened on a replacement Mac**.
+- **On Linux desktop (login keyring custody):** the root key sits in your Secret Service login keyring, not in the data folder. Copying `~/.local/share/mehen/vault` alone cannot open the vault on another machine without the keyring secret.
+- **On headless Linux (`keys.json` custody):** copying the folder copies the key too, which lets another machine open it, at the cost of keeping the plaintext root key beside the ciphertext.
+
+To back up a local vault so it survives losing your machine, or to move your credentials to a new laptop, use portable age exports instead:
+
+1. **Create an age key pair** (steps 1 and 2 below) and store the private key (`AGE-SECRET-KEY-1...`) off the machine, in your password manager and on paper.
+2. **Register the public key (`age1...`) in your vault:** open **Settings -> Backups** in the vault's web UI and add the recipient with your passkey. A new backup key activates 24 hours after registration.
+3. **Export your workspace:** once active, run:
+
+   ```sh
+   mehen backup export --to ~/Backups/mehen
+   ```
+
+   You can also trigger an export from **Settings -> Backups**. The vault encrypts the export itself, so only ciphertext lands on disk; copy the `.age` file (and sidecar) to off-machine storage or a synced backup folder.
+4. **Verify it:** check the archive integrity offline with `mehen backup check <file>.age`, and test decrypting it on the machine holding your private key with `mehen backup open <file>.age --identity -` (or `age -d -i key.txt <file>.age`).
+
+**What an export holds, and moving to a new laptop.** An export contains your workspace's credentials, the credentials of projects you manage and your own private credentials. It intentionally omits OAuth connection tokens (Gmail, GitHub, Microsoft) and another member's private credentials. To move to a new machine, set up a fresh local vault with `mehen up`, decrypt your export with your age identity to restore your keys into the new vault, and reconnect OAuth accounts with `mehen connect`. Remember that anyone holding the backup identity can open every past export for good: rotating a credential in Mehen does not recall an older export; only rotating it at the provider does.
 
 ## 1. Make the key on another machine
 

@@ -46,7 +46,7 @@ A host that supports MCP Apps (the `io.modelcontextprotocol/ui` extension) can d
 - Any result or error that hands over a link carries `ask` in `structuredContent` and, in `content`, the ask text plus `{ type: "resource_link", uri: ask.url, name: "<title> (<check label> <check value>)", description: ask.what, mimeType: "text/html" }`. A host that renders resource links gets the button for free. The text's `then:` line says `vault_wait { "id": "..." }` instead of a shell command.
 - `isError` stays `true` for `approval_required`, `needs_reauth`, `client_missing` and `timeout`: the call did not do what was asked. Read the `ask` and hand it over; do not retry.
 - A failed tool call has `isError: true`, a text summary with the `next` step, and `structuredContent` holding the same error object the CLI prints with `--json` (see [Errors and exit codes](errors.md)), except that a `next` written for the command line names the tool instead. `next.say` stays one sentence for the human. A step a tool does loses `next.command` and gains `next.tool`, the tool's name, and `next.arguments`, an object, when arguments carry over: `{ "tool": "vault_wait", "arguments": { "id": "apr_..." } }`, or `"tool": "vault_list"` for `mehen ls`. `next.arguments` are added to the call: keep the call's other arguments when `next.tool` is the tool you called (a workspace to name comes back as `{ "tool": "vault_fetch", "arguments": { "workspace": "acme" } }`, to add to the fetch you made), and fill in any placeholder (`{ "action": "pause", "id": "<mdt_id>" }`) before the call. The text shows the step as `call: vault_wait { "id": "apr_..." }`, unless the ask's `then:` line already names it. A `mehen ...` in backticks inside `next.say`, or a flag outside one, is named as the tools have it: `vault_list` for `mehen ls`, `client` for `--client`, `timeoutSeconds` for `--max-time`. A command written in plain prose keeps its words and flags. A usage error, and the vault's `bad_request` without a step of its own, point at the tool's input schema rather than a `--help`, and an unknown template or provider at `vault_templates` rather than `mehen templates`. A step only the command line takes (`mehen enrol`, `mehen update`, `mehen init`, `mehen workspace bind` and the like) keeps `next.command` and has no `next.tool`: only the mehen command line runs it, so if you cannot run commands, ask the human to run it in a terminal. The vault itself never sends `next.tool` or `next.arguments`.
-- There is no MCP tool for `mehen run`, `mehen env set`, `mehen init`, `mehen workspace`, `mehen enrol`, `mehen revoke`, `mehen freeze`, `mehen adopt` beyond `scan` and `status` (`plan`, `submit`, `cancel`, `apply`, `verify`, `retire`, `unretire`, `inventory`), `mehen backup`, `mehen workload`, `mehen setup`, `mehen update` or `mehen guide`.
+- There is no MCP tool for `mehen up`, `mehen serve`, `mehen guard`, `mehen hook`, `mehen run`, `mehen env set`, `mehen init`, `mehen workspace`, `mehen enrol`, `mehen revoke`, `mehen freeze`, `mehen adopt` beyond `scan` and `status` (`plan`, `submit`, `cancel`, `apply`, `verify`, `retire`, `unretire`, `inventory`), `mehen backup`, `mehen workload`, `mehen setup`, `mehen update`, `mehen templates new` or `mehen guide`.
 
 The tools follow, in the order the server lists them under `--toolsets all`, each with its toolset and its inputs from the server's own tool list.
 
@@ -107,3 +107,27 @@ The same as `mehen pending --json`, across every workspace: `{ pending: Ask[], g
 ### vault_policy
 
 The same as `mehen policy`, for [standing rules and task grants](../guides/standing-rules.md): `show` (an item's policy and its live rules), `ls` (with `grants: true`, task grants too), `preview`, `propose`, `status`, `cancel` and `revoke`. `propose` returns an ask titled "Allow from now on" for the human, who turns the rule on with their passkey on the vault page; no action approves one. `propose` with `area` (and `from`, `item` and `reason`) asks for a [task grant](../guides/standing-rules.md#task-grants) instead: routine work in the areas named, for `for` `15m`, `1h` or `4h`, up to `uses` requests (1 to 200, 50 when absent). Where standing rules are switched off the vault answers `forbidden`, "Standing rules are not switched on for this workspace yet.": ask for each request as usual. A rule never stands in for a protected context.
+
+### vault_plan
+
+The same as `mehen check --plan` (`action: "check"`) and `mehen plan submit` (`action: "submit"`), for up to 20 writes in one plan ([When a request needs approval](../guides/approvals.md#several-writes-at-once)). Request bodies must be inline (`body` or `bodyBase64`), never `@file` paths. `submit` checks each request without sending any upstream, holds those that need a human in one bundle (`bnd_...`) at one link, and returns each request's outcome (`ask`, `allowed` or `refused`) with `fetch` arguments to pass straight to `vault_fetch` once `vault_wait` finishes.
+
+### vault_fill
+
+The same as `mehen fill`, typing one field of a credential (`username`, `password`, `totp`, `code`, `key`, `token` or `value`) into one checked field of a browser at `cdp` matching `selector` ([Type a credential into a web page](../guides/fill.md)). It never returns the secret value. A sign-in's username is typed without asking; passwords, one-time codes and other services' pages return `approval_required` with an ask to relay before calling `vault_wait` and repeating `vault_fill` with `approval`.
+
+### vault_push
+
+The same as `mehen push`, asking a human to let the vault put one secret field into a GitHub Actions, Vercel or Cloudflare Worker secret store ([Put a credential into another service](../guides/push.md)). Pass `to` as the canonical destination object ([Agent reference](agent-reference.md#push-destinations)). It returns `approval_required` with the ask; follow with `vault_wait`, which finishes once the push itself ends (`done`, `provider_refused` or `failed`), never returning the value. On in local vaults (from `mehen` 0.5.0) and switched on per workspace on Mehen Cloud; off in managed workspaces.
+
+### vault_mandate
+
+The same as `mehen mandate`, for a machine's [mandates](../concepts/mandates.md): `propose` (with `note`, returning an ask titled "Trust this machine"; `vault_wait` with its `mdp_` id ends once a person signs it), `list` (open proposals and mandates with today's UTC counts), `show` (`id`), `uses` (`id`, `since?`, `before?`, up to 500 receipts at a time) and `pause` (`id?`, pausing this machine's live mandate when absent). No action signs, resumes or stops a mandate.
+
+### vault_adopt_scan
+
+The same as `mehen adopt scan --json`, scanning local files and service configs for credential names and locations, never returning secret values ([Bring a machine's credentials into Mehen](../guides/adopt.md)). In hosts that support MCP Apps it renders the adopt scan card with counts, top folders and the next terminal command (`mehen adopt plan` runs at the terminal).
+
+### vault_adopt_status
+
+The same as `mehen adopt status --json`, reading the state of an adoption batch (`adp_...`), its machines and any refused rows, never returning secret values. In hosts that support MCP Apps it renders the adopt status card.

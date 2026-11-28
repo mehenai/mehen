@@ -8,14 +8,14 @@ order: 0
 
 # Guides
 
-Each guide answers one question, in the order you would meet it. Setting Mehen up is in [Start here](start.md): [on your machine](start.md) with `mehen up`, [on another machine you own](start/another-machine.md) with `mehen serve`, or [with a team](start/team.md) on Mehen Cloud.
+Each guide answers one question, in the order you would meet it. Setting Mehen up is in [Start here](start.md): [on your machine](start.md) with `mehen up`, [on another machine you own](start/another-machine.md) with `mehen serve`, [with a team](start/team.md) on Mehen Cloud, or [troubleshooting a local vault](start/troubleshooting.md).
 
 ## Connecting
 
 - [Connect an agent to one workspace](guides/connect-one-workspace.md): how do I install or update `mehen`, enrol this machine and register the agents?
 - [Several workspaces on one machine](guides/several-workspaces.md): how does one machine serve a personal and a work workspace?
 - [A second identity on the same machine](guides/second-identity.md): when and how do I give an agent its own `MEHEN_HOME`?
-- [Register mehen with each agent](guides/harnesses.md): how do I add the MCP server and the skill to Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop or any MCP client?
+- [Register mehen with each agent](guides/harnesses.md): how do I add the MCP server and the skill to Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline, Zed or any MCP client?
 - [The guard hooks](guides/guard.md): how do I stop an agent reading .env files or pasting a key into a command, and what does the guard check?
 
 ## Using credentials
@@ -32,7 +32,7 @@ Each guide answers one question, in the order you would meet it. Setting Mehen u
 - [Which programs work with mehen run](guides/run-compatibility.md): which runtimes and HTTP clients work with placeholders, which do not, and what do I use instead?
 - [Move existing keys in](guides/existing-keys.md): I already have keys and `.env` files; how do I move them into Mehen?
 - [Bring a machine's credentials into Mehen](guides/adopt.md): I have `.env` files across my repos and services; how do I bring them all in at once?
-- [Back up a machine before adopting](guides/backup.md): how do I keep my own encrypted copy of every file `mehen adopt` reads?
+- [Back up a machine before adopting](guides/backup.md): how do I take portable encrypted exports of a local vault and pre-adopt snapshots?
 
 ## Running it
 

@@ -10,7 +10,7 @@ order: 87
 
 Some work happens in a browser: signing in to a dashboard, typing a one-time code, pasting an API key into another service's settings page. `mehen fill` types one field of a credential into one field of the agent's own browser. The vault seals the value to this machine, `mehen` opens it in memory and types it after checking the page, and the agent gets back only what was typed where. It needs `mehen` 0.3.17 or later.
 
-Fill is switched on workspace by workspace. Where it is off, `mehen fill` is refused with `forbidden`, "Typing into web pages is not available in this workspace.", and a credential page shows no In web pages card. A managed workspace has no fill: its platform cannot decide one yet.
+Fill is on by default in a local vault (`mehen up` or `mehen serve`), and switched on workspace by workspace on Mehen Cloud. Where it is off, `mehen fill` is refused with `forbidden`, "Typing into web pages is not available in this workspace.", and a credential page shows no In web pages card. A managed workspace has no fill: its platform cannot decide one yet.
 
 ## What the human sets up
 
@@ -25,9 +25,9 @@ Three things, each on a vault page with a passkey:
 ## What the agent runs
 
 ```sh
-mehen fill 'github-alex#username' --cdp http://127.0.0.1:9222 --selector '#login_field' --json
-mehen fill 'github-alex#password' --cdp http://127.0.0.1:9222 --selector '#password' --json
-mehen fill 'github-alex#totp' --cdp http://127.0.0.1:9222 --selector 'input[autocomplete=one-time-code]' --submit --json
+mehen fill 'github-sam#username' --cdp http://127.0.0.1:9222 --selector '#login_field' --json
+mehen fill 'github-sam#password' --cdp http://127.0.0.1:9222 --selector '#password' --json
+mehen fill 'github-sam#totp' --cdp http://127.0.0.1:9222 --selector 'input[autocomplete=one-time-code]' --submit --json
 ```
 
 - `<item>#<field>`: a `password-login`'s `username`, `password` or `totp`, a `totp` item's `code`, or the key, token or value of an `api-key`, `bearer-token` or `generic` item.
@@ -38,7 +38,7 @@ mehen fill 'github-alex#totp' --cdp http://127.0.0.1:9222 --selector 'input[auto
 - `--project <prj_id> --env <name>` names the context, as for `mehen fetch`, for a protected credential or one a team's or guest's machine reaches through a project.
 - MCP: `vault_fill` with `item`, `field`, `cdp`, `selector`, and `target`, `submit`, `context` and `approval` as needed.
 
-On success it prints `mehen: typed the password for alex@example.com into https://github.com/login`, and `--json` gives `{ typed, label, origin, page, submitted, navigatedTo, cleared }`. Never the value.
+On success it prints `mehen: typed the password for sam@example.com into https://github.com/login`, and `--json` gives `{ typed, label, origin, page, submitted, navigatedTo, cleared }`. Never the value.
 
 ## What mehen checks before typing
 
@@ -49,7 +49,7 @@ Each refusal of fill's own (`cdp_unreachable`, `cdp_refused`, `target_ambiguous`
 ## Approvals
 
 - **A sign-in's username** is typed without asking.
-- **Any other field of a sign-in** asks first. One approval covers that credential's sign-in fields on that page: up to 6 fields in all, within 10 minutes. The card reads "Type the password for alex@example.com into github.com".
+- **Any other field of a sign-in** asks first. One approval covers that credential's sign-in fields on that page: up to 6 fields in all, within 10 minutes. The card reads "Type the password for sam@example.com into github.com".
 - **Another service's page** asks every time: one approval types once, within 10 minutes. The card warns that this puts the credential into another service.
 
 An approval works as for any request ([When a request needs approval](approvals.md)): exit 3 with the ask, write the block, `mehen wait <apr_id> --timeout 60 --json`, then run the same `mehen fill` again with `--approval <apr_id>`.
