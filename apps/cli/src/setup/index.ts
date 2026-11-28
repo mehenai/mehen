@@ -316,7 +316,7 @@ async function applyPlan(options: SetupOptions, context: PlanContext, agent: Age
 // Whether a harness is installed: its folder, its file or its binary. A
 // folder holding nothing but setup's own (or a linked) skill is not one.
 async function detect(agent: Agent, env: Env, home: string): Promise<boolean> {
-  if (agent.dir === null || agent.binary === null) return true
+  if (agent.dir === null) return true
   const fileExists = Boolean(await info(agent.file))
   let directoryExists = Boolean(await info(agent.dir))
   if (directoryExists && !fileExists && agent.name === "claude-code") {
@@ -329,7 +329,7 @@ async function detect(agent: Agent, env: Env, home: string): Promise<boolean> {
       if (skillNames.length === 1 && skillNames[0] === "mehen" && (linked || ownSkill?.includes("\n  mehen-version:"))) directoryExists = false
     }
   }
-  return directoryExists || fileExists || Boolean(Bun.which(agent.binary, { PATH: env.PATH ?? "" }))
+  return directoryExists || fileExists || (agent.binary !== null && Boolean(Bun.which(agent.binary, { PATH: env.PATH ?? "" })))
 }
 
 // An --mcp-file is a generic JSON client's file: one whose top level has
@@ -543,7 +543,7 @@ export const setupCommand: Command = {
   },
   examples: [["setup", "--json"], ["setup", "--agent", "codex", "--dry-run"], ["setup", "--workspaces", "acme", "--agent", "claude-code"], ["setup", "--toolsets", "all"], ["setup", "--mcp-file", "/path/to/mcp.json"], ["setup", "--print", "--format", "toml"], ["setup", "--remove"]],
   notes: [
-    "Agents: claude-code, codex, cursor, pi, gemini, opencode, vscode, claude-desktop. Reload or restart afterwards.",
+    "Agents: claude-code, codex, cursor, pi, gemini, opencode, vscode, claude-desktop, antigravity, windsurf, cline, zed. Reload or restart afterwards.",
     "One `mehen` server per agent, always `mehen mcp`, serving every workspace this machine may use. The entry carries MEHEN_WORKSPACES when this shell is restricted or --workspaces narrows it (never wider than this shell), and MEHEN_HOME for a root other than ~/.config/mehen.",
     "--toolsets <names> writes MEHEN_MCP_TOOLSETS into each entry, so its server lists those MCP toolsets beside the core (inspect, connect, writes, policy, adopt, or all); --toolsets core takes it out. Without the flag an entry keeps the MEHEN_MCP_TOOLSETS it has; --reset-env alone drops it.",
     "--mcp-file writes mcpServers.mehen into any JSON MCP client's file. --print renders the entry and writes nothing.",

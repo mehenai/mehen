@@ -116,7 +116,7 @@ export function splitCompactJws(token: string): CompactJws {
   if (parts.length !== 3) throw new Error("malformed proof")
   const [h, p, s] = parts as [string, string, string]
   const header: unknown = JSON.parse(fromUtf8(base64UrlDecode(h)))
-  if (typeof header !== "object" || header === null) throw new Error("malformed proof header")
+  if (typeof header !== "object" || header === null || Array.isArray(header)) throw new Error("malformed proof header")
   return { header: header as Record<string, unknown>, payload: p, signature: s, signingInput: utf8(`${h}.${p}`) }
 }
 
@@ -148,6 +148,7 @@ export async function checkRequestProof(
   publicKey: CryptoKey,
   received: { method: string; url: string; bodyHash: string; now?: number },
 ): Promise<RequestProofFailure | null> {
+  if (proof.signature.length !== 64) return "signature"
   const valid = await crypto.subtle.verify(
     { name: "ECDSA", hash: "SHA-256" },
     publicKey,
@@ -171,11 +172,15 @@ export type ParsedProof = {
   signature: Bytes
 }
 
+const PROOF_HEADER_KEYS = new Set(["alg", "typ", "kid"])
+const PROOF_CLAIM_KEYS = new Set(["ten", "dev", "wkl", "sid", "gnt", "htm", "htu", "bh", "iat", "jti"])
+
 function isClaims(value: unknown): value is ProofClaims {
-  if (typeof value !== "object" || value === null) return false
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
   const c = value as Record<string, unknown>
   const optional = (v: unknown) => v === undefined || (typeof v === "string" && SAFE_PROOF_ID.test(v))
   return (
+    Object.keys(c).every((key) => PROOF_CLAIM_KEYS.has(key)) &&
     typeof c.ten === "string" && SAFE_PROOF_ID.test(c.ten) &&
     typeof c.dev === "string" && SAFE_PROOF_ID.test(c.dev) &&
     optional(c.wkl) && optional(c.sid) && optional(c.gnt) &&
@@ -189,10 +194,13 @@ export function parseProof(token: string): ParsedProof {
   const jws = splitCompactJws(token)
   const hdr = jws.header
   if (hdr.alg !== "ES256" || hdr.typ !== PROOF_TYPE) throw new Error("unsupported proof type")
+  if (!Object.keys(hdr).every((key) => PROOF_HEADER_KEYS.has(key))) throw new Error("malformed proof header")
   const claims = decodeJwsSegment(jws.payload)
   if (!isClaims(claims)) throw new Error("malformed proof claims")
   if (hdr.kid !== (claims.wkl ?? claims.dev)) throw new Error("proof key id does not match device")
-  return { claims, signingInput: jws.signingInput, signature: base64UrlDecode(jws.signature) }
+  const signature = base64UrlDecode(jws.signature)
+  if (signature.length !== 64) throw new Error("malformed proof signature")
+  return { claims, signingInput: jws.signingInput, signature }
 }
 
 export type ProofCheck =

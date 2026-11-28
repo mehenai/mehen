@@ -85,7 +85,7 @@
   margin-top: 8px;
 }
 
-.sheet .start .sheet-actions .btn.busy {
+.sheet .start .sheet-actions .btn[aria-busy="true"] {
   pointer-events: none;
 }
 

@@ -12,6 +12,7 @@
 import { POLICY_RULES_ENDED_LISTED, RULE_DEFAULT_DURATION, RULE_DURATIONS, type PolicyAreaGrantView, type PolicyRuleView } from "@mehen/protocol/policy-mode"
 import { policyCatalogueNamed } from "@mehen/protocol/policy-catalogue"
 import type { OwnerRef, WorkspaceProject } from "@mehen/protocol/workspace"
+import { spellCardText } from "../relay/spelling.ts"
 import { cardText, emptyState, timeTag } from "./components.ts"
 import { type Html, html } from "./html.ts"
 import { icon } from "./icons.ts"
@@ -113,7 +114,8 @@ function ruleRow(ws: string, rule: PolicyRuleView, data: PolicyRulesCardData, pr
   const active = rule.status === "active"
   const machine = data.machines.get(rule.asker.device)
   const fields = rule.graphql?.fields ?? []
-  return html`<li class="row" data-region="rule" data-rule="${rule.id}" data-rule-state="${rule.status}"${ownMachine(data.viewer, machine) ? html` data-rule-own` : ""}>
+  const search = spellCardText(`${rule.item} ${rulePattern(rule)} ${machine?.name ?? rule.asker.device} ${rule.id}`).toLowerCase()
+  return html`<li class="row" data-region="rule" data-rule="${rule.id}" data-rule-state="${rule.status}"${ownMachine(data.viewer, machine) ? html` data-rule-own` : ""} data-row data-search="${search}">
     <div class="row-main">
       <span class="row-title"><code>${cardText(rulePattern(rule))}</code></span>
       <dl class="kv small facts" data-region="rule-terms">
@@ -144,7 +146,8 @@ function grantRow(ws: string, grant: PolicyAreaGrantView, data: PolicyRulesCardD
   const machine = data.machines.get(grant.asker.device)
   const catalogue = policyCatalogueNamed(grant.catalogue)?.areas ?? []
   const names = grant.areas.map((id) => catalogue.find((a) => a.id === id)?.name ?? id)
-  return html`<li class="row" data-region="rule" data-rule="${grant.id}" data-rule-kind="area" data-rule-state="${grant.status}"${ownMachine(data.viewer, machine) ? html` data-rule-own` : ""}>
+  const search = spellCardText(`${grant.item} ${grant.host} ${names.join(" ")} ${machine?.name ?? grant.asker.device} ${grant.id}`).toLowerCase()
+  return html`<li class="row" data-region="rule" data-rule="${grant.id}" data-rule-kind="area" data-rule-state="${grant.status}"${ownMachine(data.viewer, machine) ? html` data-rule-own` : ""} data-row data-search="${search}">
     <div class="row-main">
       <span class="row-title">${cardText(grantTitleWords(names))}</span>
       <dl class="kv small facts" data-region="rule-terms">
@@ -202,7 +205,7 @@ export function policyRulesCard(ws: string, data: PolicyRulesCardData | undefine
 // state when there is none.
 export function myRulesList(ws: string, data: PolicyRulesCardData, projects: RuleProjects = null): Html {
   const live = data.rules.filter((r) => r.status === "active")
-  return html`<section class="card" id="${RULES_CARD_ID}" data-region="policy-rules">${live.length === 0 ? emptyState("shield", MY_RULES_EMPTY_TITLE, MY_RULES_EMPTY_WORDS) : html`<ul class="rows">${live.map((r) => listedRow(ws, r, data, projects))}</ul>`}</section>`
+  return html`${live.length > 0 ? html`<div class="toolbar"><label class="search">${icon("search")}<input type="search" data-input="search" placeholder="Search rules" aria-label="Search rules by credential, host, path or machine" autocomplete="off"><kbd>/</kbd></label></div>` : ""}<section class="card" id="${RULES_CARD_ID}" data-region="policy-rules">${live.length === 0 ? emptyState("shield", MY_RULES_EMPTY_TITLE, MY_RULES_EMPTY_WORDS) : html`<ul class="rows" data-region="list">${live.map((r) => listedRow(ws, r, data, projects))}</ul><div data-region="no-match" hidden>${emptyState("search", "Nothing matches", "Try another word.")}</div>`}</section>`
 }
 
 // The compact lines count requests rules let through, so not task grants.

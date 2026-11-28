@@ -8,7 +8,9 @@
 // asked for its public half, so the public JWK is kept beside the blob and
 // proved against it with a signed challenge before it is ever reused.
 
+import { accessSync, constants, lstatSync } from "node:fs"
 import { readFile, rm } from "node:fs/promises"
+import { userInfo } from "node:os"
 import { join } from "node:path"
 import { type DeviceJwk, type ProofSigner, importDeviceKey, isDeviceJwk, webCryptoSigner } from "@mehen/protocol"
 import { randomBytes } from "@mehen/protocol/bytes"
@@ -16,6 +18,9 @@ import { type Backend, type Env, assertPrivateFile, ensureConfigDir, writePrivat
 import { CliError } from "./errors.ts"
 import { resolveHome } from "./home.ts"
 import { ENCLAVE_BLOCKED_SAY, enclaveCreate, enclaveSign, ensureHelper, helperAvailable, helperOverride, readyHelper } from "./mehen-se.ts"
+import { isCompiledBinary } from "./version.ts"
+
+const SOURCE_HELPER = join(import.meta.dir, "../native/mehen-se/build/mehen-se")
 
 export type DeviceKey = {
   backend: Backend
@@ -79,11 +84,38 @@ function missingHelper(): CliError {
   })
 }
 
-// The helper this process runs: MEHEN_SE_PATH when set,
-// outside a release build, and nothing else; otherwise the embedded helper,
-// extracted into the resolved config root's bin/ (never a slot's), or null.
+// Locally built helper when running from a source checkout on macOS: accepted
+// only if it is a real regular file owned by this user or root, closed to
+// group/world writes, and executable. Shared by helperFor and observedHelper
+// so enrol, status and doctor stay symmetric.
+export function sourceHelperIfSafe(
+  path: string = SOURCE_HELPER,
+  platform: NodeJS.Platform = process.platform,
+  compiled: boolean = isCompiledBinary(),
+): string | null {
+  if (compiled || platform !== "darwin") return null
+  try {
+    const st = lstatSync(path)
+    const uid = userInfo().uid
+    if (st.isSymbolicLink() || !st.isFile()) return null
+    if (st.uid !== uid && st.uid !== 0) return null
+    if ((st.mode & 0o022) !== 0) return null
+    accessSync(path, constants.X_OK)
+    return path
+  } catch {
+    return null
+  }
+}
+
+// The helper this process runs: MEHEN_SE_PATH when set, outside a release
+// build, and nothing else; otherwise the embedded helper, extracted into the
+// resolved config root's bin/ (never a slot's); or, when running from source
+// on macOS, the locally built native/mehen-se/build/mehen-se (matching serve.ts).
 async function helperFor(env: Env): Promise<string | null> {
-  return ensureHelper(env, helperOverride(env) ? "" : resolveHome(env).root)
+  const override = helperOverride(env)
+  const found = await ensureHelper(env, override ? "" : resolveHome(env).root)
+  if (found || override) return found
+  return sourceHelperIfSafe()
 }
 
 async function requireHelper(env: Env): Promise<string> {
@@ -98,9 +130,11 @@ function enclaveBlocked(): CliError {
   return new CliError("not_available", "The Secure Enclave helper is here, but this process cannot reach the Secure Enclave, so no key was made.", { say: ENCLAVE_BLOCKED_SAY })
 }
 
-// The Secure Enclave on Apple silicon when the helper works; software where
-// there is no helper (a development build) or no enclave. A helper that is
-// present but cannot reach the enclave refuses rather than fall back.
+// The Secure Enclave on macOS when the helper works (Apple silicon and Intel
+// T2 Macs, matching apps/local custody); software where there is no helper
+// (a development build) or on non-T2 Intel Macs. On Apple silicon, a present
+// helper that cannot reach the enclave refuses rather than falling back so a
+// seatbelt sandbox never silently creates a key on disk.
 export async function chooseBackend(requested: Backend | null, env: Env, host: { platform: NodeJS.Platform; arch: string } = process): Promise<Backend> {
   if (requested === "software") return "software"
   if (requested === "secure-enclave") {
@@ -108,10 +142,13 @@ export async function chooseBackend(requested: Backend | null, env: Env, host: {
     if (!(await helperAvailable(helper))) throw missingHelper()
     return "secure-enclave"
   }
-  if (host.platform !== "darwin" || host.arch !== "arm64") return "software"
+  if (host.platform !== "darwin") return "software"
   const helper = await helperFor(env)
   if (!helper) return "software"
-  if (!(await helperAvailable(helper))) throw enclaveBlocked()
+  if (!(await helperAvailable(helper))) {
+    if (host.arch === "arm64") throw enclaveBlocked()
+    return "software"
+  }
   return "secure-enclave"
 }
 
@@ -282,8 +319,9 @@ function helperNotPrepared(): CliError {
 }
 
 async function observedHelper(env: Env): Promise<string> {
-  const helper = await readyHelper(env, helperOverride(env) ? "" : resolveHome(env).root)
-  if (!helper) throw helperOverride(env) ? missingHelper() : helperNotPrepared()
+  const override = helperOverride(env)
+  const helper = (await readyHelper(env, override ? "" : resolveHome(env).root)) ?? (override ? null : sourceHelperIfSafe())
+  if (!helper) throw override ? missingHelper() : helperNotPrepared()
   return helper
 }
 

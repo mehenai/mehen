@@ -1,27 +1,45 @@
 // The Workers rate limiting binding on one machine: a fixed window per key,
-// with the limits the hosted vault declares in wrangler.jsonc.
+// with the limits the hosted vault declares in wrangler.jsonc and a bounded
+// LRU map so high-cardinality keys cannot exhaust memory.
+
+export const DEFAULT_MAX_RATE_LIMIT_ENTRIES = 10_000
 
 export class LocalRateLimit {
   private readonly windows = new Map<string, { start: number; count: number }>()
   private readonly limitPerPeriod: number
   private readonly periodMs: number
   private readonly now: () => number
+  private readonly maxEntries: number
 
-  constructor(limit: number, periodSeconds: number, now: () => number = Date.now) {
+  constructor(limit: number, periodSeconds: number, now: () => number = Date.now, maxEntries = DEFAULT_MAX_RATE_LIMIT_ENTRIES) {
     this.limitPerPeriod = limit
     this.periodMs = periodSeconds * 1000
     this.now = now
+    this.maxEntries = maxEntries
+  }
+
+  get size(): number {
+    return this.windows.size
   }
 
   async limit({ key }: { key: string }): Promise<{ success: boolean }> {
     const now = this.now()
     const window = this.windows.get(key)
     if (!window || now - window.start >= this.periodMs) {
-      if (this.windows.size > 10_000) this.sweep(now)
+      if (window) this.windows.delete(key)
+      if (this.windows.size >= this.maxEntries) this.sweep(now)
+      while (this.windows.size >= this.maxEntries) {
+        const oldest = this.windows.keys().next().value
+        if (oldest === undefined) break
+        this.windows.delete(oldest)
+      }
       this.windows.set(key, { start: now, count: 1 })
       return { success: true }
     }
+    // Refresh recency for LRU ordering.
+    this.windows.delete(key)
     window.count++
+    this.windows.set(key, window)
     return { success: window.count <= this.limitPerPeriod }
   }
 

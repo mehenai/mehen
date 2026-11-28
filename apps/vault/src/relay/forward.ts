@@ -9,7 +9,7 @@
 // is dropped: it is free text the redactor never sees as a header.
 
 import { ITEM_HEADER, MANDATE_HEADER, POSTURE_HEADER, RULE_HEADER, UPSTREAM_HEADER } from "@mehen/protocol/api"
-import { type RedactionSecret, StreamRedactor, buildNeedles, isReadMethod, redactText } from "@mehen/protocol"
+import { type RedactionSecret, StreamRedactor, buildNeedles, isReadMethod, redactTextWithMatches } from "@mehen/protocol"
 import { VaultError } from "../http.ts"
 import { upstreamFetch } from "./upstream.ts"
 
@@ -33,11 +33,38 @@ export type RelayMaterial = {
 }
 
 export const MAX_RELAY_RESPONSE_BYTES = 32 * 1024 * 1024
+export const RELAY_UPSTREAM_TIMEOUT_MS = 30_000
 
-// RFC 9110 hop-by-hop headers, plus those that would let an upstream set
-// or read state through the vault's origin.
+// RFC 9110 hop-by-hop headers, plus headers that would let an upstream set
+// browser state, weaken vault security policies, or override cache/CORS rules
+// on the vault's origin.
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"]
-const RESPONSE_DROP = [...HOP_BY_HOP, "set-cookie", "set-cookie2", "content-length", "content-encoding"]
+const UNTRUSTED_UPSTREAM_HEADERS = [
+  "set-cookie",
+  "set-cookie2",
+  "clear-site-data",
+  "cache-control",
+  "strict-transport-security",
+  "content-security-policy",
+  "content-security-policy-report-only",
+  "x-frame-options",
+  "x-content-type-options",
+  "referrer-policy",
+  "permissions-policy",
+  "cross-origin-opener-policy",
+  "cross-origin-resource-policy",
+  "cross-origin-embedder-policy",
+  "access-control-allow-origin",
+  "access-control-allow-credentials",
+  "access-control-allow-headers",
+  "access-control-allow-methods",
+  "access-control-expose-headers",
+  "access-control-max-age",
+  "nel",
+  "report-to",
+  "reporting-endpoints",
+]
+const RESPONSE_DROP = [...HOP_BY_HOP, ...UNTRUSTED_UPSTREAM_HEADERS, "content-length", "content-encoding"]
 
 export const RELAY_ACCEPT_ENCODING = "gzip, br"
 // Sent only when the agent sent no User-Agent, since some upstreams (GitHub)
@@ -86,6 +113,10 @@ export type ForwardOptions = {
   // Called once, after the body has been streamed, with the items whose
   // value was found and scrubbed in the response.
   onEcho?: (items: string[]) => void
+  // Caller abort signal (for example, the incoming HTTP request's signal).
+  signal?: AbortSignal
+  // Outbound response-header timeout in milliseconds.
+  timeoutMs?: number
 }
 
 export async function forwardRelay(material: RelayMaterial, body: Uint8Array<ArrayBuffer> | null, options: ForwardOptions = {}): Promise<Response> {
@@ -93,21 +124,34 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
   const requestHeaders = new Headers(material.headers)
   requestHeaders.set("accept-encoding", RELAY_ACCEPT_ENCODING)
   if (!requestHeaders.has("user-agent")) requestHeaders.set("user-agent", RELAY_USER_AGENT)
+  const controller = new AbortController()
+  const onCallerAbort = () => controller.abort(options.signal?.reason)
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort(options.signal.reason)
+    else options.signal.addEventListener("abort", onCallerAbort, { once: true })
+  }
+  const timeoutMs = options.timeoutMs ?? RELAY_UPSTREAM_TIMEOUT_MS
+  const timer = setTimeout(() => controller.abort(new Error("relay upstream timeout")), timeoutMs)
   let response: Response
   try {
-    response = await upstreamFetch(new Request(material.url, { method: material.method, headers: requestHeaders, body, redirect: "manual" }))
+    response = await upstreamFetch(new Request(material.url, { method: material.method, headers: requestHeaders, body, redirect: "manual", signal: controller.signal }))
   } catch {
+    options.signal?.removeEventListener("abort", onCallerAbort)
     if (isReadMethod(material.method)) throw new VaultError("upstream_failed", `Could not reach ${host}. Nothing was changed by the vault; retry later.`, { retryAfter: 5 })
     // A write may have been sent before the connection failed.
     throw new VaultError("upstream_failed", `Could not get an answer from ${host}. The request may have reached it: check whether it took effect before sending it again.`)
+  } finally {
+    clearTimeout(timer)
   }
   const coding = response.headers.get("content-encoding")?.trim().toLowerCase() ?? ""
   if (coding !== "" && !DECODED_CODINGS.includes(coding)) {
+    options.signal?.removeEventListener("abort", onCallerAbort)
     await response.body?.cancel()
     throw new VaultError("upstream_failed", `${host} answered with a body in a compression the vault cannot check for leaked credentials, so it was not passed on. The request itself was sent; check its effect before retrying.`)
   }
   const declared = Number(response.headers.get("content-length") ?? "0")
   if (declared > MAX_RELAY_RESPONSE_BYTES) {
+    options.signal?.removeEventListener("abort", onCallerAbort)
     await response.body?.cancel()
     if (isReadMethod(material.method)) throw new VaultError("too_large", `The response from ${host} is larger than the relay allows (${MAX_RELAY_RESPONSE_BYTES} bytes). Ask for less, for example with a range or a page size.`)
     // The write was sent and answered: only its answer is withheld.
@@ -115,10 +159,10 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
   }
 
   const needles = buildNeedles(scrubSecrets(material.scrub))
-  const markers = material.items.map((slug) => ({ slug, marker: `[redacted:${slug}]` }))
+  const itemSet = new Set(material.items)
   const echoed = new Set<string>()
-  const noteEchoes = (text: string) => {
-    for (const m of markers) if (text.includes(m.marker)) echoed.add(m.slug)
+  const noteMatched = (labels: readonly string[]) => {
+    for (const label of labels) if (itemSet.has(label)) echoed.add(label)
   }
 
   const headers = new Headers()
@@ -126,10 +170,11 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
   for (const [name, value] of response.headers) {
     const lower = name.toLowerCase()
     if (dropped.has(lower) || lower.startsWith("mehen-")) continue
-    const clean = redactText(value, needles)
-    noteEchoes(clean)
-    headers.append(name, clean)
+    const clean = redactTextWithMatches(value, needles)
+    noteMatched(clean.matched)
+    headers.append(name, clean.text)
   }
+  headers.set("cache-control", "no-store")
   headers.set(ITEM_HEADER, headerSafe(material.label))
   if (material.rules?.length) headers.set(RULE_HEADER, material.rules.join(", "))
   if (material.postures?.length) headers.set(POSTURE_HEADER, material.postures.join(", "))
@@ -138,6 +183,7 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
 
   const upstreamBody = response.body
   if (material.method === "HEAD" || response.status === 204 || response.status === 304 || upstreamBody === null) {
+    options.signal?.removeEventListener("abort", onCallerAbort)
     await response.body?.cancel()
     if (echoed.size > 0) options.onEcho?.([...echoed])
     return new Response(null, { status: response.status, headers })
@@ -150,16 +196,17 @@ export async function forwardRelay(material: RelayMaterial, body: Uint8Array<Arr
       transform(chunk, controller) {
         seen += chunk.length
         if (seen > MAX_RELAY_RESPONSE_BYTES) {
+          options.signal?.removeEventListener("abort", onCallerAbort)
           controller.error(new Error("relay response too large"))
           return
         }
         const out = redactor.push(bytesToBinary(chunk))
-        noteEchoes(out)
         if (out.length > 0) controller.enqueue(binaryToBytes(out))
       },
       flush(controller) {
+        options.signal?.removeEventListener("abort", onCallerAbort)
         const rest = redactor.end()
-        noteEchoes(rest)
+        noteMatched(redactor.matchedLabels())
         if (rest.length > 0) controller.enqueue(binaryToBytes(rest))
         if (echoed.size > 0) options.onEcho?.([...echoed])
       },

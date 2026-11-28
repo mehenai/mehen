@@ -18,14 +18,18 @@ On the vault's machine:
 
 ```sh
 curl -fsSL https://mehen.dev/install | sh
-mehen serve --origin https://vault.example.com
+. ~/.local/bin/.mehen.env
+mehen serve --origin https://vault.example.com --trusted-proxy loopback
 ```
 
 From 0.5.0 you can install it with Homebrew instead, `brew install mehenai/tap/mehen`; it is then updated by `brew upgrade mehen`, not by itself.
 
-Use the name people will open, with no path. With `--origin`, the vault takes that name as its address and as the passkeys' site, answers only requests addressed to that name, and still listens on `127.0.0.1:7787` unless you say otherwise, so only the proxy on the same machine reaches it. `--port` changes the port, `--data` the data folder, which must be open to the vault's user alone, (by default `~/.local/share/mehen/vault` on Linux and `~/Library/Application Support/Mehen/vault` on macOS) and `--bind` the address it listens on, for a proxy on another machine.
+Use the name people will open, with no path. With `--origin`, the vault takes that name as its address and as the passkeys' site, answers only requests addressed to that name, and still listens on `127.0.0.1:7787` unless you say otherwise, so only the proxy on the same machine reaches it. `--port` changes the port, `--data` the data folder, which must be open to the vault's user alone (by default `~/.local/share/mehen/vault` on Linux and `~/Library/Application Support/Mehen/vault` on macOS), and `--bind` the address it listens on, for a proxy on another machine.
 
-`mehen serve` runs until you stop it with Ctrl-C. It prints the vault's address and data folder, and, while the vault has no account, where to find the one-time sign-up code. `--json` prints one line, `{ origin, data, bootstrap, dumpable }`, once it is listening; on Linux `dumpable` is `off` when the process has stopped other programs reading its memory.
+- `--trusted-proxy <cidr|loopback>` tells the vault which reverse-proxy addresses may supply the client's IP for rate limiting (pass `loopback` when Tailscale serve or Caddy runs on the same host, or the proxy's CIDR if it is on another host). Without it, forwarded IP headers are ignored.
+- `--custody=strict` refuses to start if hardware or keyring root-key custody (macOS Secure Enclave or Linux login keyring) is unavailable, instead of falling back to a mode `0600` `keys.json` file.
+
+`mehen serve` runs until you stop it with Ctrl-C. It prints the vault's address and data folder, and, while the vault has no account, where to find the one-time sign-up code. `--json` prints one line, `{ origin, data, bootstrap, custody, dumpable }`, once it is listening; `custody` reports how the root key is held (`secure-enclave`, `keyring` or `file`), and on Linux `dumpable` is `off` when the process has stopped other programs reading its memory.
 
 ## 2. Put TLS in front of it
 
@@ -57,9 +61,13 @@ Description=Mehen vault
 After=network-online.target
 
 [Service]
-ExecStart=/home/you/.local/bin/mehen serve --origin https://vault.example.com
+ExecStart=/home/sam/.local/bin/mehen serve --origin https://vault.example.com --trusted-proxy loopback
 Restart=always
+RestartSec=2
 UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
 
 [Install]
 WantedBy=default.target
@@ -119,13 +127,14 @@ On each machine your agents run on, install `mehen` and enrol it in the workspac
 
 ```sh
 curl -fsSL https://mehen.dev/install | sh
+. ~/.local/bin/.mehen.env
 MEHEN_VAULT_URL=https://vault.example.com mehen enrol --workspace <slug>
 mehen wait <enr_id>
 mehen setup
 mehen guard install
 ```
 
-`mehen enrol` prints a link to the machine's page on your vault and the machine's fingerprint, and exits. Open the link, check the three groups the page shows, type the hidden one and accept with your passkey; `mehen wait` finishes once you have. The machine remembers which vault it enrolled with, so later commands need no `MEHEN_VAULT_URL`. `mehen setup` registers Mehen with the agents on that machine and `mehen guard install` adds the guard hooks ([The guard hooks](../guides/guard.md)).
+In a fresh shell, sourcing `~/.local/bin/.mehen.env` puts `~/.local/bin` on `PATH` immediately (fish users get `~/.config/fish/conf.d/mehen.fish` in new shells, or can call `~/.local/bin/mehen`). `mehen enrol` prints a link to the machine's page on your vault and the machine's fingerprint, and exits. Open the link, check the three groups the page shows, type the hidden one and accept with your passkey; `mehen wait` finishes once you have. The machine remembers which vault it enrolled with, so later commands need no `MEHEN_VAULT_URL`. `mehen setup` registers Mehen with the agents on that machine and `mehen guard install` adds the guard hooks ([The guard hooks](../guides/guard.md)).
 
 Or let the agent do it, with this prompt:
 
@@ -134,6 +143,15 @@ Follow https://docs.mehen.dev/setup.md to connect this machine to Mehen workspac
 ```
 
 A machine can be in this vault and in other vaults at once, Mehen Cloud included: it keeps one key per vault and workspace ([Several workspaces on one machine](../guides/several-workspaces.md)).
+
+## 6. Invite colleagues or family by link
+
+A self-hosted vault sends no email and has no Google sign-in, so email-bound invitations are unavailable. To share a workspace on a vault other people can reach (for example over a shared Tailscale tailnet or private network):
+
+1. Make sure at least one project exists in the workspace (open **Projects** and create one if needed).
+2. Open **People -> Invite** and create an **open guest invite link** naming at least one shared project.
+3. Send the link out of band (over a trusted chat or message). Whoever opens it creates their own passkey on your vault and joins as a pending guest.
+4. Confirm their membership with your passkey on the **People** page (or in **Needs you**). Once confirmed, an owner or admin can promote their role from guest to member, admin or owner on the **People** page.
 
 ## What changes from a vault on one machine
 

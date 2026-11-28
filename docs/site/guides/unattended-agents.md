@@ -10,7 +10,7 @@ order: 86
 
 An agent that runs overnight on a server, or that you leave working while you do something else, stops at every held request until someone approves it. A [mandate](../concepts/mandates.md) lets its machine carry on: you sign once, with your passkey, which credentials and kinds of request it may send without asking, how many a day, for how long and, if you like, only in certain hours. This guide is for the two common cases: an agent on its own server, and your own agent that you trust while you watch it.
 
-Mandates are switched on workspace by workspace, and never in a managed workspace. Where they are off, `mehen mandate` says "This workspace has no mandates: they are not switched on here, or this vault is older than them.", no ask carries `mandateCover`, and every held request asks as usual: use [standing rules](standing-rules.md) for repeated requests, or approve each one.
+Mandates are on by default in a local vault (`mehen up` or `mehen serve`), switched on workspace by workspace on Mehen Cloud, and never in a managed workspace. Where they are off, `mehen mandate` says "This workspace has no mandates: they are not switched on here, or this vault is older than them.", no ask carries `mandateCover`, and every held request asks as usual: use [standing rules](standing-rules.md) for repeated requests, or approve each one.
 
 ## Before you start
 

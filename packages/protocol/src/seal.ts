@@ -73,16 +73,31 @@ export async function seal(recipient: CryptoKey, plaintext: Bytes | string, cont
   }
 }
 
+const B64U_COORD = /^[A-Za-z0-9_-]{43}$/
+const B64U_IV = /^[A-Za-z0-9_-]{16}$/
+const B64U_CT = /^[A-Za-z0-9_-]+$/
+
 export function isSealedBox(value: unknown): value is SealedBox {
-  if (typeof value !== "object" || value === null) return false
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
   const b = value as Record<string, unknown>
   const epk = b.epk as Record<string, unknown> | undefined
-  return b.v === 1 && typeof b.iv === "string" && typeof b.ct === "string" && b.ct.length < 2_000_000 &&
-    typeof epk === "object" && epk !== null && epk.kty === "EC" && epk.crv === "P-256" &&
-    typeof epk.x === "string" && typeof epk.y === "string"
+  return b.v === 1 && typeof b.iv === "string" && B64U_IV.test(b.iv) &&
+    typeof b.ct === "string" && b.ct.length >= 22 && b.ct.length < 2_000_000 && B64U_CT.test(b.ct) &&
+    typeof epk === "object" && epk !== null && !Array.isArray(epk) && epk.kty === "EC" && epk.crv === "P-256" &&
+    typeof epk.x === "string" && B64U_COORD.test(epk.x) &&
+    typeof epk.y === "string" && B64U_COORD.test(epk.y)
 }
 
 export async function open(recipientPrivate: CryptoKey, box: SealedBox, context: string): Promise<Bytes> {
+  let iv: Bytes
+  let ct: Bytes
+  try {
+    iv = base64UrlDecode(box.iv)
+    ct = base64UrlDecode(box.ct)
+  } catch {
+    throw new Error("sealed box failed authentication")
+  }
+  if (iv.length !== 12 || ct.length < 16) throw new Error("sealed box failed authentication")
   const epk = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: box.epk.x, y: box.epk.y }, ECDH, true, [])
   const epkRaw = await exportRaw(epk)
   const shared = await crypto.subtle.deriveBits(ecdhPeer(epk), recipientPrivate, 256)
@@ -90,9 +105,9 @@ export async function open(recipientPrivate: CryptoKey, box: SealedBox, context:
   try {
     return new Uint8Array(
       await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: base64UrlDecode(box.iv), additionalData: utf8(context) },
+        { name: "AES-GCM", iv, additionalData: utf8(context) },
         key,
-        base64UrlDecode(box.ct),
+        ct,
       ),
     )
   } catch {

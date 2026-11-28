@@ -227,7 +227,8 @@ function closedPage(shell: WorkspaceShell, view: WorkspaceAdoptionView): PageInp
 export function workspaceAdoptionPage(shell: WorkspaceShell, view: WorkspaceAdoptionView, projects: readonly WorkspaceProject[], now = Date.now()): PageInput {
   if (view.status !== "open") return closedPage(shell, view)
   const slugs = new Map(projects.map((p) => [p.id, p.slug]))
-  const homes = view.items[0]?.homesAllowed ?? []
+  const homesByKey = new Map(view.items.flatMap((i) => i.homesAllowed).map((h) => [homeKey(h), h]))
+  const homes = [...homesByKey.values()]
   const labels = new Map([...homes, ...view.items.map((i) => i.home)].map((h) => [homeKey(h), belongsToWords(h, slugs)]))
   const offered = homes.map((h) => [homeKey(h), labels.get(homeKey(h)) ?? ""] as const)
   const warnings = askWarnings([...adoptionTexts(view), shell.identity.workspace.name, shell.identity.workspace.slug, ...labels.values()])

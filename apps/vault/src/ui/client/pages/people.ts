@@ -13,6 +13,7 @@ import { RESCOPE_REJECTED_WORDS, type RescopeShown, agentSetup, buildInviteTerms
 import type { ShellState } from "../shell-logic.ts"
 import { workspaceStepUp } from "../step-up.ts"
 import { CHANGED_SINCE_SHOWN, sameAction } from "../workspace-logic.ts"
+import { initList } from "./manage.ts"
 import { initPolicyRules } from "./policy-rules.ts"
 
 export type Planned = { action: WorkspaceStepUpAction }
@@ -86,6 +87,14 @@ function wireInvite(shell: ShellState): void {
       await refreshInvites(shell)
     })
   })
+  find<HTMLButtonElement>('[data-action="invite-another"]')?.addEventListener("click", () => {
+    form.reset()
+    must('[data-region="invite-made"]').hidden = true
+    form.hidden = false
+    preview()
+    refreshConfirmChoice()
+    find<HTMLInputElement | HTMLSelectElement>('[data-input="invite-email"], [data-input="invite-role"]', form)?.focus()
+  })
 }
 
 // The link just made must stay on screen, so the invitations list is read
@@ -131,7 +140,7 @@ function refreshDelegation(form: HTMLElement, button: HTMLButtonElement): () => 
     if (region) region.hidden = ticked.length === 0
     if (unknown) unknown.hidden = !blind
     list?.replaceChildren(...(slugs.length === 0 ? [el("li", null, "No whole-workspace credentials")] : slugs.map((slug) => el("li", "mono", slug))))
-    button.disabled = blind
+    button.disabled = blind || button.hasAttribute("data-keep-disabled")
   }
 }
 
@@ -206,6 +215,7 @@ function openConfirmFromHash(): void {
 }
 
 export function initPeople(_boot: Boot, shell: ShellState | null): void {
+  initList()
   if (shell === null) return
   wireInvite(shell)
   for (const select of all<HTMLSelectElement>('[data-input="member-role"]')) wireRolePicker(select)

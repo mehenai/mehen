@@ -9,7 +9,7 @@ import { VaultError, readBody } from "../http.ts"
 import { pageRead } from "../page-reads.ts"
 import { timed } from "../server-timing.ts"
 import type { Params } from "../router.ts"
-import { invokeVault } from "../vault/client.ts"
+import { invokeVault, tenantKnown, unauthenticatedDeviceError } from "../vault/client.ts"
 
 export type RequestContext = {
   request: Request
@@ -47,6 +47,7 @@ export async function deviceRequest(rc: RequestContext, limit?: number): Promise
       next: { say: "Open the link `mehen enrol` printed, sign in with your passkey and approve this machine, then retry." },
     })
   }
+  if (!(await tenantKnown(rc.env, tenant))) throw unauthenticatedDeviceError()
   const body = await readBody(rc.request, limit)
   const hash = await bodyHash(body)
   const cliVersion = cliVersionOf(rc.request.headers.get("user-agent"))

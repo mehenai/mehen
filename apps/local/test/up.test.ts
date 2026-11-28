@@ -54,7 +54,7 @@ async function* lines(stream: ReadableStream<Uint8Array>): AsyncGenerator<Line> 
 }
 
 test("from nothing to an enrolled machine, with two touches in the browser", async () => {
-  const up = Bun.spawn(["bun", CLI, "up", "--port", String(port), "--data", dataDir, "--timeout", "60", "--json"], { env, stdout: "pipe", stderr: "pipe" })
+  const up = Bun.spawn(["bun", CLI, "up", "--port", String(port), "--data", dataDir, "--timeout", "60", "--wait", "--json"], { env, stdout: "pipe", stderr: "pipe" })
   const seen: Line[] = []
   const origin = `http://localhost:${port}`
   const person = new Person(origin)
@@ -64,8 +64,8 @@ test("from nothing to an enrolled machine, with two touches in the browser", asy
     const ask = line.ask as { kind?: string; id?: string; url?: string; opened?: boolean } | undefined
     if (line.event === "ask" && ask?.kind === "signup") {
       expect(ask.opened).toBe(true)
-      // The link carries no code: the vault's start page redirects to it.
-      expect(ask.url).toBe(`${origin}/local/v1/start`)
+      // The link carries a single-use HMAC handoff token, never the raw bootstrap code.
+      expect(ask.url).toStartWith(`${origin}/local/v1/start?t=`)
       const start = await fetch(ask.url!, { redirect: "manual" })
       expect(start.status).toBe(302)
       const location = start.headers.get("location") ?? ""
@@ -100,7 +100,7 @@ test("from nothing to an enrolled machine, with two touches in the browser", asy
   expect(seen[5]).toMatchObject({ event: "agents", skipped: "source" })
   const links = (await Bun.file(opened).text()).trim().split("\n")
   expect(links).toHaveLength(2)
-  expect(links[0]).toBe(`${origin}/local/v1/start`)
+  expect(links[0]).toStartWith(`${origin}/local/v1/start?t=`)
   expect(seen.map((l) => JSON.stringify(l)).join("\n")).not.toMatch(/signup#/)
   expect(links[1]).toStartWith(`${origin}/w/home/e/`)
   // This machine is enrolled, so the home no longer offers to connect one.
@@ -163,8 +163,8 @@ test("a plain-text run that times out prints real lines and says to run it again
     const [out, err, code] = await Promise.all([new Response(up.stdout).text(), new Response(up.stderr).text(), up.exited])
     expect(code).toBe(4)
     expect(out).not.toContain("\\u000A")
-    expect(out).toContain(`Open http://localhost:${port3}/local/v1/start\nMake your passkey`)
-    expect(err).toBe(`mehen: Still waiting for a passkey and a workspace on http://localhost:${port3}/local/v1/start.\nnext: Run \`mehen up\` again when it is done; it picks up where it stopped.\n`)
+    expect(out).toMatch(new RegExp(`Open http://localhost:${port3}/local/v1/start\\?t=[A-Za-z0-9._-]+\\nMake your passkey`))
+    expect(err).toMatch(new RegExp(`^mehen: Still waiting for a passkey and a workspace on http://localhost:${port3}/local/v1/start\\?t=[A-Za-z0-9._-]+\\.\\nnext: Run \`mehen up\` again when it is done; it picks up where it stopped\\.\\n$`))
     expect(err).not.toContain("warning")
   } finally {
     await Bun.spawn(["bun", CLI, "up", "--remove", "--json"], { env: plain, stdout: "ignore", stderr: "ignore" }).exited

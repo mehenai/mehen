@@ -12,11 +12,11 @@ The vault is the same engine in every case: the same bindings, policies, approva
 
 | | On this machine (`mehen up`) | On another machine you own (`mehen serve --origin`) | Mehen Cloud (`https://app.mehen.dev`) |
 | --- | --- | --- | --- |
-| Where the keys are | In the vault's data folder on this machine, encrypted under a root key kept in the same folder | In the vault's data folder on that machine, the same way | In Mehen Cloud on Cloudflare, each workspace in its own store, encrypted under keys derived from the operator's root key |
+| Where the keys are | In the vault's data folder on this machine, with its root and seal keys sealed by the Secure Enclave on macOS, held in the login keyring on a Linux desktop, or in a mode 0600 file on headless Linux | In the vault's data folder on that machine, under the same custody (use strict custody mode to refuse a plaintext key file) | In Mehen Cloud on Cloudflare, each workspace in its own store, encrypted under keys derived from the operator's root key |
 | Who can reach the vault | This machine only, at `http://localhost:7787` | Every device that can open its https name: your tailnet or your network | Anyone on the internet; using it needs a member's passkey or an enrolled machine |
 | Who could read the stored keys | A program running as you on this machine | A program running as the vault's user on that machine | Whoever can deploy the vault's code, and the host ([the threat model](../security/threat-model.md#whoever-can-deploy-the-vault)) |
 | Where you approve | In this machine's browser | On any device that reaches it, your phone included | On any device, your phone included |
-| Backups | A daily dump of each workspace in the data folder, on the same disk: copy the folder elsewhere to survive losing it | The same, on that machine | Kept by the operator: daily dumps and 30-day point-in-time recovery |
+| Backups | A daily dump of each workspace in the data folder for same-machine recovery. **Copying the data folder alone does not survive losing a Mac or Linux desktop**: Secure Enclave and keyring keys cannot be opened on another machine. Take portable encrypted exports with [`mehen backup export`](../guides/backup.md#backing-up-a-local-vault) instead | The same: daily dumps on that machine, plus portable encrypted exports with [`mehen backup export`](../guides/backup.md#backing-up-a-local-vault) to survive losing the server | Kept by the operator: daily dumps and 30-day point-in-time recovery, plus your own [`mehen backup export`](../guides/backup.md#backing-up-a-local-vault) |
 | Price and availability | Open source, free, available now | Open source, free, available now | Invite only for now: write to [hello@mehen.dev](mailto:hello@mehen.dev) |
 
 ## What only Cloud has

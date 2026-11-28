@@ -16,7 +16,7 @@
 // with no enclave key, no keyring item and no data. Anything else without
 // its keys refuses to start, since new keys could never open what is there.
 
-import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { userInfo } from "node:os"
 import { join } from "node:path"
 import { CliError } from "../../cli/src/errors.ts"
@@ -28,7 +28,15 @@ export type VaultSecrets = { ROOT_KEYS: string; SEAL_PRIVATE_JWK: string }
 // What the choice depends on, given rather than read so a test can stand
 // in for a platform: the helper is the path `mehen serve` resolved, or null.
 // disk is how key files are written durably (a test records the order).
-export type CustodyHost = { platform: NodeJS.Platform; env: Record<string, string | undefined>; helper: string | null; disk?: Disk }
+// secretTool overrides system lookup for tests; strict refuses plaintext fallback.
+export type CustodyHost = {
+  platform: NodeJS.Platform
+  env: Record<string, string | undefined>
+  helper: string | null
+  disk?: Disk
+  secretTool?: string | null
+  strict?: boolean
+}
 
 export const KEYS_FILE = "keys.json"
 export const SEALED_FILE = "keys.sealed.json"
@@ -55,8 +63,7 @@ type KeyringMarker = { service: typeof KEYRING_SERVICE; vaultId: string }
 const VAULT_ID = /^[A-Za-z0-9_-]{16,64}$/
 
 export function writePrivate(path: string, text: string): void {
-  writeFileSync(path, text, { mode: 0o600 })
-  chmodSync(path, 0o600)
+  replaceDurably(DISK, path, text)
 }
 
 function b64url(bytes: Uint8Array): string {
@@ -65,9 +72,13 @@ function b64url(bytes: Uint8Array): string {
 
 async function freshSecrets(): Promise<VaultSecrets> {
   const root = crypto.getRandomValues(new Uint8Array(32))
-  const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair
-  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey)
-  return { ROOT_KEYS: JSON.stringify({ "1": b64url(root) }), SEAL_PRIVATE_JWK: JSON.stringify({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d }) }
+  try {
+    const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair
+    const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey)
+    return { ROOT_KEYS: JSON.stringify({ "1": b64url(root) }), SEAL_PRIVATE_JWK: JSON.stringify({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, d: jwk.d }) }
+  } finally {
+    root.fill(0)
+  }
 }
 
 function parseSecrets(text: string, where: string): VaultSecrets {
@@ -104,27 +115,59 @@ class ToolError extends Error {
 // arguments, and returns its stdout. A failure carries the first line of
 // its stderr, which never holds the secret.
 async function runTool(command: string, args: string[], stdin: string | null, env: Record<string, string | undefined>): Promise<string> {
-  const proc = Bun.spawn([command, ...args], {
-    stdin: stdin === null ? "ignore" : new TextEncoder().encode(stdin),
-    stdout: "pipe",
-    stderr: "pipe",
-    env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-    timeout: TOOL_TIMEOUT_MS,
-  })
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
-  await proc.exited
-  if (proc.signalCode || proc.exitCode !== 0) {
-    const detail = stderr.trim().split("\n")[0] || (proc.signalCode ? `killed by ${proc.signalCode}` : `exit ${proc.exitCode}`)
-    throw new ToolError(`${command.split("/").at(-1)} ${args[0]}: ${detail}`, proc.signalCode ? null : proc.exitCode, stderr)
+  const input = stdin === null ? null : new TextEncoder().encode(stdin)
+  try {
+    const proc = Bun.spawn([command, ...args], {
+      stdin: input === null ? "ignore" : input,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+      timeout: TOOL_TIMEOUT_MS,
+    })
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    await proc.exited
+    if (proc.signalCode || proc.exitCode !== 0) {
+      const detail = stderr.trim().split("\n")[0] || (proc.signalCode ? `killed by ${proc.signalCode}` : `exit ${proc.exitCode}`)
+      throw new ToolError(`${command.split("/").at(-1)} ${args[0]}: ${detail}`, proc.signalCode ? null : proc.exitCode, stderr)
+    }
+    return stdout
+  } finally {
+    input?.fill(0)
   }
-  return stdout
 }
 
-function assertPrivateFile(path: string): void {
+export function assertPrivateFile(path: string): void {
   const info = lstatSync(path, { throwIfNoEntry: false })
   if (!info) return
   if (!info.isFile() || info.uid !== userInfo().uid || (info.mode & 0o077) !== 0) {
     throw new CliError("key_insecure", `Refusing to use ${path}: it is not a private file of this user.`, { say: `Check who changed ${path}; it should be a plain file with mode 0600.` })
+  }
+}
+
+// Atomically opens a private file with O_NOFOLLOW, verifies owner and 0600
+// permissions on the opened descriptor via fstatSync, and reads from that exact
+// descriptor (eliminating check-then-read TOCTOU). Returns null on ENOENT.
+export function readPrivateFile(path: string): string | null {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
+  let fd: number
+  try {
+    fd = openSync(path, flags)
+  } catch (error) {
+    const code = (error as { code?: string }).code
+    if (code === "ENOENT") return null
+    if (code === "ELOOP") {
+      throw new CliError("key_insecure", `Refusing to use ${path}: it is not a private file of this user.`, { say: `Check who changed ${path}; it should be a plain file with mode 0600.` })
+    }
+    throw error
+  }
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.uid !== userInfo().uid || (info.mode & 0o077) !== 0) {
+      throw new CliError("key_insecure", `Refusing to use ${path}: it is not a private file of this user.`, { say: `Check who changed ${path}; it should be a plain file with mode 0600.` })
+    }
+    return readFileSync(fd, "utf8")
+  } finally {
+    closeSync(fd)
   }
 }
 
@@ -135,8 +178,9 @@ function enclaveCustodian(dataDir: string, helper: string, env: Record<string, s
     custody: "secure-enclave",
     async read() {
       assertPrivateFile(blob)
-      assertPrivateFile(sealed)
-      return runTool(helper, ["unwrap", "--key", blob], readFileSync(sealed, "utf8"), env)
+      const content = readPrivateFile(sealed)
+      if (content === null) throw new Error(`missing ${sealed}`)
+      return runTool(helper, ["unwrap", "--key", blob], content, env)
     },
     // mehen-se syncs a new blob and its directory before it prints the
     // envelope; the envelope then lands by temporary file and rename.
@@ -190,9 +234,10 @@ function keyringCustodian(dataDir: string, tool: string, env: Record<string, str
 
 function readMarker(dataDir: string): KeyringMarker {
   const path = join(dataDir, KEYRING_MARKER)
+  const raw = readPrivateFile(path)
   let value: unknown
   try {
-    value = JSON.parse(readFileSync(path, "utf8"))
+    value = raw === null ? null : JSON.parse(raw)
   } catch {
     value = null
   }
@@ -212,11 +257,42 @@ async function helperWorks(helper: string, env: Record<string, string | undefine
   }
 }
 
+const TRUSTED_SECRET_TOOL_DIRS = ["/usr/bin", "/bin", "/usr/local/bin"] as const
+
+// Resolves secret-tool strictly from trusted root-owned system directories so
+// an untrusted PATH entry can never intercept plaintext vault keys on stdin.
+function findTrustedSecretTool(): string | null {
+  for (const dir of TRUSTED_SECRET_TOOL_DIRS) {
+    let dirInfo
+    try {
+      dirInfo = statSync(dir)
+    } catch {
+      continue
+    }
+    if (!dirInfo.isDirectory() || dirInfo.uid !== 0 || (dirInfo.mode & 0o022) !== 0) continue
+    const candidate = join(dir, "secret-tool")
+    let info
+    try {
+      info = statSync(candidate)
+    } catch {
+      continue
+    }
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) !== 0) continue
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
 // The best custody this host offers, or null for keys.json.
 async function chooseCustodian(dataDir: string, host: CustodyHost, disk: Disk, vaultId: string | null): Promise<Custodian | null> {
   if (host.platform === "darwin" && host.helper !== null && (await helperWorks(host.helper, host.env))) return enclaveCustodian(dataDir, host.helper, host.env, disk)
   if (host.platform === "linux" && host.env.DBUS_SESSION_BUS_ADDRESS) {
-    const tool = Bun.which("secret-tool", { PATH: host.env.PATH ?? "" })
+    const tool = host.secretTool !== undefined ? host.secretTool : findTrustedSecretTool()
     if (tool) return keyringCustodian(dataDir, tool, host.env, disk, vaultId ?? b64url(crypto.getRandomValues(new Uint8Array(18))))
   }
   return null
@@ -226,8 +302,10 @@ async function chooseCustodian(dataDir: string, host: CustodyHost, disk: Disk, v
 function heldBy(dataDir: string): Exclude<Custody, "file"> | null {
   const sealedPath = join(dataDir, SEALED_FILE)
   const markerPath = join(dataDir, KEYRING_MARKER)
+  const keysPath = join(dataDir, KEYS_FILE)
   assertPrivateFile(sealedPath)
   assertPrivateFile(markerPath)
+  assertPrivateFile(keysPath)
   const sealed = existsSync(sealedPath)
   const keyring = existsSync(markerPath)
   if (sealed && keyring) {
@@ -298,9 +376,22 @@ async function keep(custodian: Custodian, secrets: VaultSecrets): Promise<boolea
   return false
 }
 
+function strictRefusal(dataDir: string, detail: string): CliError {
+  return new CliError("not_available", `Strict custody is enabled for ${dataDir}, and ${detail}; refusing to fall back to plaintext ${KEYS_FILE}.`, {
+    say: "Run with a reachable Secure Enclave (macOS) or unlocked login keyring with system secret-tool (Linux), or start without --custody=strict.",
+  })
+}
+
+function readKeysFile(keysPath: string): VaultSecrets {
+  const raw = readPrivateFile(keysPath)
+  if (raw === null) throw new Error(`missing ${keysPath}`)
+  return parseSecrets(raw, keysPath)
+}
+
 // data is what storedData found: the vault's own evidence that it is not new.
 export async function loadSecrets(dataDir: string, host: CustodyHost, data: string[] = []): Promise<{ secrets: VaultSecrets; custody: Custody }> {
   const disk = host.disk ?? DISK
+  const strict = host.strict === true
   const keysPath = join(dataDir, KEYS_FILE)
   const held = heldBy(dataDir)
   let custodian = await chooseCustodian(dataDir, host, disk, held === "keyring" ? readMarker(dataDir).vaultId : null)
@@ -317,15 +408,18 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
       // keys.keyring is written before the item: a move that stopped
       // between the two still has keys.json, and carries on from it.
       if (!existsSync(keysPath)) throw unreachable(held, dataDir, "the keyring has no item with the id keys.keyring names")
-      const existing = parseSecrets(readFileSync(keysPath, "utf8"), keysPath)
-      if (!(await keep(custodian, existing))) return { secrets: existing, custody: "file" }
+      const existing = readKeysFile(keysPath)
+      if (!(await keep(custodian, existing))) {
+        if (strict) throw strictRefusal(dataDir, "the keys could not be stored in hardware/keyring custody")
+        return { secrets: existing, custody: "file" }
+      }
       removeDurably(disk, keysPath)
       return { secrets: existing, custody: held }
     }
     const secrets = parseSecrets(text, CUSTODY_WORDS[held])
     // A start that stopped between moving the keys and removing keys.json.
     if (existsSync(keysPath)) {
-      if (!same(parseSecrets(readFileSync(keysPath, "utf8"), keysPath), secrets)) {
+      if (!same(readKeysFile(keysPath), secrets)) {
         throw new CliError("failed", `The vault in ${dataDir} has keys ${CUSTODY_WORDS[held]} and different keys in ${KEYS_FILE}, so it will not guess which are its own.`, {
           say: `Move ${keysPath} aside if the vault starts and opens with it gone; keep it until then.`,
         })
@@ -335,7 +429,7 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
     return { secrets, custody: held }
   }
 
-  const existing = existsSync(keysPath) ? parseSecrets(readFileSync(keysPath, "utf8"), keysPath) : null
+  const existing = existsSync(keysPath) ? readKeysFile(keysPath) : null
 
   // An item made at this path with no marker: keys.keyring was removed, or
   // belongs to a vault moved away from here. Nothing is stored beside it; a
@@ -345,7 +439,9 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
     try {
       found = await custodian.found()
     } catch (error) {
-      console.error(JSON.stringify({ at: "local.custody", custody: custodian.custody, fallback: "file", reason: error instanceof Error ? error.message : String(error) }))
+      const reason = error instanceof Error ? error.message : String(error)
+      if (strict) throw strictRefusal(dataDir, `the ${custodian.custody} check failed (${reason})`)
+      console.error(JSON.stringify({ at: "local.custody", custody: custodian.custody, fallback: "file", reason }))
       custodian = null
     }
   }
@@ -356,11 +452,14 @@ export async function loadSecrets(dataDir: string, host: CustodyHost, data: stri
     if (reasons.length > 0) throw notNew(dataDir, reasons)
   }
 
+  if (strict && !custodian) throw strictRefusal(dataDir, "neither Secure Enclave nor a trusted login keyring is available")
+
   const secrets = existing ?? (await freshSecrets())
   if (custodian && (await keep(custodian, secrets))) {
     if (existing) removeDurably(disk, keysPath)
     return { secrets, custody: custodian.custody }
   }
+  if (strict) throw strictRefusal(dataDir, "storing the keys in hardware/keyring custody failed")
   if (!existing) replaceDurably(disk, keysPath, JSON.stringify(secrets))
   return { secrets, custody: "file" }
 }

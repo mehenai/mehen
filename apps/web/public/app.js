@@ -55,17 +55,33 @@
 
   /* ---------- Copy button ---------- */
   const status = document.getElementById("copy-status");
+  let statusTimer = 0;
   document.querySelectorAll(".copy").forEach((btn) => {
     const label = btn.querySelector("span");
+    const original = (btn.dataset.label = label ? label.textContent : "Copy");
+    let btnTimer = 0;
     btn.addEventListener("click", async () => {
       // "Copied" only once the clipboard took the text; otherwise say so.
       let copied = true;
-      try { await navigator.clipboard.writeText(btn.dataset.copy); } catch (_) { copied = false; }
+      try {
+        if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("unavailable");
+        await navigator.clipboard.writeText(btn.dataset.copy);
+      } catch (_) {
+        copied = false;
+      }
       const said = copied ? "Copied" : "Could not copy. Select and copy the text instead.";
-      if (copied) btn.classList.add("done");
-      label.textContent = copied ? "Copied" : "Could not copy";
-      if (status) status.textContent = said;
-      setTimeout(() => { btn.classList.remove("done"); label.textContent = "Copy"; if (status) status.textContent = ""; }, copied ? 1600 : 4000);
+      btn.classList.toggle("done", copied);
+      if (label) label.textContent = copied ? "Copied" : "Could not copy";
+      if (status) {
+        clearTimeout(statusTimer);
+        status.textContent = "";
+        statusTimer = setTimeout(() => { status.textContent = said; }, 20);
+      }
+      clearTimeout(btnTimer);
+      btnTimer = setTimeout(() => {
+        btn.classList.remove("done");
+        if (label) label.textContent = original;
+      }, copied ? 1600 : 4000);
     });
   });
 

@@ -450,6 +450,8 @@ p {
   z-index: 20;
   margin: 0;
   padding: 6px;
+  max-height: 60vh;
+  overflow-y: auto;
   list-style: none;
   background: var(--overlay);
   border: 1px solid var(--line);
@@ -467,9 +469,31 @@ p {
 }
 
 .search-results a:hover,
-.search-results a:focus-visible {
+.search-results a:focus-visible,
+.search-results li[aria-selected="true"] a {
   background: var(--hover);
   text-decoration: none;
+}
+
+.search-results li[aria-selected="true"] a {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.search > .search-empty {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 44px;
+  z-index: 20;
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--overlay);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+  color: var(--ink-muted);
+  font-size: 13.5px;
 }
 
 .search-results strong {

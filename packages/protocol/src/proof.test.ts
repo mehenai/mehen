@@ -253,8 +253,18 @@ describe("verifyProof", () => {
   test("rejects a signature of the wrong length", async () => {
     const token = await proofFor()
     const [h, p] = token.split(".") as [string, string, string]
-    expect(await check(`${h}.${p}.${base64UrlEncode(new Uint8Array(63))}`)).toEqual({ ok: false, reason: "signature" })
-    expect(await check(`${h}.${p}.`)).toEqual({ ok: false, reason: "signature" })
+    expect(() => parseProof(`${h}.${p}.${base64UrlEncode(new Uint8Array(63))}`)).toThrow("malformed proof signature")
+    expect(() => parseProof(`${h}.${p}.${base64UrlEncode(new Uint8Array(65))}`)).toThrow("malformed proof signature")
+    expect(() => parseProof(`${h}.${p}.`)).toThrow("malformed proof signature")
+    const parsed = parseProof(token)
+    expect(
+      await verifyProof({ ...parsed, signature: new Uint8Array(63) }, device.publicKey, {
+        method: "POST",
+        url: URL_A,
+        bodyHash: await bodyHash(BODY),
+        now: NOW,
+      }),
+    ).toEqual({ ok: false, reason: "signature" })
   })
 })
 
@@ -340,6 +350,18 @@ describe("parseProof", () => {
     const token = await proofFor()
     expect(() => parseProof(`${token}${"A".repeat(8193 - token.length)}`)).toThrow("proof too large")
     expect(() => parseProof("A".repeat(100_000))).toThrow("proof too large")
+  })
+
+  test("rejects unknown header or claim keys", async () => {
+    const claims = await validClaims()
+    for (const extraHeader of [{ ...HEADER, crit: ["x"] }, { ...HEADER, jwk: device.jwk }, { ...HEADER, extra: 1 }]) {
+      const token = await signRaw(extraHeader, claims)
+      expect(() => parseProof(token)).toThrow("malformed proof header")
+    }
+    for (const extraClaims of [{ ...claims, admin: true }, { ...claims, plt: "plt_other" }]) {
+      const token = await signRaw(HEADER, extraClaims)
+      expect(() => parseProof(token)).toThrow("malformed proof claims")
+    }
   })
 })
 

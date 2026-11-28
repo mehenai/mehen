@@ -58,7 +58,7 @@ Approving creates a **grant** for that machine and that exact request, or, when 
 
 ## How often Mehen asks
 
-An owner or admin chooses, on the workspace's Settings page, how often Mehen asks a person. Where this setting is not switched on, and in a managed workspace, every workspace is at **Ask on writes**.
+An owner or admin chooses, on the workspace's Settings page, how often Mehen asks a person. This setting is on by default in a local vault (`mehen up` or `mehen serve`) and switched on per workspace on Mehen Cloud. Where it is not switched on, and in a managed workspace, every workspace is at **Ask on writes**.
 
 - **Ask on writes**, the default. A person decides every request a credential's rules hold, which for most services means its writes. Standing rules, task grants, postures and mandates apply as above.
 - **Let it work.** Nothing is asked. A held request goes through where the credential's [posture](policy.md#how-careful-a-credential-is) at trust would let it through: on a machine whose owner manages the credential's home, for a routine building route or a route nobody reviewed that a standing rule could name, on a service with a reviewed list. It reads that list as Mehen updates it, so choosing Let it work is choosing to trust Mehen's reviewed service templates as they change. A request that already carries an approval a person gave is still used. Anything else that would have asked is refused with `forbidden`, the reason and a link to the credential, and nothing waits on a person.
@@ -83,7 +83,7 @@ An ask still waiting goes stale when either credential's value or settings chang
 
 ## Deciding several together
 
-Where the vault has switched it on for the workspace, a person can decide several asks with one passkey. The asks come together in two ways:
+Deciding several asks together is on by default in a local vault (`mehen up` or `mehen serve`) and switched on per workspace on Mehen Cloud. Where it is on, a person can decide several asks with one passkey. The asks come together in two ways:
 
 - **A review group** is every open ask from one machine, one task (or none) and one credential. Needs you shows it as one row with **Review together**, and `mehen pending` prints its link for the agent.
 - **A bundle** is the held requests of one `mehen plan submit`: up to 20 writes an agent asked for at once, with its reason. The agent hands over one link and the bundle's one code.

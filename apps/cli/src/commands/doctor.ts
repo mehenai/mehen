@@ -36,6 +36,7 @@ import { type Segment, colourEnabled, segments, styler } from "../tty.ts"
 import { type SkillCopy, skillCopies } from "../setup/skills.ts"
 import { type GuardLevel, guardLevel, vaultDirs } from "../hook/index.ts"
 import { CODEX_TRUST, type GuardAgent, type GuardResult, installGuards } from "../hook/install.ts"
+import { localControlHeaders } from "../up/local-auth.ts"
 import { VERSION } from "../version.ts"
 
 export type DoctorCheckName = "home" | "migration" | "vault_url" | "on_path" | "update" | "skill" | "guard" | "reachable" | "clock" | "session" | "enrolled" | "key" | "identity" | "frozen" | "pending" | "local_vault"
@@ -124,7 +125,13 @@ const CUSTODY_MEANS: Record<string, { status: DoctorStatus; detail: (origin: str
   },
 }
 
-export async function localVaultCheck(root: string, fetcher: (request: Request) => Promise<Response>, host: KeyringHost | null = null): Promise<DoctorCheck | null> {
+export async function localVaultCheck(
+  root: string,
+  fetcher: (request: Request) => Promise<Response>,
+  hostOrPlatform: KeyringHost | NodeJS.Platform | null = null,
+): Promise<DoctorCheck | null> {
+  const host: KeyringHost | null = typeof hostOrPlatform === "object" ? hostOrPlatform : null
+  const platform: NodeJS.Platform = typeof hostOrPlatform === "string" ? hostOrPlatform : (host?.platform ?? process.platform)
   const path = join(root, LOCAL_VAULT_RECORD)
   if (!existsSync(path)) return null
   let record: { origin: string; data: string; service: string | null }
@@ -138,7 +145,7 @@ export async function localVaultCheck(root: string, fetcher: (request: Request) 
   if (!LOOPBACK_ORIGIN.test(record.origin)) return skipped("local_vault", `${path} names ${record.origin}, which is not this machine's loopback, so it was not asked.`)
   let state: Record<string, unknown>
   try {
-    const response = await fetcher(new Request(`${record.origin}/local/v1/state`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }))
+    const response = await fetcher(new Request(`${record.origin}/local/v1/state`, { headers: localControlHeaders(record.data), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }))
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     state = (await response.json()) as Record<string, unknown>
   } catch (error) {
@@ -148,8 +155,26 @@ export async function localVaultCheck(root: string, fetcher: (request: Request) 
   if (token === null || state.instance !== token) return { check: "local_vault", status: "warn", detail: `What answers at ${record.origin} is not the vault in ${record.data}, so what it says about its key is not believed.` }
   const means = typeof state.custody === "string" && Object.hasOwn(CUSTODY_MEANS, state.custody) ? CUSTODY_MEANS[state.custody] : undefined
   if (!means) return skipped("local_vault", `The local vault at ${record.origin} does not say what keeps its key; it is older than this mehen.`)
+  const vaultVersion = typeof state.version === "string" && state.version.length > 0 ? state.version : null
+  if (vaultVersion !== null && vaultVersion !== VERSION) {
+    return {
+      check: "local_vault",
+      status: "warn",
+      detail: `The local vault at ${record.origin} is running mehen ${vaultVersion}, while this CLI is ${VERSION}. ${means.detail(record.origin)}`,
+      next: { command: "mehen up --restart", say: `Run \`mehen up --restart\` so the local vault service upgrades from ${vaultVersion} to ${VERSION}.` },
+    }
+  }
   const advice = state.custody === "file" && host !== null ? keyringAdvice(host, record.service) : null
-  return { check: "local_vault", status: means.status, detail: advice === null ? means.detail(record.origin) : `${means.detail(record.origin)} ${advice}` }
+  const fileNext: NextStep | undefined =
+    state.custody === "file"
+      ? {
+          say:
+            platform === "linux"
+              ? "Install libsecret-tools (`sudo apt install libsecret-tools` or `sudo dnf install libsecret`) with a login keyring, or run the vault on a dedicated machine; then restart with `mehen up --restart`."
+              : "Use a released mehen on macOS with the Secure Enclave helper, a Linux desktop with libsecret-tools and a login keyring, or a vault on another machine.",
+        }
+      : undefined
+  return { check: "local_vault", status: means.status, detail: advice === null ? means.detail(record.origin) : `${means.detail(record.origin)} ${advice}`, ...(fileNext ? { next: fileNext } : {}) }
 }
 
 // The vault's clock from its Date header, against this machine's at the

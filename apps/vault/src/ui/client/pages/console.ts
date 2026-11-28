@@ -12,7 +12,7 @@ import { PASTED_KEY_PROBLEMS, readPastedPlatformKey, makePlatformKey, type Platf
 import { CONSOLE_ROUTES, type AdminChangeAnswer, type AdminPlatformCommand, type OperatorChangeAnswer, type OperatorCommand, adminStepUpAction, operatorStepUpAction } from "@mehen/protocol/platform-console"
 import type { PlatformLimits } from "@mehen/protocol/platform"
 import { api } from "../api.ts"
-import { type Boot, all, clearNotice, find, inputValue, must, showProblems, withBusy } from "../dom.ts"
+import { type Boot, all, clearNotice, find, inlineConfirm, inputValue, must, showProblems, withBusy } from "../dom.ts"
 import { consoleStepUp } from "../step-up.ts"
 import { type Checked, type HeldSlugs, accountIdOf, afterDaysOf, confirmOf, defaultsOf, limitsChangeOf, overlapHoursOf, reasonOf, registerNameOf, registerSlugOf, subjectOf } from "../console-logic.ts"
 
@@ -261,10 +261,11 @@ export function initOperatorPlatform(boot: Boot): void {
   for (const button of all<HTMLButtonElement>('[data-action="remove-admin"]')) {
     button.addEventListener("click", () => {
       const account = button.dataset.account ?? ""
-      if (!confirm(`Remove ${account} as an admin of ${slug}? They lose its Platforms page at once.`)) return
-      void withBusy(button, WAITING, async () => {
-        await send({ command: "remove-admin", account })
-        reload()
+      inlineConfirm(button, `Remove ${account} as an admin of ${slug}? They lose its Platforms page at once.`, "Remove admin", () => {
+        void withBusy(button, WAITING, async () => {
+          await send({ command: "remove-admin", account })
+          reload()
+        })
       })
     })
   }

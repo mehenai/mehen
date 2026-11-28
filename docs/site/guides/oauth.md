@@ -45,6 +45,12 @@ next: Ask the human for a Google OAuth client first, then run this command again
 
 `next.command` runs as printed; `--json` adds `request` (exactly the `mehen request` or `vault_request` arguments) and `setup` (`{ redirectUri, docsUrl }`).
 
+**Redirect URI for local and self-hosted vaults.** The redirect URI is always `<vault-origin>/oauth/callback`, and `mehen connect` prints the exact one for the workspace you are using:
+
+- **Local vault (`mehen up`):** `http://localhost:7787/oauth/callback` (or your chosen `--port`). Google, GitHub and Microsoft all accept `http://localhost:<port>/oauth/callback` for personal and development OAuth apps. Complete the sign-in in the browser on the same machine.
+- **Self-hosted vault (`mehen serve --origin`):** `https://<your-vault-host>/oauth/callback`. Use this when you want HTTPS callbacks or approvals from another device.
+- **Mehen Cloud:** `https://app.mehen.dev/oauth/callback`.
+
 **`--request-client`** does the chain in one process: the vault creates the client intake and the connection together; `mehen connect` prints the client's ask (its `what:` names the redirect URI), waits for it, prints the connection's ask, and with `--wait` waits for that too. `--json` prints one object per step with `step: "client"` or `step: "connect"`. When a client already exists the same command is an ordinary connect that picks it, so it is safe to always pass. `--client-tag` sets the client item's tags. Over MCP, `requestClient: true` returns the client intake's ask; call `vault_wait` for it, then `vault_connect` again with the same arguments.
 
 ## Relay, then wait

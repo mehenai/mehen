@@ -7,11 +7,12 @@
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "tsc -p packages/protocol && tsc -p packages/client && tsc -p packages/client/tsconfig.consumer.json && tsc -p packages/client/test && tsc -p apps/vault && tsc -p apps/vault/src/ui/client && tsc -p apps/cli && tsc -p apps/local && tsc -p apps/web && tsc -p apps/docs && tsc -p apps/docs/scripts && tsc -p apps/docs/src/client",
-    "test": "bun test packages/protocol packages/client apps/cli && bun run --cwd apps/vault test && bun run --cwd apps/local test",
+    "typecheck": "tsc -p packages/protocol && tsc -p packages/client && tsc -p packages/client/tsconfig.consumer.json && tsc -p packages/client/test && tsc -p apps/vault && tsc -p apps/vault/src/ui/client && tsc -p apps/cli && tsc -p apps/local && tsc -p apps/web && tsc -p apps/docs && tsc -p apps/docs/scripts && tsc -p apps/docs/src/client && tsc -p tools/ci && tsc -p tools/release",
+    "test": "bun test packages/protocol packages/client apps/cli ./tools ./deploy && bun run --cwd apps/vault build:ui && bun run --cwd apps/vault test && bun run --cwd apps/local test && bun run --cwd apps/web test && bun run --cwd apps/docs test",
     "check:web": "bun run --cwd apps/web check",
     "check:docs": "bun run --cwd apps/docs check",
-    "check:dashes": "! grep -rnP '[\\x{2013}\\x{2014}\\x{2015}\\x{2E3A}]' --include='*.ts' --include='*.md' --include='*.json' --include='*.jsonc' --include='*.toml' --include='*.html' --include='*.css' --include='*.js' --include='*.svg' --exclude-dir=node_modules ."
+    "check:dashes": "! grep -rnP '[\\x{2013}\\x{2014}\\x{2015}\\x{2E3A}]' --include='*.ts' --include='*.md' --include='*.json' --include='*.jsonc' --include='*.toml' --include='*.html' --include='*.css' --include='*.js' --include='*.svg' --exclude-dir=node_modules --exclude-dir=.wrangler --exclude-dir=dist .",
+    "install:local": "bun apps/cli/scripts/install-local.ts"
   },
   "devDependencies": {
     "@types/bun": "1.3.14",

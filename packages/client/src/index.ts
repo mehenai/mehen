@@ -4,7 +4,7 @@ export { MehenRefusal, MehenTransport, type RefusalFields, type TransportReason 
 export { type KeyFingerprint, type KeyPair, type PrivateKey, deviceSigner, exportPrivateKey, fingerprint, generateKey, importPrivateKey, workloadSigner } from "./keys.ts"
 export { type PlatformApprovalStatus, type PlatformAuditOptions, type PlatformClient, type PlatformClientOptions, type SubjectClient, createPlatformClient, platformSigner } from "./platform.ts"
 export type { ApprovalState, MachineIdentity, MachineProject, RunEnded, RunRenewed } from "./responses.ts"
-export { DEFAULT_TIMEOUT_MS, type Fetcher } from "./transport.ts"
+export { DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT_MS, type Fetcher } from "./transport.ts"
 export { CLIENT_VERSION } from "./version.ts"
 export type { ConnectCreated, ConnectStatus, ErrorCode, IntakeCreated, IntakeStatus, ItemSummary, NextStep, RunVar } from "@mehen/protocol/api"
 export type { DeviceJwk, ProofSigner } from "@mehen/protocol/proof"

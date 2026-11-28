@@ -8,6 +8,7 @@ import { type DeviceScope, type DeviceView, type Me, ModeSchema, Tag, canonicalJ
 import { fingerprintOf, fingerprintWords } from "@mehen/protocol/fingerprint"
 import { z } from "zod"
 import { VaultError } from "../../http.ts"
+import { unauthenticatedDeviceError } from "../client.ts"
 import { type Area, type DeviceAuth, type DevicePrincipal, type VaultContext, actorOf, one, rows } from "../core.ts"
 import type { DeviceCovers, DevicePolicyState } from "../services.ts"
 import { copyCliVersion } from "./device-cli-versions.ts"
@@ -237,11 +238,11 @@ function enrolCommand(ctx: VaultContext): string {
 }
 
 // Verifies a Mehen-Proof against the device table and the nonce store: the
-// tenant, a live device, its key over this exact method, URL and body,
-// the skew window, then the proof id, which is spent here. A workload's
-// proof (`wkl`) names a workload of that device and verifies against the
-// workload's own key, never the device's; only then is a workload that has
-// ended (or whose device was revoked) refused. Nonces are per signing key.
+// tenant, the signing key over this exact method, URL and body, the skew
+// window, revocation status, then the proof id, which is spent here. Both
+// device proofs and workload proofs (`wkl`) verify their signature before
+// checking revocation so an unauthenticated caller cannot probe revocation
+// state or bypass the refused-proof rate limit. Nonces are per signing key.
 export async function authenticateDevice(ctx: VaultContext, auth: DeviceAuth): Promise<DevicePrincipal> {
   let proof: ReturnType<typeof parseProof>
   try {
@@ -252,24 +253,19 @@ export async function authenticateDevice(ctx: VaultContext, auth: DeviceAuth): P
   const { claims } = proof
   if (claims.ten !== ctx.tenant) throw new VaultError("proof_invalid", "This Mehen-Proof was signed for a different vault.")
   const row = one(ctx.sql.exec<DeviceRow>("SELECT * FROM devices WHERE id = ?", claims.dev))
-  if (!row) {
-    const command = enrolCommand(ctx)
-    throw new VaultError("unauthenticated", "This machine is not enrolled in this vault.", {
-      next: { command, say: `This machine is not enrolled with the vault; run \`${command}\` and approve it in the browser.` },
-    })
-  }
+  if (!row) throw unauthenticatedDeviceError()
   const workload = claims.wkl === undefined ? null : workloadForProof(ctx, row.id, claims.wkl)
-  if (workload === null && row.revoked_at !== null) {
-    const command = enrolCommand(ctx)
-    throw new VaultError("device_revoked", "This device has been revoked. Enrol it again if it should have access.", {
-      next: { command, say: `This machine's access to the vault was revoked; run \`${command}\` and a human must approve the new enrolment.` },
-    })
-  }
   const now = ctx.now()
   const signer = workload ?? row
   const check = await verifyProof(proof, await deviceKey(ctx, signer), { method: auth.method, url: auth.url, bodyHash: auth.bodyHash, now })
   if (!check.ok) throw proofRefusal(check.reason, workload ? "workload" : "device")
   if (workload) assertWorkloadLive(ctx, row, workload)
+  else if (row.revoked_at !== null) {
+    const command = enrolCommand(ctx)
+    throw new VaultError("device_revoked", "This device has been revoked. Enrol it again if it should have access.", {
+      next: { command, say: `This machine's access to the vault was revoked; run \`${command}\` and a human must approve the new enrolment.` },
+    })
+  }
   pruneNonces(ctx, now)
   const spent = ctx.sql.exec(
     "INSERT INTO device_nonces (device, jti, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",

@@ -14,7 +14,7 @@ Mehen Cloud, at `https://app.mehen.dev`, is the same vault run for teams: shared
 
 - **An invite.** A workspace owner or admin invites you by email, and the invitation is for that one address. The link asks you to verify exactly that address, with Google or, with no Google account, with a six-digit code Mehen emails to it; neither signs you in. Where the workspace asks for a Google Workspace account for your role, the page offers only Google and says so. You then choose a name (filled in from the Google account when you used one, which you can change) and create a passkey (there is no password). If your passkey syncs through a password manager, such as iCloud Keychain or Google Password Manager, it already gets you back in if you lose this device, and you go straight on. Otherwise you save the recovery codes it gives you somewhere safe, with no second passkey prompt. You are then in the workspace straight away, unless whoever invited you chose to confirm you themselves, or invited you as an owner, in which case an owner or admin confirms your membership first. A guest may instead be invited by a link that names no email, and is always confirmed.
 - **The workspace's slug.** It is the `<slug>` in `https://app.mehen.dev/w/<slug>/`. The Connect an agent page prints it.
-- **An agent on macOS or Linux.** Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, or another client that runs a stdio MCP server. Setup time depends on your device and any provider set-up.
+- **An agent on macOS or Linux.** Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline, Zed, or another client that runs a stdio MCP server. Setup time depends on your device and any provider set-up.
 
 ## 1. Copy the prompt
 
@@ -47,13 +47,14 @@ On a machine with no `mehen`:
 
 ```sh
 curl -fsSL https://mehen.dev/install | sh
+. ~/.local/bin/.mehen.env
 mehen enrol --workspace <slug>
 mehen wait <enr_id>
 mehen setup
 mehen guard install
 ```
 
-`mehen enrol` prints the link and the fingerprint and exits; `mehen wait` finishes once you accept. `mehen guard install` adds the [guard hooks](../guides/guard.md) to Claude Code, pi, Cursor and Codex; in Codex, open `/hooks` and trust Mehen's two hooks afterwards, since Codex runs a new or changed hook only once you do. [Connect an agent to one workspace](../guides/connect-one-workspace.md) explains each step.
+In a fresh shell, sourcing `~/.local/bin/.mehen.env` puts `~/.local/bin` on `PATH` immediately (fish users get `~/.config/fish/conf.d/mehen.fish` in new shells, or can invoke `~/.local/bin/mehen` directly). `mehen enrol` prints the link and the fingerprint and exits; `mehen wait` finishes once you accept. `mehen guard install` adds the [guard hooks](../guides/guard.md) to Claude Code, pi, Cursor and Codex; in Codex, open `/hooks` and trust Mehen's two hooks afterwards, since Codex runs a new or changed hook only once you do. [Connect an agent to one workspace](../guides/connect-one-workspace.md) explains each step.
 
 ## A local vault and Cloud on one machine
 

@@ -13,6 +13,7 @@
 // whose request this page shows.
 
 import type { ApprovalBatchState, ApprovalGroupRow, ApprovalGroupView } from "@mehen/protocol/workspace"
+import { spellCardText } from "../../relay/spelling.ts"
 import { APPROVAL_TTL_MS } from "../../vault/areas/approvals.ts"
 import { approvalGroupSection } from "../../vault/areas/approvals-batch-workspace.ts"
 import { askPlace, decisionBar, warningCard } from "../ask-evidence.ts"
@@ -203,7 +204,7 @@ export function workspaceReviewPage(shell: WorkspaceShell, data: ReviewPageData)
   const codes = view.code !== null ? html`<label class="tick" data-region="group-code-tick" data-code="${view.code}"><input type="checkbox" form="decide" data-input="group-code-checked"><span>${reviewGroupCodeWords(view.code)}</span></label> ${separate}` : separate
   const denyOnly = ticked.filter((r) => approvalGroupSection(r) === "deny-only").length
   return {
-    title: `${REVIEW_TITLE}: ${m.name}`,
+    title: `${REVIEW_TITLE}: ${spellCardText(m.name)}`,
     viewer: null,
     workspace: shell,
     bar,

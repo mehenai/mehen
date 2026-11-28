@@ -6,6 +6,7 @@ import type { ApprovalGroupRow, ApprovalGroupView } from "@mehen/protocol/worksp
 import { renderDocument } from "../src/ui/layout.ts"
 import { workspaceReviewPage } from "../src/ui/pages/workspace-review.ts"
 import { GALLERY_REVIEW_GROUP } from "../src/ui/workspace-asks-gallery.ts"
+import { GALLERY_ORIGIN } from "../src/ui/shell-gallery.ts"
 import { galleryShell } from "../src/ui/workspace-projects-gallery.ts"
 import { ShellState } from "../src/ui/client/shell-logic.ts"
 import { initWorkspaceReview } from "../src/ui/client/pages/workspace-review.ts"
@@ -30,7 +31,7 @@ function bootOf(markup: string): Record<string, unknown> {
   return JSON.parse(raw.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) as Record<string, unknown>
 }
 function shell(): ShellState {
-  return new ShellState({ origin: "https://vault.test", account: "acc_4Hq9Tz2Lm7Vb1Nc8", workspace: { id: "tn_8kQw2Lm4Zp7Rt5Vx", slug: "northwind", name: "Northwind" }, pages: [], reads: [] })
+  return new ShellState({ origin: GALLERY_ORIGIN, account: "acc_4Hq9Tz2Lm7Vb1Nc8", workspace: { id: "tn_8kQw2Lm4Zp7Rt5Vx", slug: "northwind", name: "Northwind" }, pages: [], reads: [] })
 }
 const $ = (selector: string): MiniElement => {
   const found = browser!.document.querySelector(selector)
@@ -53,7 +54,7 @@ describe("Review together's code tick", () => {
       if (path.includes("/approvals/groups/")) return changed ? { status: 200, body: {} } : { status: 404, body: {} }
       if (path === PATH) return { status: 200, body: next }
       return { status: 404, body: {} }
-    }, `https://vault.test${PATH}`)
+    }, `${GALLERY_ORIGIN}${PATH}`)
     initWorkspaceReview(bootOf(first) as never, shell())
     await settle()
     const tick = $('[data-input="group-code-checked"]')
@@ -89,7 +90,7 @@ describe("Review together's code tick", () => {
       if (path.includes("/approvals/groups/")) return changed ? { status: 200, body: {} } : { status: 404, body: {} }
       if (path === PATH) return { status: 200, body: next }
       return { status: 404, body: {} }
-    }, `https://vault.test${PATH}`)
+    }, `${GALLERY_ORIGIN}${PATH}`)
     initWorkspaceReview(bootOf(first) as never, shell())
     await settle()
     const tick = $('[data-input="group-code-checked"]')

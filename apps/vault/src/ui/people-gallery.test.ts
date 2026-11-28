@@ -21,7 +21,7 @@ function page(id: string): string {
 
 // The controls a person's row offers, by data-action, for one member id.
 function actionsFor(body: string, member: string): string[] {
-  const row = new RegExp(`<li class="person" data-person="${member}">([\\s\\S]*?)</li>`).exec(body)?.[1] ?? ""
+  const row = new RegExp(`<li class="person" data-person="${member}"[^>]*>([\\s\\S]*?)</li>`).exec(body)?.[1] ?? ""
   return [...row.matchAll(/data-action="(member-[a-z-]+)"/g)].map((x) => x[1] as string).filter((a) => a !== "member-confirm-sign")
 }
 

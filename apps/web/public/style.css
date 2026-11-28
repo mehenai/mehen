@@ -62,6 +62,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 :focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 4px; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.skip { position: absolute; left: -999px; top: 8px; }
+.skip:focus { left: 8px; z-index: 30; background: var(--bone); color: var(--ink); padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); box-shadow: var(--shadow); }
 .wrap { width: min(var(--wrap), calc(100% - 48px)); margin: 0 auto; }
 .muted { color: var(--mute); }
 .small { font-size: 13px; }
@@ -235,9 +237,6 @@ h2 {
 .panel { background: var(--bone); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 18px 20px 8px; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
 .panel-head h3 { font-family: var(--serif); font-variation-settings: "opsz" 36, "SOFT" 60; font-size: 22px; display: flex; align-items: center; gap: 12px; }
-.live { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--teal); }
-.live i { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); animation: pulse 2.4s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.35; } }
 .row { display: grid; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); align-items: start; }
 .row:last-child { border-bottom: 0; }
 .row-head { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--mute); padding: 6px 0 8px; border-bottom: 1px solid var(--line); }
@@ -379,13 +378,6 @@ h2 {
 
 /* Reduced motion: everything shows its end state */
 @media (prefers-reduced-motion: reduce) {
-  .live i, .term .cursor, .log .row.new { animation: none; }
+  .term .cursor, .log .row.new { animation: none; }
   .btn, .copy { transition: none; }
 }
-
-/* 404 */
-.held-404 { position: static; width: min(360px, 100%); margin: 36px 0 0; }
-
-.setup-guide { max-width: 52rem; overflow-wrap: anywhere; line-height: 1.7; margin-block: 2rem; }
-.setup-guide pre { white-space: pre-wrap; padding: 1rem; background: var(--bg); border: 1px solid currentColor; border-radius: .5rem; }
-.setup-guide h2, .setup-guide li { margin-block: 1.5rem; }

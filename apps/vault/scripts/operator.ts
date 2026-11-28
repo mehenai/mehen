@@ -117,13 +117,82 @@ export function parseOperatorSettingArgs(argv: string[]): OperatorSettingArgs {
   if (value !== "--default" && !isDeploymentSettingValue(settingKey,value ?? "")) throw new Error(`${SETTING_USAGE}\n${settingKey} is one of ${DEPLOYMENT_SETTINGS[settingKey].values.join(", ")}.`)
   return { target: operatorTarget(database === "--remote"),key: settingKey,value: value === "--default" ? null : value as string,actor: actor as string }
 }
+// Parses JSONC (line comments, inline comments, block comments, and trailing
+// commas) in plain TypeScript so it runs identically in Bun and workerd tests.
+export function parseJsonc(config: string): unknown {
+  let noComments = ""
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < config.length; i++) {
+    const ch = config[i]!
+    const next = config[i + 1]
+    if (inString) {
+      noComments += ch
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      noComments += ch
+      continue
+    }
+    if (ch === "/" && next === "/") {
+      i += 2
+      while (i < config.length && config[i] !== "\n") i++
+      if (i < config.length) noComments += "\n"
+      continue
+    }
+    if (ch === "/" && next === "*") {
+      i += 2
+      let closed = false
+      while (i < config.length) {
+        if (config[i] === "*" && config[i + 1] === "/") {
+          i++
+          closed = true
+          break
+        }
+        i++
+      }
+      if (!closed) throw new SyntaxError("Unterminated block comment in JSONC")
+      continue
+    }
+    noComments += ch
+  }
+  let cleaned = ""
+  inString = false
+  escaped = false
+  for (let i = 0; i < noComments.length; i++) {
+    const ch = noComments[i]!
+    if (inString) {
+      cleaned += ch
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      cleaned += ch
+      continue
+    }
+    if (ch === ",") {
+      let look = i + 1
+      while (look < noComments.length && /\s/.test(noComments[look]!)) look++
+      if (noComments[look] === "}" || noComments[look] === "]") continue
+    }
+    cleaned += ch
+  }
+  return JSON.parse(cleaned) as unknown
+}
+
 // The deploy's ceiling for this database: the variable in wrangler.jsonc's
 // vars for its environment (the top level for --remote, env.local for
-// --local), or null when the file cannot be read that way. Its comments are
-// whole lines.
+// --local), or null when the file cannot be read that way.
 export function settingCeilingFromConfig(config: string,target: OperatorTarget,key: DeploymentSettingKey): string | null {
   let parsed: unknown
-  try { parsed = JSON.parse(config.split("\n").filter(line => !line.trim().startsWith("//")).join("\n")) } catch { return null }
+  try { parsed = parseJsonc(config) } catch { return null }
   const root = parsed as { vars?: Record<string,unknown>; env?: Record<string,{ vars?: Record<string,unknown> }> }
   const vars = target.kind === "remote" ? root.vars : root.env?.local?.vars
   if (typeof vars !== "object" || vars === null) return null

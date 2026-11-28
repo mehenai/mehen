@@ -15,8 +15,8 @@ generate: cli
 
 | Task | CLI | MCP tool |
 | --- | --- | --- |
-| Set up Mehen on this machine, with a local vault | `mehen up` (run it again to resume; `--remove` stops the vault) | |
-| Run a vault other machines reach | `mehen serve --origin https://<name>` | |
+| Set up Mehen on this machine, with a local vault | `mehen up` (`--json` is non-blocking by default, `--wait` blocks, `--no-wait` skips waiting; `--status`, `--restart`, `--logs --lines <n>`, `--remove`) | |
+| Run a vault other machines reach | `mehen serve --origin https://<name> [--trusted-proxy loopback] [--custody=strict]` | |
 | Keep agents away from key files | `mehen guard install`; `mehen guard block\|warn\|off` | |
 | Which workspaces is this machine in? | `mehen status` | `vault_status` |
 | Why is it not working? | `mehen doctor` | `vault_doctor` |
@@ -56,7 +56,7 @@ generate: cli
 
 The standard commands accept `--no-qr`, which turns off the terminal QR code for one run; `mehen mcp`, `mehen run`, `mehen env` and `mehen init` do not, so set `MEHEN_QR=0` when a run's approval block must not draw one. `--workspace <slug or id>` is accepted by every command, before or after it, and picks which of this machine's enrolments acts ([Several workspaces on one machine](../guides/several-workspaces.md)). `mehen run --help`, `mehen env --help` and `mehen init --help` print the usage and exit 0.
 
-`--timeout` on `wait`, `request`, `connect` and `enrol --wait` takes `0` (check once), a number of seconds, or `30s`, `10m`, `2h`, up to 24 hours. The default is 10 minutes.
+`--timeout` on `wait`, `request`, `connect`, `enrol --wait` and `push --wait` takes `0` (check once), a number of seconds, or `30s`, `10m`, `2h`, up to 24 hours. The default is 10 minutes. `mehen up --timeout <seconds>` takes whole seconds only (default 900 seconds, i.e. 15 minutes; duration suffixes such as `10m` are refused).
 
 ## Environment variables
 
@@ -77,6 +77,22 @@ The variables `mehen` reads:
 | `MEHEN_SERVICE` | `launchd`, `systemd` or `process`: how `mehen up` keeps the vault running, instead of the one it picks for this machine. |
 | `MEHEN_SERVE_PORT`, `MEHEN_SERVE_DATA` | The port and data folder for `mehen serve` and `mehen up` when `--port` and `--data` are not given. |
 | `MEHEN_SERVE_ORIGIN`, `MEHEN_SERVE_HOST` | The `--origin` and `--bind` for `mehen serve` when the flags are not given. `mehen up` ignores both: its vault is on this machine's loopback. |
+| `MEHEN_CUSTODY` | `strict` refuses falling back to plaintext `keys.json` if hardware or keyring custody is unavailable, the same as `mehen serve --custody=strict`. |
+| `MEHEN_SERVE_TRUSTED_PROXIES` | Comma-separated reverse-proxy CIDRs or `loopback` allowed to supply forwarded client IP headers, the same as `mehen serve --trusted-proxy`. |
+| `MEHEN_BACKUP_RECIPIENTS` | Comma-separated `age1...` public keys for `mehen backup snapshot` when `--recipient` is not passed. |
 | `MEHEN_RUN_STREAM_WRITES` | `1` does what `mehen run --stream-writes` does: the local relay passes every write's answer on as it comes instead of reading it in full first. Turn the program's transport retries off for those writes. |
 | `MEHEN_QR` | `0` turns the terminal QR code off; `light` or `dark` picks its colours when the terminal does not say. |
 | `NO_COLOR`, `FORCE_COLOR`, `TERM` | Colour is used only on a terminal, never with `NO_COLOR` set or `TERM=dumb`; `FORCE_COLOR` forces it on. Colour never carries meaning on its own. |
+
+The variables the installer (`https://mehen.dev/install`) reads:
+
+| Variable | Equivalent flag | Meaning |
+| --- | --- | --- |
+| `MEHEN_UP` | `--up` | `1` runs `mehen up` immediately after installing. |
+| `MEHEN_INSTALL_DIR` | `--dir <path>` | Directory to install `mehen` into (default `~/.local/bin`). |
+| `MEHEN_NO_RC` | `--no-rc` | `1` skips adding `PATH` lines to shell rc files (`~/.zshenv`, `~/.bashrc`, `~/.profile`, `~/.config/fish/conf.d/mehen.fish`). |
+| `MEHEN_VERSION` | `--version <v>` | Specific release version to install instead of `latest.json`. |
+| `MEHEN_FORCE` | `--force` | `1` reinstalls even when a verified `mehen` binary is already present. |
+| `MEHEN_QUIET` | `--quiet` | `1` suppresses progress output (keeps the final `mehen-install:` JSON receipt). |
+
+To skip ES256 manifest signature verification if `openssl` is unavailable (checksums still run; not recommended), pass the explicit `--insecure-skip-sig` flag to `install.sh` (there is intentionally no environment variable for this).

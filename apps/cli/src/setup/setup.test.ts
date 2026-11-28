@@ -11,7 +11,7 @@ import { writeEnrolmentRecord } from "../enrolment-record.ts"
 import { CliError } from "../errors.ts"
 import { activeSlotPath, pendingSlotPath } from "../home.ts"
 import { pendingLockPath, withSlotLocks } from "../slot-lock.ts"
-import { runJv } from "../testing/run-mehen.ts"
+import { runJv, safeTempBase } from "../testing/run-mehen.ts"
 import { VERSION } from "../version.ts"
 import { AGENT_TOOLSETS, printSetup, setup, setupBinary, setupCommand, setupExitCode, setupLines, setupRequest } from "./index.ts"
 import { brewPrefix } from "../testing/brew-prefix.ts"
@@ -25,8 +25,8 @@ let home: string
 // its own, never this user's real one and never the test HOME.
 let owner: string
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "mehen-setup-"))
-  owner = await mkdtemp(join(tmpdir(), "mehen-owner-"))
+  home = await mkdtemp(join(safeTempBase(), "mehen-setup-"))
+  owner = await mkdtemp(join(safeTempBase(), "mehen-owner-"))
 })
 afterEach(async () => {
   await rm(home, { recursive: true, force: true })
@@ -916,7 +916,7 @@ describe("ceiling propagation", () => {
   // Root A holds a.example/acme, root B the same id at b.example.
   // A preserved HOME must not let the launched entry open root B.
   test("a preserved HOME that would move the launched entry to another root is skipped; a MEHEN_HOME pinning it back, or --reset-env, launches in the checked root", async () => {
-    const otherHome = await mkdtemp(join(tmpdir(), "mehen-other-home-"))
+    const otherHome = await mkdtemp(join(safeTempBase(), "mehen-other-home-"))
     try {
       const tenant = "tn_shared0000001"
       const shared = (vault: string): Config => ({ vault, tenant, device: "dev_example00001", backend: "software", workspaceSlug: "acme" })
@@ -1035,7 +1035,7 @@ describe("restored originals stay inside the caller's ceiling", () => {
   const original = (env?: Record<string, string>) => JSON.stringify({ mcpServers: { mehen: { type: "stdio", command: join(home, "bin/mehen"), args: ["mcp"], ...(env ? { env } : {}) } } })
   const state = async () => readFile(statePath(), "utf8")
   test("removal from a restricted process never restores a wider, retired-variable or foreign-root original; entry, backup and ownership survive", async () => {
-    const otherHome = await mkdtemp(join(tmpdir(), "mehen-other-home-"))
+    const otherHome = await mkdtemp(join(safeTempBase(), "mehen-other-home-"))
     try {
       const cases: [string, Record<string, string>, Record<string, string> | undefined][] = [
         ["acme", { MEHEN_WORKSPACES: "acme" }, undefined],
@@ -1460,6 +1460,22 @@ describe("the skills report", () => {
     } finally {
       await chmod(join(home, ".cursor"), 0o700)
     }
+  })
+
+  test("auto-detects antigravity, windsurf, cline and zed only when present and wires their MCP configs", async () => {
+    // Empty home detects none (even binary:null agents like antigravity and cline).
+    expect((await run([], { platform: "linux" })).agents).toEqual([])
+    await mkdir(join(home, ".gemini/antigravity"), { recursive: true })
+    await mkdir(join(home, ".codeium/windsurf"), { recursive: true })
+    await mkdir(join(home, ".config/Code/User/globalStorage/saoudrizwan.claude-dev/settings"), { recursive: true })
+    await mkdir(join(home, ".config/zed"), { recursive: true })
+    const report = await run([], { platform: "linux" })
+    expect(report.agents.map((a) => a.name).sort()).toEqual(["antigravity", "cline", "gemini", "vscode", "windsurf", "zed"])
+    for (const agent of report.agents) expect(agent.mcp).toBe("added")
+    expect(JSON.parse(await readFile(join(home, ".gemini/antigravity/mcp_config.json"), "utf8"))).toMatchObject({ mcpServers: { mehen: { command: join(home, "bin/mehen"), args: ["mcp"] } } })
+    expect(JSON.parse(await readFile(join(home, ".codeium/windsurf/mcp_config.json"), "utf8"))).toMatchObject({ mcpServers: { mehen: { command: join(home, "bin/mehen"), args: ["mcp"] } } })
+    expect(JSON.parse(await readFile(join(home, ".config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"), "utf8"))).toMatchObject({ mcpServers: { mehen: { command: join(home, "bin/mehen"), args: ["mcp"] } } })
+    expect(JSON.parse(await readFile(join(home, ".config/zed/settings.json"), "utf8"))).toMatchObject({ context_servers: { mehen: { command: join(home, "bin/mehen"), args: ["mcp"] } } })
   })
 })
 

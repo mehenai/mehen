@@ -4,9 +4,11 @@
 
 import { afterEach, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { LocalD1 } from "../src/d1.ts"
 import { LocalNamespace, type LocalObjectState } from "../src/durable-objects.ts"
 import { LocalSqlStorage, statementCount } from "../src/sql-storage.ts"
 
@@ -164,4 +166,166 @@ test("an object's database files stay where the namespace keeps them", () => {
   const ns = namespace(dir)
   void ns.getByName("files")
   expect(existsSync(join(dir, "objects", "Test"))).toBe(true)
+})
+
+describe("hardened storage & durability", () => {
+  test("a 30-day alarm (> 2^31 - 1 ms) clamps setTimeout and never busy-spins", async () => {
+    Counter.fires = []
+    Counter.failFirst = 0
+    const ns = namespace(scratch())
+    const thirtyDaysOut = Date.now() + 30 * 86_400_000
+    await (ns.getByName("rule30d") as unknown as Counter).arm(thirtyDaysOut)
+    await Bun.sleep(60)
+    expect(Counter.fires).toEqual([])
+    expect(await (ns.getByName("rule30d") as unknown as Counter).next()).toBe(thirtyDaysOut)
+  })
+
+  test("blockConcurrencyWhile strictly serializes concurrent async closures in FIFO order", async () => {
+    const trace: string[] = []
+    class Serial {
+      constructor(private readonly state: LocalObjectState) {}
+      async work(label: string, ms: number): Promise<string> {
+        return this.state.blockConcurrencyWhile(async () => {
+          trace.push(`enter:${label}`)
+          await Bun.sleep(ms)
+          trace.push(`exit:${label}`)
+          return label
+        })
+      }
+    }
+    const ns = namespace(scratch(), Serial as never)
+    const obj = ns.getByName("serial") as unknown as Serial
+    const results = await Promise.all([obj.work("a", 40), obj.work("b", 10), obj.work("c", 5)])
+    expect(results).toEqual(["a", "b", "c"])
+    expect(trace).toEqual(["enter:a", "exit:a", "enter:b", "exit:b", "enter:c", "exit:c"])
+  })
+
+  test("LRU eviction bounds open SQLite handles while still waking evicted objects for due alarms", async () => {
+    Counter.fires = []
+    Counter.failFirst = 0
+    const dir = scratch()
+    const ns = new LocalNamespace<object, object>(dir, "LruTest", Counter as never, 2)
+    ns.bind({})
+    namespaces.push(ns)
+    await (ns.getByName("first") as unknown as Counter).arm(Date.now() + 120)
+    expect(ns.openCount).toBe(1)
+    await (ns.getByName("second") as unknown as Counter).next()
+    expect(ns.openCount).toBe(2)
+    // Opening a third object evicts "first" (LRU) while preserving its alarm timer.
+    await (ns.getByName("third") as unknown as Counter).next()
+    expect(ns.openCount).toBe(2)
+    await Bun.sleep(250)
+    expect(Counter.fires).toEqual(["first"])
+  })
+
+  test("D1 and DO SQLite enforce FULL synchronous, 5000ms busy_timeout, foreign_keys ON, and 0600 permissions", async () => {
+    const dir = scratch()
+    const d1Path = join(dir, "directory.sqlite")
+    const d1 = new LocalD1(d1Path)
+    expect((d1.db.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode.toLowerCase()).toBe("wal")
+    expect((d1.db.query("PRAGMA synchronous").get() as { synchronous: number }).synchronous).toBe(2)
+    expect((d1.db.query("PRAGMA busy_timeout").get() as { timeout: number }).timeout).toBe(5000)
+    expect((d1.db.query("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys).toBe(1)
+    expect(statSync(d1Path).mode & 0o777).toBe(0o600)
+    d1.db.close()
+
+    class Probe {
+      constructor(private readonly state: LocalObjectState) {}
+      async pragmas(): Promise<{ sync: number; busy: number; fk: number }> {
+        const sync = this.state.storage.sql.exec<{ synchronous: number }>("PRAGMA synchronous").one().synchronous
+        const busy = this.state.storage.sql.exec<{ timeout: number }>("PRAGMA busy_timeout").one().timeout
+        const fk = this.state.storage.sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys
+        return { sync, busy, fk }
+      }
+    }
+    const ns = namespace(dir, Probe as never)
+    expect(await (ns.getByName("p") as unknown as Probe).pragmas()).toEqual({ sync: 2, busy: 5000, fk: 1 })
+    const sqliteFiles = readdirSync(join(dir, "objects", "Test")).filter((f) => f.includes(".sqlite") && !f.endsWith(".alarm"))
+    expect(sqliteFiles.length).toBeGreaterThan(0)
+    for (const file of sqliteFiles) {
+      expect(statSync(join(dir, "objects", "Test", file)).mode & 0o777).toBe(0o600)
+    }
+  })
+
+  test("drainAndClose waits for pending waitUntil work before closing SQLite", async () => {
+    let finished = false
+    class AsyncJob {
+      constructor(private readonly state: LocalObjectState) {
+        state.storage.sql.exec("CREATE TABLE IF NOT EXISTS log (v TEXT)")
+      }
+      async kick(): Promise<void> {
+        this.state.waitUntil(
+          (async () => {
+            await Bun.sleep(40)
+            this.state.storage.sql.exec("INSERT INTO log VALUES ('done')")
+            finished = true
+          })(),
+        )
+      }
+    }
+    const ns = namespace(scratch(), AsyncJob as never)
+    await (ns.getByName("job") as unknown as AsyncJob).kick()
+    await ns.drainAndClose()
+    expect(finished).toBe(true)
+  })
+
+  test("refuses dangling symlinks at D1 sqlite/wal/shm and DO sqlite/name targets without creating symlink targets", async () => {
+    const dir = scratch()
+    const outsideTarget = join(dir, "never-create-me")
+
+    // D1 main, -wal, and -shm dangling symlinks.
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const sub = join(dir, `d1${suffix || "-main"}`)
+      mkdirSync(sub, { mode: 0o700 })
+      const d1Path = join(sub, "directory.sqlite")
+      symlinkSync(outsideTarget, `${d1Path}${suffix}`)
+      expect(() => new LocalD1(d1Path)).toThrow(/not a plain file/)
+      expect(existsSync(outsideTarget)).toBe(false)
+    }
+
+    // DO .sqlite and .name dangling symlinks.
+    for (const ext of [".sqlite", ".name"]) {
+      const sub = join(dir, `do-${ext.slice(1)}`)
+      const objDir = join(sub, "objects", "Test")
+      mkdirSync(objDir, { recursive: true, mode: 0o700 })
+      const key = createHash("sha256").update("victim-obj").digest("hex")
+      symlinkSync(outsideTarget, join(objDir, `${key}${ext}`))
+      const ns = namespace(sub)
+      await expect((ns.getByName("victim-obj") as unknown as Counter).next()).rejects.toThrow(/not a plain file/)
+      expect(existsSync(outsideTarget)).toBe(false)
+    }
+  })
+
+  test("opening an object before a resumed or evicted alarm is due preserves the alarm and fires it once", async () => {
+    // Case 1: restart -> resumeAlarms() -> RPC opens object before alarm fires.
+    Counter.fires = []
+    Counter.failFirst = 0
+    const dir1 = scratch()
+    const first = namespace(dir1)
+    await (first.getByName("restart-obj") as unknown as Counter).arm(Date.now() + 200)
+    first.close()
+    const second = namespace(dir1)
+    expect(second.resumeAlarms()).toBe(1)
+    // Open the object via RPC before the alarm is due; previously clearEvictedAlarm dropped it!
+    expect(await (second.getByName("restart-obj") as unknown as Counter).next()).not.toBeNull()
+    await Bun.sleep(380)
+    expect(Counter.fires).toEqual(["restart-obj"])
+    expect(await (second.getByName("restart-obj") as unknown as Counter).next()).toBeNull()
+
+    // Case 2: LRU eviction -> RPC re-opens evicted object before alarm fires.
+    Counter.fires = []
+    const dir2 = scratch()
+    const lru = new LocalNamespace<object, object>(dir2, "LruReopen", Counter as never, 2)
+    lru.bind({})
+    namespaces.push(lru)
+    await (lru.getByName("evicted-obj") as unknown as Counter).arm(Date.now() + 220)
+    await (lru.getByName("other-1") as unknown as Counter).next()
+    await (lru.getByName("other-2") as unknown as Counter).next() // evicts "evicted-obj"
+    expect(lru.openCount).toBe(2)
+    // Re-open "evicted-obj" via RPC before the alarm is due.
+    expect(await (lru.getByName("evicted-obj") as unknown as Counter).next()).not.toBeNull()
+    await Bun.sleep(380)
+    expect(Counter.fires).toEqual(["evicted-obj"])
+    expect(await (lru.getByName("evicted-obj") as unknown as Counter).next()).toBeNull()
+  })
 })

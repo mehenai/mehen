@@ -7,7 +7,12 @@ import { z } from "zod"
 // SealedBoxSchema.
 export const IntakeSealedBoxSchema = z.object({
   v: z.literal(1),
-  epk: z.object({ kty: z.literal("EC"), crv: z.literal("P-256"), x: z.string().max(100), y: z.string().max(100) }),
-  iv: z.string().max(100),
-  ct: z.string().max(200_000),
+  epk: z.object({
+    kty: z.literal("EC"),
+    crv: z.literal("P-256"),
+    x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    y: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  }),
+  iv: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
+  ct: z.string().regex(/^[A-Za-z0-9_-]{22,200000}$/),
 })

@@ -6,6 +6,7 @@
 // A review group's row leads to Review together (workspace-review.ts).
 
 import type { WorkspaceInboxResponse } from "@mehen/protocol/inbox"
+import { spellCardText } from "../../relay/spelling.ts"
 import { cardText, emptyState, pageHead } from "../components.ts"
 import { html } from "../html.ts"
 import { inboxRow, inboxRowOf } from "../inbox-row.ts"
@@ -25,7 +26,7 @@ export function workspacePendingPage(shell: WorkspaceShell, data: PendingPageDat
   const lead = data.viewer.role === "guest" ? "Your own machines' asks in this workspace." : "What you may decide or stop in this workspace, and your own machines' asks, soonest first."
   const empty = emptyState("check", html`Nothing is waiting for you in ${name}`, html`Everything waiting in your other workspaces is under <a href="/needs-you">Needs you</a>.`)
   return {
-    title: `Needs you in ${shell.identity.workspace.name}`,
+    title: `Needs you in ${spellCardText(shell.identity.workspace.name)}`,
     viewer: null,
     workspace: shell,
     current: "needs",

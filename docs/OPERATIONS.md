@@ -10,7 +10,7 @@ Commands run from `apps/vault` unless stated. From the repository root, run a pa
 
 ## Your deployment's identity
 
-The committed `wrangler.jsonc` files describe a deployment without naming one. Before the first deploy, fill in your own values in a copy you keep out of the repository (or in your fork's own commit, if the fork is private):
+The committed `wrangler.jsonc` files describe a deployment without naming one. Before the first deploy, copy `wrangler.jsonc` to an untracked `wrangler.prod.jsonc` (gitignored alongside `wrangler.local.jsonc`) and fill in your own values there, then pass `--config wrangler.prod.jsonc` to Wrangler commands (or keep them in your private fork's own commit):
 
 | File and key | Committed | Yours |
 | --- | --- | --- |
@@ -166,8 +166,8 @@ bun run typecheck
 bun test packages/protocol apps/cli
 bun run --cwd apps/vault test
 cd apps/vault
-bunx wrangler d1 migrations apply mehen --remote
-bunx wrangler deploy        # mehen-app; or: bun run deploy
+bunx wrangler d1 migrations apply mehen --remote --config wrangler.prod.jsonc
+bunx wrangler deploy --config wrangler.prod.jsonc --env=""    # or: bun run deploy:prod (keeps deploy identity out of git)
 ```
 
 The server suite runs in workerd with a 20 second timeout per test (`testTimeout` in `apps/vault/vitest.config.ts`), so the end-to-end scenarios survive a loaded CI host; a test that needs longer is a test to split.
@@ -208,7 +208,7 @@ The script says where the account's permission comes from now (the deployment de
 
 An account that may create them creates its workspaces on `/workspaces` (`workspace.create`, a passkey step-up) and invites everyone else from each workspace's People page: an owner or admin invites with a role, teams and project shares, an email-bound invite is proved with Google before it can be redeemed, and the membership is active once an owner or admin confirms it. An account that has lost every passkey and recovery code is recovered only by the operator's [account break-glass](#account-break-glass); no workspace role can reset another person's factors.
 
-**Enrolling the first machine.** The easiest way is the workspace's Connect an agent page: it gives the human one line to paste into their agent, which follows `https://mehen.dev/setup.md`. By hand, on the machine: `mehen enrol --workspace <slug>` prints the link and exits; `mehen wait enr_...` finishes it. The person whose machine it is opens the link (or scans the QR code; eligible deciders may also find the enrolment under Needs you), checks the words and the three fingerprint groups the page shows, when and from where the machine asked, and the scope it will get, types the hidden group from the terminal, and accepts with a passkey; a team's machine (`--team <team-slug>`) is admitted by an owner or admin instead. A link lives 60 minutes and `mehen wait` renews it in place, up to 24 hours.
+**Enrolling the first machine.** The easiest way is the workspace's Connect an agent page: it gives the human one line to paste into their agent, which follows `https://docs.mehen.dev/setup.md` (`https://mehen.dev/setup.md` still redirects there with a 301). By hand, on the machine: `mehen enrol --workspace <slug>` prints the link and exits; `mehen wait enr_...` finishes it. The person whose machine it is opens the link (or scans the QR code; eligible deciders may also find the enrolment under Needs you), checks the words and the three fingerprint groups the page shows, when and from where the machine asked, and the scope it will get, types the hidden group from the terminal, and accepts with a passkey; a team's machine (`--team <team-slug>`) is admitted by an owner or admin instead. A link lives 60 minutes and `mehen wait` renews it in place, up to 24 hours.
 
 **Connect codes.** The Connect an agent page mints a connect code for the signed-in member (`POST /api/w/:ws/connect-code`): hashed in D1, bound to that account and workspace for 24 hours, rate limited per account. An enrolment started with it is claimed for that account and lands in their Needs you; only they can accept it. Every refused code (unknown, malformed, expired, another workspace, a removed account or membership, a suspended member) answers with the same bytes after the per-address limiter (`enrol-connect:<ip>`, 20 a minute). The refusals are not constant-time: a well-formed code that still matches a suspended member's row costs one more workspace lookup before the same refusal, and a workspace that is unavailable at that moment answers with an error instead. That distinguishes a matching suspended member's code from an unknown one; it reveals no account or workspace name. Do not describe the refusal as timing-indistinguishable, and treat the per-address limit as a bound on one address, not on a distributed guesser.
 
@@ -384,7 +384,7 @@ To add them, once a release that accepts the names is out:
    ```
 
 3. To force it, raise `CLI_MINIMUM_VERSION` to the fixed version in a reviewed PR to `apps/vault/wrangler.jsonc` and deploy the vault. An installation below it that updates itself then updates in the foreground (up to 90 seconds) before it does anything else that talks to the vault, and the vault refuses anything below it with `cli_outdated` until it has updated.
-4. Know the cost first: a running `mehen mcp` on an older image answers "restart the agent" until its host restarts it, unless in-place handover is on (`HANDOVER_ENABLED` in `apps/cli/src/mcp/self-watch.ts`, off today).
+4. Know the cost first: a running `mehen mcp` on an older image switches to the new signed binary in place by default (since 0.3.15; see [Switching MCP servers in place on one machine](#switching-mcp-servers-in-place-on-one-machine) below); where handover is turned off or cannot run, it answers "restart the agent" until its host restarts it.
 5. If the release will not install somewhere (its smoke test fails on one platform, it has no binary for it, or downloads are blocked there), a machine on a later CLI tries again at most every 15 minutes. Machines already on 0.3.9 or earlier keep the old retry behaviour: every command they run launches the updater, which downloads the release again. To stop the retries, pause the release (below). If step 3 raised `CLI_MINIMUM_VERSION` to that release, lower that too, with a vault deploy: machines below it update in the foreground, and download it again, on every command that talks to the vault, and after the pause the vault still refuses them with `cli_outdated`. Where `latest.json` itself is blocked, pausing stops the downloads, but a machine on 0.3.9 or earlier never completes a check, so it keeps launching the updater on every command, each one only a cheap failed fetch, until the vault's advice is no longer above it.
 
 ### Roll back a CLI release

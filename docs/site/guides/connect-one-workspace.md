@@ -22,13 +22,16 @@ When anything fails and the error does not make the reason plain (a `proof_inval
 
 ```
 mehen doctor: 1 check failed
-  ok    home       /Users/sam/.config/mehen (default)
-  ok    migration  /Users/sam/.config/mehen uses the workspaces layout.
-  ok    vault_url  https://app.mehen.dev for a new enrolment (the default)
-  warn  session    MEHEN_SESSION is not set.
+  ok    home        /Users/sam/.config/mehen (default)
+  ok    migration   /Users/sam/.config/mehen uses the workspaces layout.
+  ok    on_path     /Users/sam/.local/bin/mehen is on PATH.
+  ok    update      mehen 0.5.0 is current; automatic updates are on.
+  ok    skill       The Mehen skill is installed and current.
+  ok    vault_url   https://app.mehen.dev for a new enrolment (the default)
+  warn  session     MEHEN_SESSION is not set.
 vault https://app.mehen.dev
-  ok    reachable  https://app.mehen.dev answers (84 ms).
-  FAIL  clock      This machine's clock is 95 s ahead of the vault; the vault refuses proofs more than 60 s off.
+  ok    reachable   https://app.mehen.dev answers (84 ms).
+  FAIL  clock       This machine's clock is 95 s ahead of the vault; the vault refuses proofs more than 60 s off.
 next: Set this machine's clock (turn on network time), then run `mehen doctor` again.
 ```
 
@@ -40,7 +43,7 @@ On a machine with no `mehen`:
 curl -fsSL https://mehen.dev/install | sh
 ```
 
-From 0.5.0 Mehen is also on Homebrew, `brew install mehenai/tap/mehen`, and a Homebrew install is updated by `brew upgrade mehen`; on npm, Mehen's packages are `@mehenai/cli` and `create-mehen` (the unscoped `mehen` package is an unrelated tool). The installer supports macOS and glibc-based Linux, including suitable WSL distributions, on arm64 and x64. Native Windows and musl-based Linux are not supported, and on a musl system it says so before fetching a binary; `curl`, `openssl`, and `shasum` or `sha256sum` are required. Before it trusts anything in the release manifest, it checks the manifest's signature against Mehen's release keys, then the binary's size and SHA-256 against that manifest. Its last line is a receipt, `mehen-install: {"v":1,"result":"installed","path":"/abs/path/mehen",...}`: use that `path` until a new shell has `mehen` on `PATH`. It writes one guarded `PATH` line for zsh and bash and gives advice for other shells, and never overwrites a file it does not own.
+From 0.5.0 Mehen is also on Homebrew, `brew install mehenai/tap/mehen`, and a Homebrew install is updated by `brew upgrade mehen`; on npm, Mehen's packages are `@mehenai/cli` and `create-mehen` (the unscoped `mehen` package is an unrelated tool). The installer supports macOS and glibc-based Linux, including suitable WSL distributions, on arm64 and x64. Native Windows and musl-based Linux are not supported, and on a musl system it says so before fetching a binary; `curl`, `openssl`, and `shasum` or `sha256sum` are required. Before it trusts anything in the release manifest, it checks the manifest's signature against Mehen's release keys, then the binary's size and SHA-256 against that manifest. Its last line is a receipt, `mehen-install: {"v":1,"result":"installed","path":"/abs/path/mehen",...}`: use that `path` until a new shell has `mehen` on `PATH`. It configures `PATH` for zsh, bash and fish (`~/.config/fish/conf.d/mehen.fish`) and gives advice for other shells, and never overwrites a file it does not own.
 
 The installer is for a machine with no `mehen` only. On a machine that has one, it says so and changes nothing unless a human forces it; an installed `mehen` verifies its own updates and refuses an older release, which the installer, with no record of earlier installs, cannot. Bring an installed one up to date with:
 
@@ -79,9 +82,10 @@ The human accepts with a passkey ([Machines](../concepts/machines.md#enrolment) 
 
 ```sh
 mehen setup --json
+mehen guard install --json
 ```
 
-It registers one `mehen` MCP server and the skill in every agent it finds, at user level, and reports each one. [Register mehen with each agent](harnesses.md) covers the options. The command line works at once; the MCP tools arrive when each agent restarts.
+`mehen setup` registers one `mehen` MCP server and the skill in every agent it finds, at user level, and reports each one. `mehen guard install` adds the [guard hooks](guard.md) to Claude Code, pi, Cursor and Codex so they stop reading `.env` and key files by accident (in Codex, open `/hooks` and trust Mehen's two hooks afterwards). [Register mehen with each agent](harnesses.md) covers the options. The command line works at once; the MCP tools arrive when each agent restarts.
 
 ## Confirm
 

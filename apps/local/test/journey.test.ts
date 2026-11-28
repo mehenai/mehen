@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { LOCAL_AUTH_HEADER, readLocalControlToken } from "../src/control-auth.ts"
 import { BOOTSTRAP_FILE, startLocalVault, type LocalVault } from "../src/host.ts"
 import { Person } from "./person.ts"
 
@@ -16,7 +17,7 @@ const FAKE_KEY = "sk-proj-localJourneyNotARealKeyAAAAAAAAAAAAAAAAAAAAAA"
 // The CLI refuses a home under a world-writable directory such as Linux's
 // /tmp; CI points TMPDIR at the runner's own.
 // keys.json, whatever this machine offers: these tests are not about custody.
-const FILE_ONLY = { custody: { platform: process.platform, env: {}, helper: null } }
+const FILE_ONLY = { custody: { platform: process.platform, env: {}, helper: null }, allowPrivateUpstream: true }
 const base = process.env.TMPDIR && process.env.TMPDIR !== "/tmp" ? tmpdir() : join(homedir(), ".cache")
 const root = mkdtempSync(join(base, "mehen-local-"))
 const dataDir = join(root, "data")
@@ -63,7 +64,9 @@ test("sign up, enrol the real CLI, store a key and relay with it", async () => {
   expect(await Bun.file(join(dataDir, BOOTSTRAP_FILE)).exists()).toBe(false)
   expect(vault.state().bootstrap).toBe(false)
   const workspace = await person.createWorkspace("local", "Local")
-  expect(await (await realFetch(`${vault.origin}/local/v1/state`)).json()).toMatchObject({ origin: vault.origin, accounts: true, bootstrap: false, workspaces: [{ slug: "local", name: "Local" }] })
+  expect(await (await realFetch(`${vault.origin}/local/v1/state`)).json()).toEqual({ ok: true, local: true })
+  const token = readLocalControlToken(dataDir)!
+  expect(await (await realFetch(`${vault.origin}/local/v1/state`, { headers: { [LOCAL_AUTH_HEADER]: token } })).json()).toMatchObject({ origin: vault.origin, accounts: true, bootstrap: false, workspaces: [{ slug: "local", name: "Local" }] })
 
   const enrol = await cli("enrol", "--workspace", "local", "--name", "journey-machine", "--json")
   expect(enrol.code).toBe(0)

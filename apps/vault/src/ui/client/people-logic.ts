@@ -149,9 +149,9 @@ const PLAIN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} .,'&()-]{0,63}$/u
 
 export function inviteMessage(workspace: { name: string; slug: string }, link: string, terms: Pick<InviteTerms, "role" | "email" | "onJoin">): string {
   const name = PLAIN_NAME.test(workspace.name) ? workspace.name : workspace.slug
-  const steps = terms.email !== null ? "verify your work Google account, create a passkey and save your recovery codes" : "create a passkey and save your recovery codes"
+  const steps = terms.email !== null ? "verify your email address, create a passkey and save your recovery codes" : "create a passkey and save your recovery codes"
   const then = inviteJoinsStraightAway(terms) ? "Then you connect your agent." : "I confirm you once you have joined, then you connect your agent."
-  return `You are invited to ${name} on Mehen, where our agents use credentials without ever seeing them. Open this link, ${steps}; it takes about three minutes. ${then} ${link}`
+  return `You are invited to ${name} on Mehen, where our agents use credentials without ever seeing them. Open this link, ${steps}. ${then} ${link}`
 }
 
 // A machine's owner as words: a person by name, or a team.
@@ -199,11 +199,12 @@ export function agentSetup(origin: string, slug: string, code: string | null = n
   if (!ORIGIN.test(origin) || !WorkspaceSlugSchema.safeParse(slug).success) return null
   if (code !== null && !CONNECT_CODE.test(code)) return null
   const withCode = code === null ? "" : ` with connect code ${code}`
+  const envPrefix = origin === "https://app.mehen.dev" ? "" : `MEHEN_VAULT_URL=${origin} `
   return {
     prompt: `Follow https://docs.mehen.dev/setup.md to connect this machine to Mehen workspace ${slug} at ${origin}${withCode}. I will approve it in my browser; never ask me for a key, password or secret.`,
     install: INSTALL_COMMAND,
     setup: SETUP_COMMAND,
-    enrol: `mehen enrol --workspace ${slug}${code === null ? "" : ` --connect ${code}`}`,
+    enrol: `${envPrefix}mehen enrol --workspace ${slug}${code === null ? "" : ` --connect ${code}`}`,
   }
 }
 

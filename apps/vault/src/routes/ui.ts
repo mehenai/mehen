@@ -13,7 +13,7 @@ import { type Route, matchPath } from "../router.ts"
 import { withPageReads } from "../page-reads.ts"
 import { NOT_FOUND_ERROR, type PageInput, SESSION_ENDED_HEADING, type Viewer, errorPage, errorPageInput, pageResponse, redirect, sessionEndedError } from "../ui/layout.ts"
 import { type Loaded, accountReadServed, apiGet, workspaceApiGet, workspaceReadServed } from "../ui/load.ts"
-import { recoverPage, recoverPasskeyPage, signinPage } from "../ui/pages/account.ts"
+import { isLocalOrigin, recoverPage, recoverPasskeyPage, signinPage } from "../ui/pages/account.ts"
 import { recoverPendingPage } from "../ui/pages/account-setup.ts"
 import { type HomeData, pickerPage, workspaceHomePage, workspaceNotFoundPage } from "../ui/pages/workspaces.ts"
 import { needsYouPage } from "../ui/pages/needs-you.ts"
@@ -359,7 +359,11 @@ export const uiRoutes: Route<Handler>[] = [
     const invite = rc.url.searchParams.get("invite")
     if (invite) return redirect(`/signup#${encodeURIComponent(invite)}`)
     const next = safeNext(rc.url.searchParams.get("next"))
-    return await currentAccountSession(rc.request,rc.env) ? redirect(next) : pageResponse(signinPage(next,rc.env.VAULT_ORIGIN))
+    if (await currentAccountSession(rc.request, rc.env)) return redirect(next)
+    const firstAccount = isLocalOrigin(rc.env.VAULT_ORIGIN)
+      ? (await rc.env.DB.prepare("SELECT 1 AS found FROM accounts LIMIT 1").first()) === null
+      : false
+    return pageResponse(signinPage(next, rc.env.VAULT_ORIGIN, { firstAccount }))
   } },
   { method: "GET", path: "/signup", handler: workspaceSignup },
   { method: "GET", path: "/recover", handler: async () => pageResponse(recoverPage(true)) },

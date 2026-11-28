@@ -37,6 +37,8 @@ function workspace(): Context {
   made.push(dir)
   const db = new Database(join(dir, "object.sqlite"), { create: true, strict: false })
   dbs.push(db)
+  db.run("PRAGMA journal_mode = WAL")
+  db.run("PRAGMA synchronous = NORMAL")
   db.run("PRAGMA foreign_keys = ON")
   db.run("PRAGMA recursive_triggers = ON")
   const alarms = { read: () => null, write: () => undefined, clear: () => undefined }

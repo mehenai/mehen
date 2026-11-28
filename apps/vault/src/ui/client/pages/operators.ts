@@ -9,7 +9,7 @@
 import { CONSOLE_ROUTES, operatorRequirementsRefusal } from "@mehen/protocol/platform-console"
 import { type OperatorCandidate, type OperatorProposalAnswer, type OperatorProposalKind, operatorAcceptStepUpAction, operatorApproveStepUpAction, operatorProposeStepUpAction } from "@mehen/protocol/operator-proposals"
 import { api } from "../api.ts"
-import { all, find, inputValue, must, showProblems, withBusy } from "../dom.ts"
+import { all, find, inlineConfirm, inputValue, must, showProblems, withBusy } from "../dom.ts"
 import { accountStepUp, consoleStepUp } from "../step-up.ts"
 
 const WAITING = "Waiting for your passkey..."
@@ -53,11 +53,18 @@ export function initProposalDecisions(reload: () => void): void {
   for (const decision of ["decline", "cancel"] as const) {
     for (const button of all<HTMLButtonElement>(`[data-action="${decision}"]`)) {
       button.addEventListener("click", () => {
-        if (!confirm(decision === "decline" ? "Decline this proposal? Nothing changes." : "Cancel your proposal? Nothing changes.")) return
-        void withBusy(button, "Sending...", async () => {
-          await api<OperatorProposalAnswer>(proposalPath(button.dataset.proposal ?? ""), { decision })
-          reload()
-        })
+        inlineConfirm(
+          button,
+          decision === "decline" ? "Decline this proposal? Nothing changes." : "Cancel your proposal? Nothing changes.",
+          decision === "decline" ? "Decline" : "Cancel proposal",
+          () => {
+            void withBusy(button, "Sending...", async () => {
+              await api<OperatorProposalAnswer>(proposalPath(button.dataset.proposal ?? ""), { decision })
+              reload()
+            })
+          },
+          "secondary",
+        )
       })
     }
   }
@@ -69,10 +76,11 @@ export function initOperatorOperators(): void {
     button.addEventListener("click", () => {
       const kind = button.dataset.kind as RoleKind
       const target = button.dataset.target ?? ""
-      if (!confirm(CONFIRM_WORDS[kind](button.dataset.name ?? target))) return
-      void withBusy(button, WAITING, async () => {
-        await propose(kind, target)
-        reload()
+      inlineConfirm(button, CONFIRM_WORDS[kind](button.dataset.name ?? target), "Confirm with passkey", () => {
+        void withBusy(button, WAITING, async () => {
+          await propose(kind, target)
+          reload()
+        })
       })
     })
   }
@@ -82,13 +90,17 @@ export function initOperatorOperators(): void {
     event.preventDefault()
     const typed = inputValue('[data-input="account"]', grant).trim()
     if (typed === "") return showProblems(["Type their account id (acc_...) or the email of their Google sign-in."])
-    void withBusy(must<HTMLButtonElement>('button[type="submit"]', grant), WAITING, async () => {
+    const submit = must<HTMLButtonElement>('button[type="submit"]', grant)
+    void withBusy(submit, "Looking up account...", async () => {
       const found = await api<OperatorCandidate>(`${CONSOLE_ROUTES.operatorAccountLookup}?q=${encodeURIComponent(typed)}`)
       if (found.operator) return showProblems([`${found.name} is an operator already.`])
       if (found.missing.length > 0) return showProblems([operatorRequirementsRefusal(found.missing, `${found.name}'s account`)])
-      if (!confirm(CONFIRM_WORDS["operator.grant"](`${found.name} (${found.account})`))) return
-      await propose("operator.grant", found.account)
-      reload()
+      inlineConfirm(submit, CONFIRM_WORDS["operator.grant"](`${found.name} (${found.account})`), "Propose with passkey", () => {
+        void withBusy(submit, WAITING, async () => {
+          await propose("operator.grant", found.account)
+          reload()
+        })
+      })
     })
   })
 }

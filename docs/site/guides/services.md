@@ -62,7 +62,7 @@ A LaunchAgent in `~/Library/LaunchAgents/dev.example.api.plist`, loaded as the u
   <string>dev.example.api</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/opt/homebrew/bin/mehen</string>
+    <string>/Users/sam/.local/bin/mehen</string>
     <string>run</string>
     <string>--service</string>
     <string>--env</string>
@@ -90,6 +90,7 @@ A LaunchAgent in `~/Library/LaunchAgents/dev.example.api.plist`, loaded as the u
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.example.api.plist
 ```
 
+- Replace `/Users/sam/.local/bin/mehen` with your installed `mehen` path (`~/.local/bin/mehen` for the install script, or `/opt/homebrew/bin/mehen` / `$(brew --prefix)/opt/mehen/bin/mehen` for Homebrew).
 - `WorkingDirectory` is the service's folder: `mehen run` finds `mehen.toml` from there.
 - `KeepAlive` starts it again after every exit, at most once every `ThrottleInterval` seconds. launchd cannot skip a restart by exit code, so a revoked machine retries every 10 seconds until someone unloads the job; watch the log for exit 6.
 - `ExitTimeOut` is how long launchd waits after its own SIGTERM before it sends SIGKILL. Keep it above the time the child needs to stop. If launchd kills `mehen` first, the child's group can outlive it until the run expires.
@@ -107,7 +108,7 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=/home/sam/code/example-api
-ExecStart=/usr/local/bin/mehen run --service --env dev -- bun run start
+ExecStart=/home/sam/.local/bin/mehen run --service --env dev -- bun run start
 Restart=always
 RestartSec=5
 RestartPreventExitStatus=5 6
@@ -123,6 +124,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now example-api
 ```
 
+- Replace `/home/sam/.local/bin/mehen` with your installed `mehen` path (`~/.local/bin/mehen` for the install script, or `$(brew --prefix)/opt/mehen/bin/mehen` for Homebrew on Linux).
 - `Restart=always` with `RestartSec=5` starts it again after a changed variable and every other stop.
 - `RestartPreventExitStatus=5 6` stops the restarts when the vault refuses by rule or no longer accepts the machine, so a revoked machine does not loop.
 - `KillMode=control-group` makes sure a stop reaches the child and anything it started, even if `mehen` is gone.

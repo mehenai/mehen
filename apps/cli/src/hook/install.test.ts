@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { runJv } from "../testing/run-mehen.ts"
+import { runJv, safeTempBase } from "../testing/run-mehen.ts"
 import { brewPrefix } from "../testing/brew-prefix.ts"
 import { CLAUDE_TOOLS, CODEX_TOOLS, CODEX_TRUST, CURSOR_WRITE_MATCHER, claudeHookCommand, claudeSettings, codexHooks, cursorHooks, installClaudeGuard, installCodexGuard, installCursorGuard, installPiGuard, ownsCommand } from "./install.ts"
 import { piExtension } from "./pi.ts"
@@ -62,7 +61,7 @@ describe("the settings", () => {
 describe("the file", () => {
   let home: string
   beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "mehen-guard-"))
+    home = await mkdtemp(join(safeTempBase(), "mehen-guard-"))
   })
   afterEach(async () => {
     await rm(home, { recursive: true, force: true })
@@ -115,7 +114,7 @@ describe("the file", () => {
 describe("a mehen Homebrew installed", () => {
   let home: string
   beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "mehen-guard-brew-"))
+    home = await mkdtemp(join(safeTempBase(), "mehen-guard-brew-"))
   })
   afterEach(async () => {
     await rm(home, { recursive: true, force: true })
@@ -139,7 +138,7 @@ describe("a mehen Homebrew installed", () => {
 describe("pi", () => {
   let home: string
   beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "mehen-guard-pi-"))
+    home = await mkdtemp(join(safeTempBase(), "mehen-guard-pi-"))
   })
   afterEach(async () => {
     await rm(home, { recursive: true, force: true })
@@ -238,7 +237,7 @@ describe("Codex's hooks.json", () => {
 describe("the Cursor and Codex files", () => {
   let home: string
   beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "mehen-guard-cc-"))
+    home = await mkdtemp(join(safeTempBase(), "mehen-guard-cc-"))
   })
   afterEach(async () => {
     await rm(home, { recursive: true, force: true })
@@ -372,7 +371,7 @@ describe("review fixes: what counts as mehen's", () => {
 describe("review fixes: the files", () => {
   let home: string
   beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "mehen-guard-fix-"))
+    home = await mkdtemp(join(safeTempBase(), "mehen-guard-fix-"))
   })
   afterEach(async () => {
     await rm(home, { recursive: true, force: true })
@@ -488,7 +487,7 @@ describe("review fixes: the files", () => {
 describe("second review: the files", () => {
   let home: string
   beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "mehen-guard-r2-"))
+    home = await mkdtemp(join(safeTempBase(), "mehen-guard-r2-"))
   })
   afterEach(async () => {
     await rm(home, { recursive: true, force: true })

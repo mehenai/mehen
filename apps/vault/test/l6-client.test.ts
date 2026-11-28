@@ -17,7 +17,7 @@ import {
   parseList,
   typedGroupState,
 } from "../src/ui/client/logic.ts"
-import { escapeHtml, html, isVaultPath, nativeAppHref, safeHref } from "../src/ui/html.ts"
+import { escapeHtml, html, isVaultPath, safeHref } from "../src/ui/html.ts"
 import { RING_DANGER_SECONDS, RING_WARN_SECONDS, ringOffset, ringState, ringText } from "../src/ui/client/countdown.ts"
 import { ringOffset as serverRingOffset } from "../src/ui/components.ts"
 import { safeNext } from "../src/ui/wording.ts"
@@ -202,9 +202,7 @@ describe("small helpers", () => {
     expect(safeHref("jeff://ask?text=try%20again")).toBe("#")
   })
 
-  it("links into a native app only from the fixed set the vault builds, never from a string", () => {
-    expect(nativeAppHref("ask-again")).toMatch(/^jeff:\/\//)
-    expect(nativeAppHref("open-app")).toBe("jeff://")
+  it("accepts only single-slash vault paths and rejects schemes or host tricks", () => {
     expect(isVaultPath("/items/x")).toBe(true)
     expect(isVaultPath("/a/apr_1?x=1#truth")).toBe(true)
     for (const bad of ["javascript:alert(1)", "jeff://ask", "//evil.example.com", "/\\evil.example.com", "https://app.mehen.dev/", "items/x", "", "/a\nb", "/a\u0000b"]) {

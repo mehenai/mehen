@@ -8,6 +8,7 @@
 import { realpathSync, rmSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { writePrivateAtomic } from "../install-state.ts"
 import { PI_EXTENSION_FILE, PI_MARKER, piExtension } from "./pi.ts"
 import { checkUnique, hasComments, insertItem, patchItem, removeItem } from "./jsonc.ts"
 import { FileChanged, atomicText, info, safePath, textFile, unchanged } from "../setup/files.ts"
@@ -181,7 +182,7 @@ export async function installClaudeGuard(options: { home: string; binary: string
       throw error
     }
     if (options.ownedFile) {
-      if (nowOwned.denyRead.length || nowOwned.denyWrite.length) await Bun.write(options.ownedFile, `${JSON.stringify({ claude: nowOwned })}\n`, { mode: 0o600 })
+      if (nowOwned.denyRead.length || nowOwned.denyWrite.length) await writePrivateAtomic(options.ownedFile, `${JSON.stringify({ claude: nowOwned })}\n`, 0o600)
       else rmSync(options.ownedFile, { force: true })
     }
   }

@@ -2,6 +2,34 @@
 // result shapes, and the migrations directory applied in order at start.
 
 import { Database, type SQLQueryBindings } from "bun:sqlite"
+import { chmodSync, lstatSync } from "node:fs"
+import { CliError } from "../../cli/src/errors.ts"
+
+export function enforcePrivateSqliteFiles(path: string): void {
+  if (path === ":memory:") return
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+    const info = lstatSync(file, { throwIfNoEntry: false })
+    if (!info) continue
+    if (!info.isFile()) {
+      throw new CliError("key_insecure", `Refusing to use ${file}: it is not a plain file.`, {
+        say: `Remove or inspect ${file}; the vault refuses symlinked database files.`,
+      })
+    }
+    if ((info.mode & 0o077) !== 0) chmodSync(file, 0o600)
+  }
+}
+
+export function assertPlainSqliteTarget(path: string): void {
+  if (path === ":memory:") return
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+    const info = lstatSync(file, { throwIfNoEntry: false })
+    if (info && !info.isFile()) {
+      throw new CliError("key_insecure", `Refusing to use ${file}: it is not a plain file.`, {
+        say: `Remove or inspect ${file}; the vault refuses symlinked database files.`,
+      })
+    }
+  }
+}
 
 type Meta = { changes: number; last_row_id: number; duration: number; rows_read: number; rows_written: number; changed_db: boolean; size_after: number }
 type Result<T> = { results: T[]; success: true; meta: Meta }
@@ -86,9 +114,13 @@ export class LocalD1 {
   readonly db: Database
 
   constructor(path: string) {
+    assertPlainSqliteTarget(path)
     this.db = new Database(path, { create: true, strict: false })
     this.db.run("PRAGMA journal_mode = WAL")
+    this.db.run("PRAGMA synchronous = FULL")
+    this.db.run("PRAGMA busy_timeout = 5000")
     this.db.run("PRAGMA foreign_keys = ON")
+    enforcePrivateSqliteFiles(path)
   }
 
   prepare(query: string): LocalD1Statement {

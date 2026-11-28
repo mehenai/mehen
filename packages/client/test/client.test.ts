@@ -78,6 +78,53 @@ describe("createClient", () => {
     expect(() => createClient({ vaultUrl: "http://localhost:8787", tenant: TENANT, signer })).not.toThrow()
     expect(() => createClient({ vaultUrl: ORIGIN, tenant: TENANT, signer, userAgent: "bad\nagent" })).toThrow(TypeError)
   })
+
+  it("refuses a malformed tenant id or invalid maxResponseBytes", async () => {
+    const signer = deviceSigner(DEVICE, (await generateKey()).privateKey)
+    for (const tenant of ["", "acme", "tn_short", "tn_../evil", "tn_has space"]) {
+      expect(() => createClient({ vaultUrl: ORIGIN, tenant, signer })).toThrow(TypeError)
+    }
+    for (const maxResponseBytes of [0, -1, 1.5, Number.POSITIVE_INFINITY]) {
+      expect(() => createClient({ vaultUrl: ORIGIN, tenant: TENANT, signer, maxResponseBytes })).toThrow(TypeError)
+    }
+  })
+
+  it("enforces maxResponseBytes on JSON routes, relay, and relayStream, and requires === '1' for Mehen-Error / Mehen-Upstream", async () => {
+    const vault = new FakeVault()
+    const device = await generateKey()
+    vault.devices.set(DEVICE, device.jwk)
+    const client = createClient({ vaultUrl: ORIGIN, tenant: TENANT, signer: deviceSigner(DEVICE, device.privateKey), fetch: vault.fetch, maxResponseBytes: 32 })
+
+    vault.on("POST /v1/relay", () => upstream(200, "x".repeat(64)))
+    const bigRelay = await caught(client.relay({ item: "openai", method: "GET", url: "https://api.openai.com/v1/models" }))
+    expect(bigRelay).toBeInstanceOf(MehenTransport)
+    expect((bigRelay as MehenTransport).reason).toBe("unexpected")
+    expect((bigRelay as MehenTransport).message).toContain("32 bytes")
+
+    const fed = fedBody()
+    vault.on("POST /v1/relay", () => upstream(200, fed.stream as unknown as Uint8Array<ArrayBuffer>))
+    const streamed = await client.relayStream({ item: "openai", method: "GET", url: "https://api.openai.com/v1/models" }, { maxResponseBytes: 8 })
+    const reader = streamed.body!.getReader()
+    const first = reader.read()
+    fed.push("12345")
+    expect(new TextDecoder().decode((await first).value)).toBe("12345")
+    const second = caught(reader.read())
+    fed.push("67890")
+    expect(await second).toBeInstanceOf(MehenTransport)
+    expect(fed.counts.cancelled).toBe(true)
+
+    vault.on("GET /v1/me", () => json(meAnswer()))
+    const bigJson = await caught(client.me())
+    expect(bigJson).toBeInstanceOf(MehenTransport)
+    expect((bigJson as MehenTransport).message).toContain("32 bytes")
+
+    const normal = createClient({ vaultUrl: ORIGIN, tenant: TENANT, signer: deviceSigner(DEVICE, device.privateKey), fetch: vault.fetch })
+    vault.on("POST /v1/relay", () => new Response("ok", { status: 200, headers: { "Mehen-Upstream": "0" } }))
+    expect(await caught(normal.relay({ item: "openai", method: "GET", url: "https://api.openai.com/v1/models" }))).toBeInstanceOf(MehenTransport)
+    vault.on("GET /v1/me", () => new Response('{"error":"forbidden","message":"no"}', { status: 403, headers: { "Mehen-Error": "0" } }))
+    const nonRefusal = await caught(normal.me())
+    expect(nonRefusal).toBeInstanceOf(MehenTransport)
+  })
 })
 
 describe("relay", () => {
