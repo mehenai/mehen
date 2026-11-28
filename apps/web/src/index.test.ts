@@ -311,9 +311,12 @@ test("the 5-tab OS-aware install picker, updated agents, comparison and diagram 
   expect(html).toContain("brew install mehenai/tap/mehen")
   expect(html).toContain("npx @mehenai/cli up")
   expect(html).toContain("ghcr.io/mehenai/mehen")
-  for (const agent of ["Antigravity", "Windsurf", "Cline", "Zed"]) {
-    expect(html, agent).toContain(`<li>${agent}</li>`)
+  for (const agent of ["Claude Code", "Codex", "Cursor", "pi", "Gemini CLI", "OpenCode", "VS Code", "Claude Desktop", "Antigravity", "Windsurf", "Cline", "Zed", "stdio MCP clients", "Cron jobs", "Enrolled CI machines"]) {
+    expect(html, agent).toMatch(new RegExp(`<li><svg class="chip-logo" viewBox="0 0 24 24" aria-hidden="true"><use href="#w-[a-z-]+"/></svg><span>${agent}</span></li>`))
   }
+  const css = await Bun.file(resolve(import.meta.dir, "../public/style.css")).text()
+  expect(css).toMatch(/\.tile-works \{[^}]*grid-template-rows: auto auto auto;/)
+  expect(css).toMatch(/\.chips \{[^}]*align-content: flex-start;/)
   expect(html).toContain('class="arch-diagram"')
   expect(html).toContain('class="compare-grid"')
   expect(html).toContain('class="deploy-grid"')
