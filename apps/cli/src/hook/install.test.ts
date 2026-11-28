@@ -72,15 +72,19 @@ describe("the file", () => {
     expect(await installClaudeGuard({ home, binary: BIN, vaultDirs: [VAULT], remove: false, dryRun: false })).toMatchObject({ status: "skipped", reason: expect.stringContaining("no ~/.claude folder") })
   })
 
-  test("added once with a backup of the original, unchanged the second time, removed cleanly", async () => {
+  test("added once with a backup of the original, preserving JSONC comments, unchanged the second time, removed cleanly", async () => {
     await mkdir(join(home, ".claude"))
     await writeFile(file(), '{\n  // mine\n  "model": "opus",\n}\n')
     expect(await installClaudeGuard({ home, binary: BIN, vaultDirs: [VAULT], remove: false, dryRun: false })).toMatchObject({ status: "added", sandbox: "off" })
     expect(await readFile(`${file()}.mehen-backup`, "utf8")).toBe('{\n  // mine\n  "model": "opus",\n}\n')
-    expect(JSON.parse(await readFile(file(), "utf8"))).toMatchObject({ model: "opus", hooks: { PreToolUse: [{ matcher: CLAUDE_TOOLS }] } })
+    const afterInstall = await readFile(file(), "utf8")
+    expect(afterInstall).toContain("// mine")
+    expect(parseJson(afterInstall)).toMatchObject({ model: "opus", hooks: { PreToolUse: [{ matcher: CLAUDE_TOOLS }] } })
     expect(await installClaudeGuard({ home, binary: BIN, vaultDirs: [VAULT], remove: false, dryRun: false })).toMatchObject({ status: "unchanged" })
     expect(await installClaudeGuard({ home, binary: BIN, vaultDirs: [VAULT], remove: true, dryRun: false })).toMatchObject({ status: "removed" })
-    expect(JSON.parse(await readFile(file(), "utf8"))).toEqual({ model: "opus" })
+    const afterRemove = await readFile(file(), "utf8")
+    expect(afterRemove).toContain("// mine")
+    expect(parseJson(afterRemove)).toEqual({ model: "opus" })
   })
 
   test("a dry run says what it would do and writes nothing", async () => {
@@ -106,7 +110,17 @@ describe("the file", () => {
     await mkdir(join(home, ".claude"))
     const result = await runJv(["guard", "install", "--json"], { HOME: home, MEHEN_SELF_EXECUTABLE: BIN })
     expect(result.code).toBe(0)
-    expect(JSON.parse(result.stdout)).toMatchObject({ agents: [{ agent: "claude-code", status: "added" }, { agent: "pi", status: "skipped" }, { agent: "cursor", status: "skipped", absent: true }, { agent: "codex", status: "skipped", absent: true }] })
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      agents: [
+        { agent: "claude-code", status: "added" },
+        { agent: "pi", status: "skipped" },
+        { agent: "cursor", status: "skipped", absent: true },
+        { agent: "codex", status: "skipped", absent: true },
+        { agent: "opencode", status: "skipped", absent: true },
+        { agent: "gemini", status: "skipped", absent: true },
+        { agent: "windsurf", status: "skipped", absent: true },
+      ],
+    })
     expect(JSON.parse(await readFile(file(), "utf8")).hooks.SessionStart[0].hooks[0].command).toBe(`${BIN} hook claude-code`)
   })
 })
@@ -310,16 +324,27 @@ describe("the Cursor and Codex files", () => {
     await mkdir(join(home, ".codex"))
     const env = { HOME: home, MEHEN_SELF_EXECUTABLE: BIN }
     const dry = await runJv(["guard", "install", "--dry-run", "--json"], env)
-    expect(JSON.parse(dry.stdout)).toMatchObject({ dryRun: true, agents: [{ agent: "claude-code" }, { agent: "pi" }, { agent: "cursor", status: "added" }, { agent: "codex", status: "added" }] })
+    expect(JSON.parse(dry.stdout)).toMatchObject({
+      dryRun: true,
+      agents: [
+        { agent: "claude-code" },
+        { agent: "pi" },
+        { agent: "cursor", status: "added" },
+        { agent: "codex", status: "added" },
+        { agent: "opencode", status: "skipped", absent: true },
+        { agent: "gemini", status: "skipped", absent: true },
+        { agent: "windsurf", status: "skipped", absent: true },
+      ],
+    })
     expect(await Bun.file(join(home, ".cursor", "hooks.json")).exists()).toBe(false)
     const human = await runJv(["guard", "install"], env)
     expect(human.stdout).toContain("cursor           guard added")
     expect(human.stdout).toContain("Open /hooks in Codex")
     expect(JSON.parse(await readFile(join(home, ".codex", "hooks.json"), "utf8")).hooks.SessionStart[0].hooks[0].command).toBe(`${BIN} hook codex`)
     const again = await runJv(["guard", "install", "--json"], env)
-    expect(JSON.parse(again.stdout).agents.slice(2).map((a: { status: string }) => a.status)).toEqual(["unchanged", "unchanged"])
+    expect(JSON.parse(again.stdout).agents.slice(2, 4).map((a: { status: string }) => a.status)).toEqual(["unchanged", "unchanged"])
     const removed = await runJv(["guard", "remove", "--json"], env)
-    expect(JSON.parse(removed.stdout).agents.slice(2).map((a: { status: string }) => a.status)).toEqual(["removed", "removed"])
+    expect(JSON.parse(removed.stdout).agents.slice(2, 4).map((a: { status: string }) => a.status)).toEqual(["removed", "removed"])
     expect(await Bun.file(join(home, ".codex", "hooks.json")).exists()).toBe(false)
   })
 })

@@ -9,6 +9,13 @@ import { type EnrolRequestedScope, type InviteEmailed, type InviteTerms, InviteT
 
 export const ROLE_LABELS: Readonly<Record<WorkspaceRole, string>> = { owner: "Owner", admin: "Admin", member: "Member", guest: "Guest" }
 
+export const ROLE_DESCRIPTIONS: Readonly<Record<WorkspaceRole, string>> = {
+  owner: "Full workspace control, including backups, settings and unfreezing.",
+  admin: "Manage people, teams, projects and workspace settings.",
+  member: "Own machines, manage personal credentials and work in shared projects.",
+  guest: "Access selected shared projects only, with every request confirmed.",
+}
+
 // Who is looking: this account's membership in the workspace, from the
 // account read. `blocked`: the account is restricted after a recovery or a
 // security change is still reaching its workspaces, so it may read, deny,

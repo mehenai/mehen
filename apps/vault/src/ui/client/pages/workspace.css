@@ -118,3 +118,7 @@ table.sources th {
   justify-content: space-between;
   gap: 12px;
 }
+
+.cred-last-used {
+  white-space: nowrap;
+}

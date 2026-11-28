@@ -127,7 +127,7 @@ describe("workspace namespace refusals", () => {
  })
  it("ships the destructive migrations in order and a fresh DO binding with workspaces enabled", () => {
   const deployed = Object.keys(import.meta.glob<string>("../migrations/*.sql", { query: "?raw", import: "default", eager: true })).map(p => p.split("/").pop()).sort()
-  expect(deployed).toEqual(["0001_directory.sql", "0002_identity.sql", "0003_enrol_group.sql", "0004_auth.sql", "0005_accounts.sql", "0006_oidc.sql", "0007_cutover.sql", "0008_needs_you.sql", "0009_requested_scope.sql", "0010_platforms.sql", "0011_platform_delete_attempts.sql", "0012_operator_console.sql", "0013_vault_backups.sql", "0014_device_cli_versions.sql", "0015_operator_proposals.sql", "0016_email_proofs.sql", "0017_account_suspension.sql", "0018_deployment_settings.sql", "0019_invite_emails.sql", "0020_enrolment_prune.sql"])
+  expect(deployed).toEqual(["0001_directory.sql", "0002_identity.sql", "0003_enrol_group.sql", "0004_auth.sql", "0005_accounts.sql", "0006_oidc.sql", "0007_cutover.sql", "0008_needs_you.sql", "0009_requested_scope.sql", "0010_platforms.sql", "0011_platform_delete_attempts.sql", "0012_operator_console.sql", "0013_vault_backups.sql", "0014_device_cli_versions.sql", "0015_operator_proposals.sql", "0016_email_proofs.sql", "0017_account_suspension.sql", "0018_deployment_settings.sql", "0019_invite_emails.sql", "0020_enrolment_prune.sql", "0021_maintenance_indexes.sql"])
   const config = Object.values(import.meta.glob<string>("../wrangler.jsonc", { query: "?raw", import: "default", eager: true }))[0]!
   expect(config).not.toContain('"class_name": "TenantVault"')
   expect(config).toContain('"deleted_classes": ["TenantVault"]')

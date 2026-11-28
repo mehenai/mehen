@@ -27,15 +27,40 @@ export type Word = {
 // The reserved words after which (( still starts an arithmetic command.
 const ARITHMETIC_AFTER = new Set(["if", "elif", "while", "until", "then", "do", "else", "!", "for", "time", "{"])
 
-// A variable whose name says it holds a key.
-export const KEY_VARIABLE = /^[A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_]*$/i
+// Standard system or generic key-name variables that do not hold credentials.
+const SAFE_KEY_VARIABLES = new Set([
+  "SSH_AUTH_SOCK",
+  "XAUTHORITY",
+  "CACHE_KEY",
+  "SORT_KEY",
+  "PRIMARY_KEY",
+  "FOREIGN_KEY",
+  "PARTITION_KEY",
+  "PUBLIC_KEY",
+  "SSH_PUBLIC_KEY",
+])
+
+// A variable whose name says it holds a key or credential: requires underscore
+// or string boundaries so $AUTHOR or $XAUTHORITY do not false-positive.
+export const KEY_VARIABLE =
+  /^(?:(?:[A-Za-z0-9_]+_)?(?:API_?KEY|ACCESS_KEY|PRIVATE_KEY|SECRET_KEY|SIGNING_KEY|MASTER_KEY|ENCRYPTION_KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|AUTH|DSN|WEBHOOK|JWT|DB_PASS|PGPASSWORD|MYSQL_PWD)(?:_[A-Za-z0-9_]+)?|DATABASE_URL|DB_URL|POSTGRES(?:QL)?_URL|REDIS_URL|MONGO(?:DB)?_URI)$/i
+
+// Bare single lowercase loop variables ($key, $token, $auth) are ordinary
+// shell iterators rather than exported credential environment variables.
+const BARE_LOWERCASE_LOOP_VAR = /^[a-z]+$/
+
+export function isKeyVariable(name: string): boolean {
+  if (SAFE_KEY_VARIABLES.has(name) || SAFE_KEY_VARIABLES.has(name.toUpperCase())) return false
+  if (BARE_LOWERCASE_LOOP_VAR.test(name)) return false
+  return KEY_VARIABLE.test(name)
+}
 
 export type Op = "start" | ";" | "&&" | "||" | "|" | "&"
 
 export type ShellNode =
   // `op` joins it to the command before, `next` to the one after; `heredoc`
   // says its input is a here-document or a here-string.
-  | { kind: "command"; words: Word[]; inputs: Word[]; op: Op; next: Op | null; heredoc: boolean }
+  | { kind: "command"; words: Word[]; inputs: Word[]; outputs?: Word[]; op: Op; next: Op | null; heredoc: boolean }
   // A subshell (a list element), or a command or process substitution
   // inside a word (`sub`): what changes inside it ends with it.
   // `process` marks a process substitution, <(...) or >(...).
@@ -99,11 +124,13 @@ class Parser {
     let op: Op = "start"
     let words: Word[] = []
     let inputs: Word[] = []
+    let outputs: Word[] = []
     let heredoc = false
     const flush = (next: Op | null = null) => {
-      if (words.length || inputs.length || heredoc) nodes.push({ kind: "command", words, inputs, op, next, heredoc })
+      if (words.length || inputs.length || outputs.length || heredoc) nodes.push({ kind: "command", words, inputs, outputs, op, next, heredoc })
       words = []
       inputs = []
+      outputs = []
       heredoc = false
     }
     const operator = (next: Op) => {
@@ -148,7 +175,7 @@ class Parser {
         } else if (this.s[this.i + 1] === ">") {
           this.i += this.s[this.i + 2] === ">" ? 3 : 2
           this.skipBlanks()
-          this.word(nodes)
+          outputs.push(this.word(nodes))
         } else {
           this.i++
           operator("&")
@@ -206,7 +233,7 @@ class Parser {
         continue
       }
       if (c === "<" || c === ">") {
-        if (this.redirect(nodes, (word) => inputs.push(word))) heredoc = true
+        if (this.redirect(nodes, (word) => inputs.push(word), (word) => outputs.push(word))) heredoc = true
         continue
       }
       const start = this.i
@@ -223,13 +250,13 @@ class Parser {
 
   // One redirection; true when it gives the command a here-document or a
   // here-string as its input.
-  private redirect(nodes: ShellNode[], input: (word: Word) => void): boolean {
+  private redirect(nodes: ShellNode[], input: (word: Word) => void, output: (word: Word) => void): boolean {
     const s = this.s
     if (s.startsWith("<<<", this.i)) {
       nodes.push({ kind: "unknown", why: "a here-string" })
       this.i += 3
       this.skipBlanks()
-      const key = this.word(nodes).vars.find((v) => KEY_VARIABLE.test(v))
+      const key = this.word(nodes).vars.find((v) => isKeyVariable(v))
       if (key) nodes.push({ kind: "unknown", why: `a here-string that expands $${key}`, runs: true })
       return true
     }
@@ -250,6 +277,7 @@ class Parser {
       return true
     }
     const reading = s[this.i] === "<"
+    const writing = s[this.i] === ">" || (reading && s[this.i + 1] === ">")
     this.i++
     if (s[this.i] === ">" || s[this.i] === "|" || s[this.i] === "&") this.i++
     this.skipBlanks()
@@ -261,6 +289,7 @@ class Parser {
     // <&3, >&2: a file descriptor, not a file.
     if (/^\d+$/.test(target.text) && s[this.i - target.text.length - 1] === "&") return false
     if (reading) input(target)
+    if (writing) output(target)
     return false
   }
 
@@ -278,7 +307,7 @@ class Parser {
         // An unquoted body expands its variables, and prints them to
         // whatever reads it.
         for (const match of line.matchAll(/\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)/g)) {
-          if (KEY_VARIABLE.test(match[1] as string)) this.pending.push({ kind: "unknown", why: `a here-document that expands $${match[1]}`, runs: true })
+          if (isKeyVariable(match[1] as string)) this.pending.push({ kind: "unknown", why: `a here-document that expands $${match[1]}`, runs: true })
         }
       }
     }

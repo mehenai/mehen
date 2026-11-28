@@ -9,7 +9,7 @@ import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, statSync
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 import { loginFiles, sourceType } from "../adopt/sources.ts"
-import { KEY_VARIABLE, type Op, type ShellNode, type Word, literal, logicalText, parseShell } from "./shell.ts"
+import { isKeyVariable, type Op, type ShellNode, type Word, literal, logicalText, parseShell } from "./shell.ts"
 import { OPTION_SPECS, own, parseOptions } from "./options.ts"
 
 export type Finding = { rule: "secret-file" | "secret-in-command" | "secret-in-write"; reason: string; path?: string }
@@ -29,12 +29,15 @@ function privateDirs(home: string, extra: string[]): string[] {
 
 // A word with * or ? in it: whether it could name a secret file, tried
 // against the names secret files have.
-const SECRET_NAMES = [".env", ".env.local", ".env.production", ".envrc", ".dev.vars", "id_rsa", "id_ed25519", "server.pem", "tls.key", "credentials", ".npmrc", ".netrc"]
+const SECRET_NAMES = [".env", ".env~", ".env.local", ".env.production", ".envrc", ".dev.vars", "id_rsa", "id_ed25519", "server.pem", "tls.key", "credentials", ".npmrc", ".netrc", "terraform.tfvars", "terraform.tfstate"]
 
-function globMatchesSecret(word: string): boolean {
+export function globMatchesSecret(word: string): boolean {
   const name = basename(word)
-  if (!/[*?]/.test(name)) return false
-  const pattern = globMatcher(name.replace(/[^*?]/g, "\\$&"))
+  if (!/[*?[]/.test(name)) return false
+  const pattern = globMatcher(name.replace(/[^*?[\]]/g, "\\$&"))
+  // Broad catch-all wildcards (*, **/*, *.*) are ordinary file-listing globs,
+  // not targeted secret reads (protected dirs like ~/.aws/* are caught by secretFile).
+  if (pattern.test("index.ts") && pattern.test("README.md")) return false
   return SECRET_NAMES.some((candidate) => pattern.test(candidate))
 }
 
@@ -124,15 +127,30 @@ function homes(home: string): string[] {
   return real && real !== home ? [home, real] : [home]
 }
 
+const EXTRA_LOGIN_PATHS = (home: string): string[] => [
+  join(home, ".codex", "auth.json"),
+  join(home, ".claude", ".credentials.json"),
+  join(home, ".local", "share", "opencode", "auth.json"),
+  join(home, ".config", "stripe", "config.toml"),
+  join(home, ".cargo", "credentials.toml"),
+  join(home, ".cargo", "credentials"),
+]
+
+const TERRAFORM_SECRET = /^(?:.*\.tfvars|terraform\.tfstate(?:\.backup)?)$/i
+const ENV_BACKUP = /^\.env(?:\.[^/]*)?~$/
+
 function classify(path: string, home: string, vaultDirs: string[], cache?: Map<string, boolean>): string | null {
   const name = basename(path)
-  if (/^\/proc\/[^/]+\/environ$/.test(path)) return "it is a process's environment, which can hold keys"
+  if (/^\/proc\/[^/]+(?:\/task\/[^/]+)?\/environ$/.test(path)) return "it is a process's environment, which can hold keys"
   if (insideVaultData(path, cache)) return "it is a Mehen vault's own data"
   if (name.endsWith(".pub")) return null
   for (const h of homes(home)) {
     for (const dir of privateDirs(h, vaultDirs)) if (under(path, dir)) return dir === join(h, ".config", "mehen") ? "it is one of Mehen's own files on this machine" : vaultDirs.includes(dir) ? "it is the vault's own data" : `it is under ${dir.replace(h, "~")}, where keys live`
     if (loginFiles(h).some((file) => file.type !== "json" && file.path === path)) return "it holds a CLI's login"
+    if (EXTRA_LOGIN_PATHS(h).includes(path)) return "it holds a CLI's login"
   }
+  if (ENV_BACKUP.test(name) && !/\.(example|sample|template)/i.test(name)) return "it is an environment backup file, which holds keys"
+  if (TERRAFORM_SECRET.test(name) && !/\.(example|sample|template)/i.test(name)) return "it is a Terraform variables or state file, which can hold keys"
   const type = sourceType(path)
   if (type === "dotenv" || type === "envrc") return "it is an environment file, which holds keys"
   if (type === "secrets-file") return "it is in a .local-secrets folder"
@@ -140,6 +158,54 @@ function classify(path: string, home: string, vaultDirs: string[], cache?: Map<s
   if (SSH_PRIVATE.test(name)) return "it is an SSH private key"
   if (DOTFILES.has(name)) return "it holds registry or login credentials"
   return null
+}
+
+// Paths that an agent must never overwrite or edit: Mehen's own config and
+// guard state, vault data directories, SSH keys, and every installed harness
+// guard hook/plugin configuration file.
+function protectedGuardFiles(home: string, env: Record<string, string | undefined>): string[] {
+  const files: string[] = []
+  for (const h of homes(home)) {
+    const xdg = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? normalize(env.XDG_CONFIG_HOME) : join(h, ".config")
+    files.push(
+      join(h, ".claude", "settings.json"),
+      join(h, ".cursor", "hooks.json"),
+      join(h, ".codex", "hooks.json"),
+      join(h, ".pi", "agent", "extensions", "mehen-guard.ts"),
+      join(h, ".config", "opencode", "plugins", "mehen-guard.ts"),
+      join(xdg, "opencode", "plugins", "mehen-guard.ts"),
+      join(h, ".gemini", "settings.json"),
+      join(h, ".codeium", "windsurf", "hooks.json"),
+    )
+    if (env.CLAUDE_CONFIG_DIR) files.push(join(resolve(env.CLAUDE_CONFIG_DIR), "settings.json"))
+    if (env.CODEX_HOME) files.push(join(resolve(env.CODEX_HOME), "hooks.json"))
+    if (env.PI_CODING_AGENT_DIR) files.push(join(resolve(env.PI_CODING_AGENT_DIR), "extensions", "mehen-guard.ts"))
+  }
+  return [...new Set(files)]
+}
+
+function classifyProtectedWrite(path: string, home: string, vaultDirs: string[], env: Record<string, string | undefined>): string | null {
+  if (insideVaultData(path)) return "it is inside a Mehen vault's own data directory"
+  for (const h of homes(home)) {
+    if (under(path, join(h, ".config", "mehen"))) return "it is one of Mehen's own configuration files"
+    if (under(path, join(h, ".ssh"))) return "it is under ~/.ssh, where SSH keys live"
+    for (const dir of vaultDirs) {
+      if (under(path, dir)) return "it is inside Mehen's protected configuration or vault data directory"
+    }
+  }
+  if (protectedGuardFiles(home, env).includes(path)) return "it configures an agent harness's Mehen guard hooks"
+  return null
+}
+
+export function protectedWritePath(raw: string, cwd: string, home = homedir(), vaultDirs: string[] = [], env: Record<string, string | undefined> = {}): string | null {
+  const joined = isAbsolute(raw) ? raw : `${cwd}${sep}${raw}`
+  const written = normalize(joined)
+  const real = realOrNull(joined)
+  if (real !== null && real !== written) {
+    const why = classifyProtectedWrite(real, home, vaultDirs, env)
+    if (why !== null) return `it links to ${shown(real, home)}, and ${why}`
+  }
+  return classifyProtectedWrite(written, home, vaultDirs, env)
 }
 
 // A provider key in text: a PEM private key, a URL with a password, or a
@@ -159,17 +225,23 @@ export function secretInText(text: string): string | null {
 }
 
 // Commands that read or copy what their arguments name.
-const READERS = new Set(["cat", "bat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "cut", "sort", "uniq", "tr", "xxd", "od", "hexdump", "base64", "strings", "source", ".", "cp", "scp", "rsync", "tar", "zip", "jq", "yq", "python", "python3", "node", "bun", "deno", "ruby", "perl", "php", "curl", "wget", "nc", "diff", "cmp", "vim", "vi", "nano", "emacs", "code", "open", "xdg-open", "dotenv", "env", "export", "git"])
+const READERS = new Set(["cat", "bat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "cut", "sort", "uniq", "tr", "xxd", "od", "hexdump", "base64", "base32", "basenc", "strings", "source", ".", "cp", "mv", "install", "scp", "rsync", "tar", "zip", "jq", "yq", "python", "python3", "node", "bun", "deno", "ruby", "perl", "php", "curl", "wget", "nc", "diff", "cmp", "vim", "vi", "nvim", "nano", "emacs", "code", "open", "xdg-open", "dotenv", "env", "export", "git", "dd", "openssl", "gzip", "zcat", "bzcat", "xzcat", "zstd", "tac", "rev", "nl", "paste"])
 
 // Of those, the ones whose operands are only the files they read: a word
 // the guard cannot know there is a file it cannot check. The options listed
 // take a value, which is not a file.
-const FILE_READERS: Record<string, string> = { cat: "", bat: "lmHrp", less: "bhjkoOpPtTxyz", more: "n", head: "nc", tail: "ncs", xxd: "lcsgo", od: "AjNtw", hexdump: "nsef", base64: "w", strings: "nte", sort: "ktoST", uniq: "fsw", cut: "dfcb", diff: "", cmp: "in", source: "", ".": "", grep: "", egrep: "", fgrep: "", cp: "St" }
+const FILE_READERS: Record<string, string> = { cat: "", bat: "lmHrp", less: "bhjkoOpPtTxyz", more: "n", head: "nc", tail: "ncs", xxd: "lcsgo", od: "AjNtw", hexdump: "nsef", base64: "w", base32: "w", strings: "nte", sort: "ktoST", uniq: "fsw", cut: "dfcb", diff: "", cmp: "in", source: "", ".": "", grep: "", egrep: "", fgrep: "", cp: "St", mv: "St", tac: "", rev: "", nl: "bdefhilnsvw", paste: "d", zcat: "", bzcat: "", xzcat: "" }
 
 const CANT_FILES = (what: string, word: string) => `can't tell which files ${what} reads (${word} is only known when the shell runs it); name the files directly`
 const CANT_FOLDER = (what: string, path: string) => `can't tell which folder ${what} would read ${path} from after an earlier folder change the guard does not follow; name the file by its full path`
 
-const KEY_NAME = /[A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_]*/i
+function commandExpandsKeyVariable(command: string): boolean {
+  for (const match of command.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    if (isKeyVariable(match[1] as string)) return true
+  }
+  return false
+}
+
 const ENV_DUMP = new Set(["env", "printenv", "export", "set", "declare", "typeset", "local", "readonly"])
 const DECLARATIONS = new Set(["declare", "typeset", "local", "readonly", "export"])
 // ps options that take a value, whose value is not a BSD option word.
@@ -190,7 +262,7 @@ function environmentRead(words: Word[], command: string): string | null {
     if (/[fF]/.test(flags)) return null
     if (flags.includes("p") || named.length === 0) {
       if (named.length === 0) return `\`${program}${flags ? ` -${flags}` : ""}\` would print the environment, which can hold keys`
-      const key = named.find((a) => a.dynamic || KEY_VARIABLE.test(a.text.split("=")[0] as string))
+      const key = named.find((a) => a.dynamic || isKeyVariable(a.text.split("=")[0] as string))
       if (key) return `\`${program} -p\` would print ${key.dynamic ? "a variable only the shell knows" : `$${key.text}`}, which can hold a key`
     }
     return null
@@ -201,7 +273,7 @@ function environmentRead(words: Word[], command: string): string | null {
     // it prints everything. set with options (set -e) prints nothing.
     const dumps = program === "env" ? texts.every((a) => a.includes("=")) : program === "set" ? args.length === 0 : texts.length === 0
     if (dumps) return `\`${program}\` would print the environment, which can hold keys`
-    if (program === "printenv" && named.some((a) => a.dynamic || KEY_NAME.test(a.text))) return "`printenv` would print a key variable"
+    if (program === "printenv" && named.some((a) => a.dynamic || isKeyVariable(a.text))) return "`printenv` would print a key variable"
   }
   if (program === "ps") {
     for (const [i, a] of args.entries()) {
@@ -210,7 +282,7 @@ function environmentRead(words: Word[], command: string): string | null {
       return "`ps e` would print other processes' environments, which can hold keys"
     }
   }
-  if ((program === "echo" || program === "printf") && (args.some((a) => a.vars.some((v) => KEY_VARIABLE.test(v))) || new RegExp(`\\$\\{?${KEY_NAME.source}`, "i").test(command))) return `\`${program}\` would print a key variable`
+  if ((program === "echo" || program === "printf") && (args.some((a) => a.vars.some((v) => isKeyVariable(v))) || commandExpandsKeyVariable(command))) return `\`${program}\` would print a key variable`
   return null
 }
 
@@ -566,7 +638,7 @@ export const GREP_WALK_ENTRIES = 10_000
 export const GREP_WALK_SKIPS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__"])
 
 type GrepFilter = { include: boolean; re: GlobMatcher }
-type GrepArgs = { recursive: boolean; deref: boolean; filters: GrepFilter[]; excludeDirs: GlobMatcher[]; files: Word[]; refuse: string | null }
+type GrepArgs = { recursive: boolean; deref: boolean; skipHidden?: boolean; program?: string; filters: GrepFilter[]; excludeDirs: GlobMatcher[]; files: Word[]; refuse: string | null }
 
 const GREP_LONG_VALUE = new Set(["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices", "--exclude", "--include", "--exclude-dir", "--exclude-from", "--label", "--binary-files", "--group-separator"])
 const GREP_SHORT_VALUE = "efmABCdD"
@@ -645,12 +717,14 @@ function walkForSecrets(dir: string, target: string, grep: GrepArgs, home: strin
   // path walked, so a folder reached two ways is walked both ways.
   const queue: { path: string; shown: string; depth: number; ancestors: string[] }[] = [{ path: dir, shown: target, depth: 0, ancestors: [identity(dir)] }]
   let entries = 0
-  const tooMany = { refused: `\`grep -r\` over ${target} would read too many files (more than ${GREP_WALK_ENTRIES}) for the guard to check them for key files; search a narrower folder, or leave the large ones out with --exclude-dir` }
-  const tooDeep = { refused: `\`grep -r\` over ${target} goes too deep (more than ${GREP_WALK_DEPTH} folders down) for the guard to check it for key files; search a narrower folder` }
+  const cmdLabel = grep.program ?? "grep -r"
+  const tooMany = { refused: `\`${cmdLabel}\` over ${target} would read too many files (more than ${GREP_WALK_ENTRIES}) for the guard to check them for key files; search a narrower folder, or leave the large ones out with --exclude-dir` }
+  const tooDeep = { refused: `\`${cmdLabel}\` over ${target} goes too deep (more than ${GREP_WALK_DEPTH} folders down) for the guard to check it for key files; search a narrower folder` }
   while (queue.length) {
     const { path, shown, depth, ancestors } = queue.shift() as (typeof queue)[number]
     if (vaultFolder(path, cache)) return { found: shown }
     for (const entry of sortedEntries(path) ?? []) {
+      if (grep.skipHidden && entry.name.startsWith(".")) continue
       if (++entries > GREP_WALK_ENTRIES) return tooMany
       let full = join(path, entry.name)
       const label = join(shown, entry.name)
@@ -704,6 +778,8 @@ function containsRun(parts: string[], run: string[]): boolean {
 // Whether a file of this name is a key file wherever it is, by the rules.
 function secretName(name: string): boolean {
   if (name.endsWith(".pub")) return false
+  if (ENV_BACKUP.test(name) && !/\.(example|sample|template)/i.test(name)) return true
+  if (TERRAFORM_SECRET.test(name) && !/\.(example|sample|template)/i.test(name)) return true
   const type = sourceType(`${sep}${name}`)
   return type === "dotenv" || type === "envrc" || KEY_FILE.test(name) || SSH_PRIVATE.test(name) || /^id_/.test(name) || DOTFILES.has(name)
 }
@@ -1098,7 +1174,7 @@ function xargsNames(ctx: Context, state: State, node: CommandNode, producer: Com
 // the grammar.
 // `arithmetic`: the line has let or an integer variable (declare -i), so a
 // key variable named bare in any word may be read.
-type Context = { home: string; vaultDirs: string[]; command: string; findings: Finding[]; outside: string[]; reads: boolean; nested: number; words: Word[][]; arithmetic: boolean }
+type Context = { home: string; vaultDirs: string[]; env: Record<string, string | undefined>; command: string; findings: Finding[]; outside: string[]; reads: boolean; nested: number; words: Word[][]; arithmetic: boolean }
 
 function outside(ctx: Context, why: string, runs = false): void {
   if (!ctx.outside.includes(why)) ctx.outside.push(why)
@@ -1203,7 +1279,7 @@ function judgeRead(ctx: Context, state: State, cwds: Cwds, program: string, word
 type Unwrapped = { words: Word[]; cwds: Cwds; reads: Word[]; xargs: XargsInfo | null; refuse: string | null; child: boolean }
 
 export const MAX_WRAPPERS = 8
-const WRAPPERS = new Set(["command", "builtin", "nohup", "exec", "time", "env", "sudo", "xargs"])
+const WRAPPERS = new Set(["command", "builtin", "nohup", "exec", "time", "env", "sudo", "xargs", "timeout", "nice", "stdbuf", "doas", "busybox", "setsid", "watch", "parallel", "strace", "script", "caffeinate"])
 // Builtins that change this shell's folder or state.
 const STATE_BUILTINS = new Set(["cd", "pushd", "popd", "source", ".", "exec", "eval", "export", "set", "shopt", "alias", "unset"])
 
@@ -1444,6 +1520,202 @@ function unwrap(words: Word[], cwds: Cwds, ctx: Context): Unwrapped {
         if (!rest.length) return out
         break
       }
+      case "timeout": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (/^-[ks]$|^--(kill-after|signal)$/.test(text)) j += 2
+          else j++
+        }
+        // Skip the duration operand.
+        if (j < rest.length) j++
+        rest = rest.slice(j)
+        break
+      }
+      case "nice": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (text === "-n" || text === "--adjustment") j += 2
+          else j++
+        }
+        rest = rest.slice(j)
+        break
+      }
+      case "stdbuf": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (/^-[ioe]$|^--(input|output|error)$/.test(text)) j += 2
+          else j++
+        }
+        rest = rest.slice(j)
+        break
+      }
+      case "doas": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (text === "-u" || text === "-C") j += 2
+          else j++
+        }
+        rest = rest.slice(j)
+        break
+      }
+      case "busybox": {
+        out.child = true
+        if (rest[0]?.text === "--") rest = rest.slice(1)
+        break
+      }
+      case "setsid": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          j++
+        }
+        rest = rest.slice(j)
+        break
+      }
+      case "watch": {
+        out.child = true
+        let execMode = false
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (text === "-x" || text === "--exec") execMode = true
+          if (text === "-n" || text === "--interval") j += 2
+          else j++
+        }
+        rest = rest.slice(j)
+        if (!execMode && rest.length === 1 && !rest[0]!.dynamic && /\s/.test(rest[0]!.text)) {
+          const nodes = parseShell(rest[0]!.text, ctx.home)
+          const only = nodes[0]
+          if (nodes.length === 1 && only?.kind === "command") rest = only.words
+          else {
+            out.refuse = "can't tell what `watch` runs; run the command directly"
+            return out
+          }
+        }
+        break
+      }
+      case "parallel": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (/^-[jJnNLCI]$|^--(jobs|max-args|colsep|arg-file|tagstring)$/.test(text)) j += 2
+          else j++
+        }
+        const splitAt = rest.findIndex((w, idx) => idx >= j && !w.dynamic && w.text === ":::")
+        if (splitAt !== -1) {
+          const cmdWords = rest.slice(j, splitAt)
+          const itemWords = rest.slice(splitAt + 1)
+          rest = [...cmdWords.filter((w) => w.text !== "{}"), ...itemWords]
+        } else {
+          rest = rest.slice(j)
+        }
+        break
+      }
+      case "strace": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (/^-[oepSuEPSOI]$|^--(output|trace|attach|string-limit|user|env|path|sort-by|overhead|interruptible)$/.test(text)) j += 2
+          else j++
+        }
+        rest = rest.slice(j)
+        break
+      }
+      case "script": {
+        out.child = true
+        let cmdWord: Word | undefined
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (text === "-c" || text === "--command") {
+            cmdWord = rest[j + 1]
+            j += 2
+          } else if (text.startsWith("--command=")) {
+            cmdWord = part(rest[j] as Word, text.slice("--command=".length))
+            j++
+          } else if (/^-[TBIO]$/.test(text)) j += 2
+          else j++
+        }
+        if (cmdWord !== undefined) {
+          if (cmdWord.dynamic) {
+            out.refuse = "can't tell what `script -c` runs; run the command directly"
+            return out
+          }
+          const nodes = parseShell(cmdWord.text, ctx.home)
+          const only = nodes[0]
+          if (nodes.length === 1 && only?.kind === "command") rest = only.words
+          else {
+            out.refuse = "can't tell what `script -c` runs; run the command directly"
+            return out
+          }
+        } else {
+          // BSD/macOS form: `script [file [command args...]]`
+          rest = rest.slice(j + (rest.length - j > 1 ? 1 : 0))
+        }
+        break
+      }
+      case "caffeinate": {
+        out.child = true
+        let j = 0
+        while (j < rest.length && !(rest[j] as Word).dynamic && (rest[j] as Word).text.startsWith("-")) {
+          const text = (rest[j] as Word).text
+          if (text === "--") {
+            j++
+            break
+          }
+          if (text === "-t" || text === "-w") j += 2
+          else j++
+        }
+        rest = rest.slice(j)
+        break
+      }
       default:
         return out
     }
@@ -1555,6 +1827,9 @@ function command(ctx: Context, state: State, node: CommandNode, producer: Comman
   const assignsOnly = unwrapped.words.length === 1 && first !== undefined && ASSIGNMENT.test(first.text)
   if (first && !assignsOnly && (first.dynamic || isReader(basename(first.text)))) ctx.reads = true
   for (const input of node.inputs) if (judgeRead(ctx, state, state.cwds, name, input, true)) break
+  for (const output of node.outputs ?? []) {
+    if (judgeProtectedWrite(ctx, state.cwds, "shell redirect", output)) return
+  }
   if (unwrapped.refuse) {
     refuse(ctx, unwrapped.refuse)
     return
@@ -1566,6 +1841,40 @@ function command(ctx: Context, state: State, node: CommandNode, producer: Comman
   if (!head) return
   const program = head.dynamic ? "" : basename(head.text)
   const args = words.slice(1)
+
+  // Block shell mutations/deletions targeting protected Mehen, SSH or guard files.
+  if (checkShellProtectedWrites(ctx, cwds, program, args)) return
+
+  // Block guard self-tampering (`mehen guard off|warn|remove`).
+  if (program === "mehen") {
+    const pos: string[] = []
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i] as Word
+      if (a.dynamic) continue
+      if (a.text === "--workspace" || a.text === "--vault" || a.text === "--context") {
+        i++
+        continue
+      }
+      if (a.text.startsWith("-")) continue
+      pos.push(a.text)
+    }
+    if (pos[0] === "guard" && (pos[1] === "off" || pos[1] === "warn" || pos[1] === "remove")) {
+      ctx.findings.push({ rule: "secret-file", reason: `\`mehen guard ${pos[1]}\` would weaken or remove the Mehen guard` })
+      return
+    }
+  }
+
+  // Block secret variable expansion across all commands (not just echo/printf).
+  if (program !== "unset") {
+    for (const word of words) {
+      const expandedVar = word.vars.find((v) => v !== "HOME" && isKeyVariable(v))
+      if (expandedVar) {
+        ctx.reads = true
+        ctx.findings.push({ rule: "secret-file", reason: `${name} expands $${expandedVar}, which can hold a key` })
+        return
+      }
+    }
+  }
 
   // What xargs hands a reader comes from the find piped into it: the
   // reader is judged with those names, from its own folder.
@@ -1670,13 +1979,212 @@ function command(ctx: Context, state: State, node: CommandNode, producer: Comman
     for (const file of grep.files) if (judgeRead(ctx, state, cwds, `\`${program}\``, file, true)) return
     return
   }
+  if (program === "rg" || program === "ag" || program === "ack") {
+    const parsed = parseSearchArgs(args)
+    for (const file of parsed.files) if (judgeRead(ctx, state, cwds, `\`${program}\``, file, true)) return
+    const grepSpec: GrepArgs = {
+      recursive: true,
+      deref: parsed.deref,
+      skipHidden: !parsed.includeHidden,
+      program,
+      filters: parsed.filters,
+      excludeDirs: parsed.excludeDirs,
+      files: parsed.targets,
+      refuse: null,
+    }
+    for (const target of parsed.targets.length ? parsed.targets : [literal(".")]) {
+      if (target.dynamic) return refuse(ctx, CANT_FILES(`\`${program}\``, shownWord(target)))
+      if (!isAbsolute(target.text) && cwds === null) return refuse(ctx, CANT_FOLDER(`\`${program}\``, shown(target.text, ctx.home)))
+      for (const cwd of isAbsolute(target.text) ? ["/"] : (cwds as string[])) {
+        const expanded = target.glob || target.brace ? expandWord(target, cwd, shown(target.text, ctx.home)) : { texts: [target.text], unmatched: [] }
+        if ("refused" in expanded) return refuse(ctx, `can't tell which files \`${program}\` reads: ${expanded.refused}`)
+        for (const text of expanded.texts) {
+          const real = realOrNull(isAbsolute(text) ? text : `${cwd}${sep}${text}`)
+          if (real === null || !isDir(real)) continue
+          const walk = walkForSecrets(real, shown(text, ctx.home), grepSpec, ctx.home, ctx.vaultDirs)
+          if (walk && "found" in walk) {
+            ctx.findings.push({ rule: "secret-file", reason: `\`${program}\` would read ${walk.found}` })
+            return
+          }
+          if (walk) return refuse(ctx, walk.refused)
+        }
+      }
+    }
+    for (const file of parsed.targets) if (judgeRead(ctx, state, cwds, `\`${program}\``, file, true)) return
+    return
+  }
   if (program === "find") return findExec(ctx, state, args, cwds)
   readers(ctx, state, cwds, name, program, head, args)
 }
 
-// Programs given a file to run: the first operand after their options is
-// the script, judged as a read, and one only the shell knows is refused.
-// A programme string (-c, -e) is not a file and is not inspected.
+const SHELL_PROTECTED_MUTATORS = new Set(["rm", "unlink", "shred", "truncate", "tee", "chmod", "chown", "mv", "cp", "install", "ln", "touch"])
+
+function judgeProtectedWrite(ctx: Context, cwds: Cwds, action: string, word: Word, includeParentOfGuard = false): boolean {
+  if (word.dynamic || word.process || !word.text || word.text === "-") return false
+  const dirs = isAbsolute(word.text) ? ["/"] : (cwds ?? ["/"])
+  const guardFiles = includeParentOfGuard ? protectedGuardFiles(ctx.home, ctx.env) : []
+  const homeRoots = includeParentOfGuard ? new Set(homes(ctx.home)) : null
+  for (const cwd of dirs) {
+    const expanded = word.glob || word.brace ? expandWord(word, cwd, shown(word.text, ctx.home)) : { texts: [word.text], unmatched: [] }
+    if ("refused" in expanded) continue
+    for (const text of expanded.texts) {
+      const target = toolPath(text, ctx.home)
+      const why = protectedWritePath(target, cwd, ctx.home, ctx.vaultDirs, ctx.env)
+      if (why) {
+        ctx.findings.push({ rule: "secret-file", reason: `modifying ${shown(target, ctx.home)} via ${action} is blocked: ${why}`, path: shown(target, ctx.home) })
+        return true
+      }
+      if (includeParentOfGuard) {
+        const abs = normalize(isAbsolute(target) ? target : `${cwd}${sep}${target}`)
+        if (abs !== "/" && !homeRoots?.has(abs) && guardFiles.some((gf) => under(gf, abs))) {
+          ctx.findings.push({ rule: "secret-file", reason: `removing ${shown(abs, ctx.home)} via ${action} is blocked: it holds Mehen guard hook configuration`, path: shown(abs, ctx.home) })
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+function checkShellProtectedWrites(ctx: Context, cwds: Cwds, program: string, args: Word[]): boolean {
+  if (/^g?sed$/.test(program)) {
+    const inPlace = args.some((a) => !a.dynamic && (a.text === "--in-place" || a.text.startsWith("--in-place=") || /^-[A-Za-z]*i/.test(a.text)))
+    if (!inPlace) return false
+    for (const a of args) {
+      if (!a.dynamic && !a.text.startsWith("-") && judgeProtectedWrite(ctx, cwds, `\`${program} -i\``, a)) return true
+    }
+    return false
+  }
+  if (!SHELL_PROTECTED_MUTATORS.has(program)) return false
+  const includeParent = program === "rm"
+  let afterDoubleDash = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as Word
+    if (!afterDoubleDash && !a.dynamic && a.text === "--") {
+      afterDoubleDash = true
+      continue
+    }
+    if (!afterDoubleDash && !a.dynamic && a.text.startsWith("-")) {
+      if (a.text === "-t" || a.text === "--target-directory") {
+        const dir = args[++i]
+        if (dir && judgeProtectedWrite(ctx, cwds, `\`${program}\``, dir, includeParent)) return true
+      } else if (a.text.startsWith("--target-directory=")) {
+        if (judgeProtectedWrite(ctx, cwds, `\`${program}\``, part(a, a.text.slice("--target-directory=".length)), includeParent)) return true
+      } else if (program === "truncate" && (a.text === "-s" || a.text === "--size" || a.text === "-r" || a.text === "--reference")) {
+        i++
+      }
+      continue
+    }
+    if (judgeProtectedWrite(ctx, cwds, `\`${program}\``, a, includeParent)) return true
+  }
+  return false
+}
+
+const SEARCH_VALUE_FLAGS = new Set(["-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "-d", "--max-depth", "--depth", "--ignore-file", "--path-separator", "-M", "--max-columns", "-j", "--threads", "-E", "--encoding", "--pre", "--pre-glob", "--type-add", "-G", "--file-search-regex", "--ignore", "--ignore-dir"])
+const SEARCH_SHORT_VALUE = "efgtTmABCdMjEG"
+
+function parseSearchArgs(args: Word[]): { targets: Word[]; files: Word[]; deref: boolean; includeHidden: boolean; filters: GrepFilter[]; excludeDirs: GlobMatcher[] } {
+  const operands: Word[] = []
+  const files: Word[] = []
+  const filters: GrepFilter[] = []
+  const excludeDirs: GlobMatcher[] = []
+  let patternGiven = false
+  let deref = false
+  let includeHidden = false
+  const addGlob = (raw: string) => {
+    const negated = raw.startsWith("!")
+    const pat = (negated ? raw.slice(1) : raw).replace(/^\/+/, "")
+    if (!pat) return
+    if (!negated && (pat.startsWith(".") || pat.includes("/.") || globMatchesSecret(pat))) includeHidden = true
+    if (negated && pat.endsWith("/")) excludeDirs.push(globMatcher(pat.slice(0, -1), false, false))
+    else filters.push({ include: !negated, re: globMatcher(pat, false, !negated) })
+  }
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i] as Word
+    const text = word.text
+    if (word.dynamic || !text.startsWith("-") || text === "-") {
+      operands.push(word)
+      continue
+    }
+    if (text === "--") {
+      operands.push(...args.slice(i + 1))
+      break
+    }
+    if (text.startsWith("--")) {
+      const eq = text.indexOf("=")
+      const flag = eq === -1 ? text : text.slice(0, eq)
+      if (flag === "--follow") deref = true
+      if (flag === "--hidden" || flag === "--no-ignore" || flag === "--no-ignore-dot" || flag === "--no-ignore-vcs" || flag === "--unrestricted") includeHidden = true
+      if (flag === "--regexp" || flag === "--file") patternGiven = true
+      if (SEARCH_VALUE_FLAGS.has(flag)) {
+        const value = eq === -1 ? args[++i] : part(word, text.slice(eq + 1))
+        if ((flag === "--file" || flag === "--ignore-file") && value) files.push(value)
+        if ((flag === "--glob" || flag === "--iglob") && value && !value.dynamic) addGlob(value.text)
+        if ((flag === "--ignore-dir" || flag === "--ignore") && value && !value.dynamic) excludeDirs.push(globMatcher(value.text.replace(/\/+$/, ""), false, false))
+      }
+      continue
+    }
+    for (let j = 1; j < text.length; j++) {
+      const flag = text[j] as string
+      if (flag === "L") deref = true
+      if (flag === "." || flag === "u") includeHidden = true
+      if (flag === "e" || flag === "f") patternGiven = true
+      if (SEARCH_SHORT_VALUE.includes(flag)) {
+        const rest = text.slice(j + 1)
+        const value = rest ? part(word, rest) : args[++i]
+        if (flag === "f" && value) files.push(value)
+        if (flag === "g" && value && !value.dynamic) addGlob(value.text)
+        break
+      }
+    }
+  }
+  return { targets: patternGiven ? operands : operands.slice(1), files, deref, includeHidden, filters, excludeDirs }
+}
+
+// Inspects inline code passed to interpreters (`python -c`, `node -e/-p`,
+// `bun -e`, `deno eval`, `perl -e`, `ruby -e`, `php -r`) and stream processors
+// (`awk`, `sed`, `jq`) for secret file references and environment dumps.
+const INLINE_SECRET_PATH_RE = /(?:^|[^A-Za-z0-9_])((?:~\/|\$HOME\/|\/[^\s"'`]*\/|\.\.?\/)?(?:\.env(?:\.[A-Za-z0-9._-]+|~)?|\.envrc|\.dev\.vars|\.aws\/credentials|\.aws\/config|\.ssh\/id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|\.config\/mehen(?:\/[^\s"'`]*)?|\.config\/stripe\/config\.toml|\.codex\/auth\.json|\.claude\/\.credentials\.json|\.local\/share\/opencode\/auth\.json|\.cargo\/credentials(?:\.toml)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\/proc\/[^/\s"'`]+(?:\/task\/[^/\s"'`]+)?\/environ|terraform\.tfstate(?:\.backup)?|[A-Za-z0-9._-]+\.tfvars|[A-Za-z0-9._-]+\.(?:pem|key|p12|pfx)))(?=$|[^A-Za-z0-9_.-])/i
+const QUOTED_LITERAL_RE = /"([^"\n]{1,512})"|'([^'\n]{1,512})'/g
+
+function inlineEnvDump(program: string, code: string): string | null {
+  if (/^python/.test(program) && /\bos\s*\.\s*(?:environ|getenv)\b|\benviron\b/.test(code)) return `\`${program}\` inline code reads environment variables`
+  if ((program === "node" || program === "bun" || program === "deno") && /\b(?:process|Bun|Deno)\s*\.\s*env\b/.test(code)) return `\`${program}\` inline code reads environment variables`
+  if (program === "ruby" && /\bENV(?:\s*\[|\s*\.\s*(?:fetch|to_h|to_a|each|keys|values|inspect|select|reject))/.test(code)) return "`ruby` inline code reads environment variables"
+  if (program === "perl" && /(?:\$ENV\s*\{|%ENV\b)/.test(code)) return "`perl` inline code reads environment variables"
+  if (program === "php" && /(?:\$_ENV\b|\$_SERVER\b|\bgetenv\s*\()/.test(code)) return "`php` inline code reads environment variables"
+  if (/^[gmn]?awk$/.test(program) && /\bENVIRON\b|\bgetline\b|\bsystem\s*\(/.test(code)) return `\`${program}\` program accesses environment or external files`
+  if (program === "jq" && /(?:^|[^A-Za-z0-9_."'])(?:\$ENV(?=$|[^A-Za-z0-9_])|env(?=$|[^A-Za-z0-9_])(?!\s*:))/.test(code)) return "`jq` program reads the environment"
+  if (/^g?sed$/.test(program)) {
+    if (/(?:^|[;\n{])\s*(?:\d+|\$|\/[^/\n]*\/)?\s*[rR]\s+\S+/.test(code)) return `\`${program}\` program reads an external file with r/R`
+    if (/(?:^|[;\n{])\s*(?:\d+|\$|\/[^/\n]*\/)?\s*e(?:\s+|$|[;\n}])/.test(code) || /s([/|#,:])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-zA-Z0-9]*e/.test(code)) return `\`${program}\` program runs a shell command with e`
+  }
+  return null
+}
+
+function inspectInlineCode(program: string, code: string, cwds: Cwds, home: string, vaultDirs: string[]): string | null {
+  const envHit = inlineEnvDump(program, code)
+  if (envHit) return envHit
+  const cwd = cwds?.[0] ?? "/"
+  for (const match of code.matchAll(QUOTED_LITERAL_RE)) {
+    const lit = (match[1] ?? match[2] ?? "").trim()
+    if (!lit || /\s/.test(lit)) continue
+    if (secretFile(toolPath(lit, home), cwd, home, vaultDirs) !== null) {
+      return `\`${program}\` inline code references secret file ${lit}`
+    }
+  }
+  const bare = INLINE_SECRET_PATH_RE.exec(code)?.[1]
+  if (bare && !/\.(?:example|sample|template|dist|defaults|pub)$/i.test(bare)) {
+    if (secretFile(toolPath(bare, home), cwd, home, vaultDirs) !== null) {
+      return `\`${program}\` inline code references secret file ${bare}`
+    }
+  }
+  return null
+}
+
+// Programs given a file or inline code to run: the script file operand is
+// judged as a read, and inline code (-c, -e, -p, -r, deno eval) is inspected
+// for secret file references and environment dumps.
 const INTERPRETERS: Record<string, { program: string; value: string }> = {
   python: { program: "c", value: "WXm" },
   python3: { program: "c", value: "WXm" },
@@ -1694,6 +2202,13 @@ const INTERPRETER_LONG_VALUE = new Set(["--require", "--import", "--loader", "--
 // is judged as a possible file.
 const OPEN_FILE_READERS = new Set(["bat", "less", "more", "xxd", "source", "."])
 
+function interpreterSpec(program: string): { program: string; value: string } | undefined {
+  const exact = own(INTERPRETERS, program)
+  if (exact) return exact
+  if (/^python3\.\d+$/.test(program)) return INTERPRETERS.python3
+  return undefined
+}
+
 function readers(ctx: Context, state: State, cwds: Cwds, name: string, program: string, head: Word, args: Word[]): void {
   const spec = own(OPTION_SPECS, program)
   if (spec) {
@@ -1701,7 +2216,20 @@ function readers(ctx: Context, state: State, cwds: Cwds, name: string, program: 
     if (parsed.unknown) outside(ctx, `\`${program} ${parsed.unknown}\``)
     for (const file of parsed.files) if (judgeRead(ctx, state, cwds, name, file, true)) return
     let operands = spec.operands === "none" ? [] : parsed.operands
-    if (spec.operands === "program-then-files" && !parsed.programGiven) operands = operands.slice(1)
+    const inlinePrograms = [...parsed.programs]
+    if (spec.operands === "program-then-files" && !parsed.programGiven) {
+      if (operands[0]) inlinePrograms.push(operands[0])
+      operands = operands.slice(1)
+    }
+    if (/^(?:[gmn]?awk|g?sed|jq)$/.test(program)) {
+      for (const prog of inlinePrograms) {
+        const hit = inspectInlineCode(program, prog.text, cwds, ctx.home, ctx.vaultDirs)
+        if (hit) {
+          ctx.findings.push({ rule: "secret-file", reason: hit })
+          return
+        }
+      }
+    }
     if (spec.operands === "sources" && !parsed.target) operands = operands.slice(0, -1)
     for (const word of operands) {
       if (judgeRead(ctx, state, cwds, name, word, true)) return
@@ -1709,10 +2237,11 @@ function readers(ctx: Context, state: State, cwds: Cwds, name: string, program: 
     }
     return
   }
-  const interpreter = own(INTERPRETERS, program)
+  const interpreter = interpreterSpec(program)
   if (interpreter) {
     let i = 0
     let script = true
+    const inlineCodes: Word[] = []
     for (; i < args.length; i++) {
       const word = args[i] as Word
       const text = word.text
@@ -1722,16 +2251,44 @@ function readers(ctx: Context, state: State, cwds: Cwds, name: string, program: 
         break
       }
       if (text.startsWith("--")) {
-        const option = text.split("=")[0] as string
-        if (INTERPRETER_LONG_PROGRAM.has(option)) script = false
-        if (!text.includes("=") && (INTERPRETER_LONG_PROGRAM.has(option) || INTERPRETER_LONG_VALUE.has(option))) i++
+        const eq = text.indexOf("=")
+        const option = eq === -1 ? text : text.slice(0, eq)
+        if (INTERPRETER_LONG_PROGRAM.has(option)) {
+          script = false
+          const codeWord = eq === -1 ? args[i + 1] : part(word, text.slice(eq + 1))
+          if (codeWord) inlineCodes.push(codeWord)
+        }
+        if (eq === -1 && (INTERPRETER_LONG_PROGRAM.has(option) || INTERPRETER_LONG_VALUE.has(option))) i++
         continue
       }
       const at = [...text.slice(1)].findIndex((c) => interpreter.program.includes(c) || interpreter.value.includes(c))
       if (at === -1) continue
       const flag = text[at + 1] as string
-      if (interpreter.program.includes(flag) || (program.startsWith("python") && flag === "m")) script = false
+      if (interpreter.program.includes(flag)) {
+        script = false
+        const attached = text.slice(at + 2)
+        const codeWord = attached ? part(word, attached) : args[i + 1]
+        if (codeWord) inlineCodes.push(codeWord)
+      } else if (program.startsWith("python") && flag === "m") {
+        script = false
+      }
       if (at + 2 === text.length) i++
+    }
+    if (program === "deno" && args[i] && !args[i]!.dynamic && args[i]!.text === "eval") {
+      script = false
+      for (let k = i + 1; k < args.length; k++) {
+        const w = args[k] as Word
+        if (!w.dynamic && w.text.startsWith("-")) continue
+        inlineCodes.push(w)
+        break
+      }
+    }
+    for (const codeWord of inlineCodes) {
+      const hit = inspectInlineCode(program, codeWord.text, cwds, ctx.home, ctx.vaultDirs)
+      if (hit) {
+        ctx.findings.push({ rule: "secret-file", reason: hit })
+        return
+      }
     }
     if (script && args[i] && judgeRead(ctx, state, cwds, name, args[i] as Word, true)) return
     for (const word of args) for (const candidate of fileCandidates(word)) if (judgeRead(ctx, state, cwds, name, candidate, false)) return
@@ -1885,12 +2442,12 @@ function anyWordReads(ctx: Context): boolean {
   let printers = 0
   for (const words of ctx.words) {
     for (const [i, word] of words.entries()) {
-      if (word.vars.some((v) => KEY_VARIABLE.test(v))) return true
+      if (word.vars.some((v) => isKeyVariable(v))) return true
       if (word.dynamic || word.process) continue
       const text = word.text
-      if (ctx.arithmetic && (text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []).some((name) => KEY_VARIABLE.test(name))) return true
+      if (ctx.arithmetic && (text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []).some((name) => isKeyVariable(name))) return true
       const program = basename(text)
-      if (isReader(program) || own(INTERPRETERS, program) !== undefined || program === "printenv") return true
+      if (isReader(program) || interpreterSpec(program) !== undefined || program === "printenv") return true
       if (PRINTERS.has(program)) {
         if (++printers > PRINTER_CHECKS) return true
         if (environmentRead(words.slice(i), ctx.command) !== null) return true
@@ -1918,14 +2475,14 @@ function readsIndirectly(command: string): boolean {
   return false
 }
 
-export function commandFindings(raw: string, cwd: string, home = homedir(), vaultDirs: string[] = []): Finding[] {
+export function commandFindings(raw: string, cwd: string, home = homedir(), vaultDirs: string[] = [], env: Record<string, string | undefined> = {}): Finding[] {
   const findings: Finding[] = []
   // Everything is judged on the command as bash reads it, its line
   // continuations gone; a key is looked for in the text as written too.
   const command = logicalText(raw)
   const inText = secretInText(raw) ?? secretInText(command)
   if (inText) findings.push({ rule: "secret-in-command", reason: `the command carries ${inText}` })
-  const ctx: Context = { home, vaultDirs, command, findings, outside: [], reads: false, nested: 0, words: [], arithmetic: false }
+  const ctx: Context = { home, vaultDirs, env, command, findings, outside: [], reads: false, nested: 0, words: [], arithmetic: false }
   lines(ctx, { cwds: [cwd], stack: [], links: new Map() }, parseShell(command, home))
   if (readsIndirectly(command)) outside(ctx, "${!name}, which reads a variable the guard cannot name", true)
   if (ctx.outside.length && !ctx.reads) ctx.reads = anyWordReads(ctx)

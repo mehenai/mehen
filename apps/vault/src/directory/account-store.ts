@@ -16,9 +16,10 @@ export async function accountBatch(env: Env, statements: D1PreparedStatement[]):
   }
 }
 export function accountEvent(env: Env, account: string, action: string, detail: Record<string, unknown>, now: number, id = `evt_${crypto.randomUUID()}`): D1PreparedStatement {
-  return env.DB.prepare(`INSERT INTO account_events(id,account,at,action,detail,targets) VALUES (?,?,?,?,?,
-    (SELECT COALESCE(json_group_array(DISTINCT workspace),'[]') FROM memberships WHERE account=? AND state IN ('joining','member')))`)
-    .bind(id, account, now, action, JSON.stringify(detail), account)
+  return env.DB.prepare(`INSERT INTO account_events(id,account,at,action,detail,targets,mirror_pending) VALUES (?,?,?,?,?,
+    (SELECT COALESCE(json_group_array(DISTINCT workspace),'[]') FROM memberships WHERE account=? AND state IN ('joining','member')),
+    CASE WHEN EXISTS (SELECT 1 FROM memberships WHERE account=? AND state IN ('joining','member')) THEN 1 ELSE 0 END)`)
+    .bind(id, account, now, action, JSON.stringify(detail), account, account)
 }
 // While a recovery cools off, a sign-in counts as the owner's only if its
 // passkey is older than every such notice, the same age rule that lets a

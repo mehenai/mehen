@@ -90,6 +90,7 @@
 /* With a warning the card's line turns red and the halo goes with it. */
 .decision.warned {
   border-color: color-mix(in oklab, var(--danger) 55%, var(--line));
+  border-top: 3px solid var(--danger);
   box-shadow: 0 0 0 3px var(--danger-soft), var(--shadow-1);
 }
 

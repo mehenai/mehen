@@ -4,7 +4,10 @@ import { type RootKey, base64UrlDecode, deriveTenantKek, importRootKey, utf8 } f
 
 export type RootKeyRing = { current: number; versions: Map<number, Promise<RootKey>> }
 
+let cachedRootKeys: { source: string; ring: RootKeyRing } | null = null
+
 export function parseRootKeys(json: string): RootKeyRing {
+  if (cachedRootKeys?.source === json) return cachedRootKeys.ring
   let parsed: unknown
   try {
     parsed = JSON.parse(json)
@@ -17,10 +20,16 @@ export function parseRootKeys(json: string): RootKeyRing {
     const version = Number(k)
     if (!Number.isInteger(version) || version < 1 || typeof v !== "string") throw new Error("ROOT_KEYS entries are version: base64url")
     const raw = base64UrlDecode(v)
-    versions.set(version, importRootKey(raw, version).finally(() => raw.fill(0)))
+    const imported = importRootKey(raw, version).finally(() => raw.fill(0))
+    imported.catch(() => {
+      if (cachedRootKeys?.source === json) cachedRootKeys = null
+    })
+    versions.set(version, imported)
   }
   if (versions.size === 0) throw new Error("ROOT_KEYS is empty")
-  return { current: Math.max(...versions.keys()), versions }
+  const ring: RootKeyRing = { current: Math.max(...versions.keys()), versions }
+  cachedRootKeys = { source: json, ring }
+  return ring
 }
 
 // HMAC-SHA256 key for secret fingerprints, derived like the KEK (same salt)

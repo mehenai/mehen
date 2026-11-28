@@ -8,13 +8,15 @@
 //   by its PlatformVault;
 // - a device or workload call (a /v1 route signed with a Mehen-Proof that
 //   names a workspace) meets the outer per-address limit, then one keyed
-//   by the workspace and device its proof claims. The claim is not yet
-//   verified, so it only chooses whose budget is spent; the outer limit
-//   bounds what one address can spend. A device call whose proof the
-//   workspace then refuses is charged after the fact against the
-//   per-address limit unsigned traffic meets (chargeRefusedDeviceProof), so
-//   forged proofs from one address are held to that floor while genuine
-//   devices behind it keep their own limits.
+//   by `${address}:${ten}:${dev}` before proof verification so forged proofs
+//   from other addresses can never starve a genuine device's quota while
+//   separate devices behind a shared NAT still keep distinct buckets. A
+//   device call whose proof the workspace then refuses is charged after the
+//   fact against the per-address limit unsigned traffic meets
+//   (chargeRefusedDeviceProof), so forged proofs from one address are held
+//   to that floor while genuine devices behind it keep their own limits.
+// - GET/HEAD /healthz is exempt from RATE_LIMITER so orchestrator probes
+//   never burn user budgets or trip false outages behind shared NATs.
 // A limiter the configuration leaves unbound refuses, as the routes that
 // spend AUTH_RATE_LIMITER themselves do: a vault missing a binding answers
 // rate_limited, never unlimited.
@@ -69,12 +71,13 @@ function logUnbound(binding: RateLimiterBinding): void {
 }
 
 export function rateLimitSteps(request: Request, url: URL, env: Env): RateLimitStep[] {
+  if (url.pathname === "/healthz" && (request.method === "GET" || request.method === "HEAD")) return []
   const address = callerAddress(request)
   const step = (binding: RateLimiterBinding, key: string): RateLimitStep => ({ binding, limiter: env[binding], key })
   if (signingIn(url.pathname)) return [step("AUTH_RATE_LIMITER", address)]
   if (isPlatformPath(url.pathname)) return [step("PLATFORM_IP_RATE_LIMITER", address)]
   const device = deviceLimited(request, url)
-  if (device !== null) return [step("DEVICE_IP_RATE_LIMITER", address), step("DEVICE_RATE_LIMITER", device)]
+  if (device !== null) return [step("DEVICE_IP_RATE_LIMITER", address), step("DEVICE_RATE_LIMITER", `${address}:${device}`)]
   return [step("RATE_LIMITER", address)]
 }
 

@@ -23,6 +23,7 @@ export type LocalState = {
 export type LocalOptions = {
   custody?: CustodyHost
   strictCustody?: boolean
+  kekFile?: string
   allowPrivateUpstream?: boolean
   allowDumpable?: boolean
   version?: string | null

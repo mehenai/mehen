@@ -25,11 +25,19 @@ describe("Docker self-hosting files", () => {
     expect(text).toContain("/healthz")
   })
 
-  test("compose.yaml requires MEHEN_SERVE_ORIGIN, hardens the vault container and offers an optional Caddy TLS profile", () => {
+  test("compose.yaml requires MEHEN_SERVE_ORIGIN, hardens the vault and Caddy containers, pins proxy trust and documents kek-file custody", () => {
     const text = readFileSync(join(ROOT, "compose.yaml"), "utf8")
     expect(text).toContain("image: ghcr.io/mehenai/mehen:latest\n    build:\n      context: .\n      dockerfile: Dockerfile\n")
     expect(text).toContain("MEHEN_SERVE_ORIGIN: ${MEHEN_SERVE_ORIGIN:?")
+    expect(text).toContain("MEHEN_SERVE_TRUSTED_PROXIES: ${MEHEN_SERVE_TRUSTED_PROXIES:-172.28.0.0/24}")
+    expect(text).toContain("subnet: 172.28.0.0/24")
     expect(text).toContain('"127.0.0.1:7787:7787"')
+    expect(text).toContain("init: true")
+    expect(text).toContain("stop_grace_period: 30s")
+    expect(text).toContain("pids_limit: 256")
+    expect(text).toContain("mem_limit: 512m")
+    expect(text).toContain("/tmp:mode=1777,noexec,nosuid,nodev,size=64m")
+    expect(text).toContain("MEHEN_SERVE_KEK_FILE")
     expect(text).toContain("read_only: true")
     expect(text).toContain("no-new-privileges:true")
     expect(text).toContain("cap_drop:")
@@ -37,6 +45,10 @@ describe("Docker self-hosting files", () => {
     expect(text).toContain("caddy:")
     expect(text).toContain("- caddy")
     expect(text).toContain("condition: service_healthy")
+    expect(text).toContain("NET_BIND_SERVICE")
+    expect(text).toContain("pids_limit: 128")
+    expect(text).toContain("mem_limit: 256m")
+    expect(text).toContain("/tmp:mode=1777,noexec,nosuid,nodev,size=32m")
   })
 
   test("the image workflow publishes on releases and tags only, with job-scoped write permissions and pinned actions", () => {

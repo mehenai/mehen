@@ -5,12 +5,13 @@
 // the old bytes or the new ones, and a state that says which.
 
 import { spawn, spawnSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { closeSync } from "node:fs"
 import { copyFile, lstat, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { basename, isAbsolute, join } from "node:path"
 import { EXIT, type NextStep } from "@mehen/protocol/api"
 import { canonicalJson } from "@mehen/protocol/canonical-json"
-import type { SignedManifest } from "@mehen/protocol/release-manifest"
+import type { ReleaseKey, SignedManifest } from "@mehen/protocol/release-manifest"
 import type { Command } from "./command.ts"
 import { type Env, homeDir } from "./config.ts"
 import { CliError, installedBinaryRequired, toCliError, usageError } from "./errors.ts"
@@ -45,7 +46,7 @@ import {
 import { printJson, printLine } from "./output.ts"
 import { compareVersions, downloadBase, releaseBytes, releaseTrust, sha256, verifiedBinary, verifiedRelease, type ReleaseFetch } from "./release-client.ts"
 import type { SkillReport } from "./setup/skills.ts"
-import { BUILD_COMMIT, BUILD_LIBC, type BuildKind, type Libc, VERSION } from "./version.ts"
+import { BUILD_COMMIT, BUILD_KIND, BUILD_LIBC, type BuildKind, type Libc, VERSION } from "./version.ts"
 
 export type UpdateReport = { current: string; latest: string | null; available: boolean; updated: boolean; path: string; result: "updated" | "current" | "locked" | "held" | "rolled_back"; holder?: LockHolder; from?: string; to?: string; skills?: SkillReport[] }
 // `install` and `next` only for a mehen Homebrew installed, which brew updates.
@@ -82,6 +83,12 @@ export type UpdateOptions = {
   current?: string
   commit?: string | null
   build?: BuildKind
+  // Build kind used for release trust-anchor checks (defaults to `build`).
+  // Compiled release binaries pass BUILD_KIND ("release"), so MEHEN_RELEASE_KEYS
+  // is never honoured even over loopback.
+  trustBuild?: BuildKind
+  // Test-only override for the build's compiled trust anchor.
+  compiledKeys?: readonly ReleaseKey[]
   check?: boolean
   force?: boolean
   version?: string | null
@@ -380,7 +387,7 @@ async function recoverOrReconcile(options: UpdateOptions, state: InstallState): 
 // The signed manifest and the key whose signature verified it.
 async function fetchManifest(options: UpdateOptions, base: string): Promise<{ manifest: SignedManifest; keyId: string }> {
   const fetcher = boundFetch(options)
-  const keys = releaseTrust(options.env, base, options.build ?? null)
+  const keys = releaseTrust(options.env, base, options.trustBuild !== undefined ? options.trustBuild : (options.build ?? BUILD_KIND), options.compiledKeys)
   const bytes = await releaseBytes(options.version ? `${base}/v${options.version}/manifest.json` : `${base}/latest.json`, 1024 * 1024, fetcher)
   let value: unknown
   try {
@@ -394,12 +401,18 @@ async function fetchManifest(options: UpdateOptions, base: string): Promise<{ ma
 }
 
 // Keeps the binary being replaced as `.mehen.previous` with its record, by
-// copy then one rename; the record has null key fields when it was never
-// recorded as signed.
+// exclusive write to a random temp file then one rename; the record has null
+// key fields when it was never recorded as signed.
 async function keepPrevious(install: Installation, record: InstalledRecord): Promise<void> {
-  const temp = `${install.files.previous}.tmp-${process.pid}`
-  await copyFile(install.binary, temp)
-  await rename(temp, install.files.previous)
+  const temp = `${install.files.previous}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`
+  const bytes = await readFile(install.binary)
+  try {
+    await writeFile(temp, bytes, { mode: 0o755, flag: "wx" })
+    await rename(temp, install.files.previous)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
   await writePrivateAtomic(install.files.previousMeta, `${JSON.stringify(record, null, 2)}\n`)
 }
 
@@ -459,7 +472,7 @@ async function rollback(options: UpdateOptions, state: InstallState, step: (s: U
   const r = record as InstalledRecord
   if (typeof r !== "object" || r === null || typeof r.version !== "string" || typeof r.sha256 !== "string" || typeof r.size !== "number" || r.keyId === null || r.manifest === null || typeof r.manifest !== "object") throw refuse()
   const base = downloadBase(options.env)
-  const keys = releaseTrust(options.env, base, options.build ?? null)
+  const keys = releaseTrust(options.env, base, options.trustBuild !== undefined ? options.trustBuild : (options.build ?? BUILD_KIND), options.compiledKeys)
   let manifest: SignedManifest
   let keyId: string
   try {
@@ -675,7 +688,7 @@ export const updateCommand: Command = {
     if (!check && self === null) throw installedBinaryRequired("update")
     if (args.bool("rollback") && (args.bool("force") || args.string("version") !== null)) throw usageError("--rollback takes no --force or --version.")
     const install = installation(self ?? process.execPath)
-    const options: UpdateOptions = { env, install, by: background ? "auto" : "manual", build: selfBuild(env), force: args.bool("force"), version: args.string("version"), rollback: args.bool("rollback"), ...(background ? { wait: false } : {}) }
+    const options: UpdateOptions = { env, install, by: background ? "auto" : "manual", build: selfBuild(env), trustBuild: BUILD_KIND, force: args.bool("force"), version: args.string("version"), rollback: args.bool("rollback"), ...(background ? { wait: false } : {}) }
     if (check) {
       const result = await update({ ...options, check: true })
       if (json) printJson(result)
@@ -733,6 +746,30 @@ export type McpIdleLaunch = {
   isIdle: () => boolean
 }
 
+const BACKGROUND_UPDATE_SCRUBBED = new Set(["MEHEN_DL_BASE", "MEHEN_RELEASE_KEYS", "MEHEN_INSTALL_URL"])
+
+// Environment handed to a detached `mehen update --background` child: always
+// scrubs release-override variables on normal CLI invocations so an untrusted
+// shell cannot redirect background self-updates. On an idle MCP launch, scrubs
+// MEHEN_INSTALL_URL always and MEHEN_DL_BASE / MEHEN_RELEASE_KEYS in release builds.
+export function backgroundUpdaterEnv(
+  env: Env,
+  idle: { env: Record<string, string>; target: string } | null,
+  build: BuildKind = BUILD_KIND,
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {}
+  const source = idle ? idle.env : env
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue
+    if (!idle && BACKGROUND_UPDATE_SCRUBBED.has(key)) continue
+    if (idle && (key === "MEHEN_INSTALL_URL" || (build === "release" && BACKGROUND_UPDATE_SCRUBBED.has(key)))) continue
+    out[key] = value
+  }
+  out.MEHEN_UPDATE_CHILD = "1"
+  if (idle) out[UPDATE_TARGET] = idle.target
+  return out
+}
+
 // After a command, in `main`'s finally: spawns the detached background
 // updater when a check is due. Due 1 hour after the last check, with up to
 // 5 minutes of spread (15 minutes after a failure; both written by the
@@ -768,7 +805,7 @@ export async function scheduleBackgroundUpdate(env: Env, command: string | undef
   try {
     // No await from here to the spawn: a call that arrived meanwhile wins.
     if (idle && !idle.isIdle()) return "skipped"
-    const childEnv = idle ? { ...idle.env, MEHEN_UPDATE_CHILD: "1", [UPDATE_TARGET]: install.binary } : { ...env, MEHEN_UPDATE_CHILD: "1" }
+    const childEnv = backgroundUpdaterEnv(env, idle ? { env: idle.env, target: install.binary } : null)
     const child = spawn(executable, ["update", "--background"], { env: childEnv, detached: true, stdio: ["ignore", fd, fd] })
     child.on("error", () => {})
     child.unref()
@@ -855,7 +892,7 @@ export async function healInForeground(env: Env, options: { budgetMs?: number } 
   const deadline = new AbortController()
   const timer = setTimeout(() => deadline.abort(), options.budgetMs ?? HEAL_BUDGET_MS)
   try {
-    const report = await update({ env, install, by: "heal", build, signal: deadline.signal })
+    const report = await update({ env, install, by: "heal", build, trustBuild: BUILD_KIND, signal: deadline.signal })
     await appendUpdateLog(install, { event: "heal", result: report.result, from: report.from ?? report.current, to: report.to ?? null })
     if (deadline.signal.aborted) return null
     const onDisk = report.result === "updated" ? report.to : report.current

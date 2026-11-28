@@ -1,8 +1,8 @@
 // The one client bundle: reads the page's boot payload and wires that page.
 
 import { initOidc } from "./pages/oidc-verify.ts"
-import { colorSchemeMeta, readAppearance, themeColour } from "./appearance.ts"
-import { all, find, readBoot, showError } from "./dom.ts"
+import { all, readBoot, showError } from "./dom.ts"
+import { initThemeToggle } from "./theme-control.ts"
 import { initAccount, initRecover, initRecoverPasskey, initSignin, initSignout } from "./pages/account.ts"
 import { initConnect, initConnectWaiting } from "./pages/requests-connect.ts"
 import { initIntake } from "./pages/requests-intake.ts"
@@ -113,25 +113,13 @@ function wirePlatformKeys(): void {
   }
 }
 
-function wireSystemThemeMeta(): void {
-  if (typeof matchMedia !== "function") return
-  const query = matchMedia("(prefers-color-scheme: dark)")
-  const sync = () => {
-    const choice = readAppearance(localStorage)
-    find<HTMLMetaElement>('meta[name="color-scheme"]')?.setAttribute("content", colorSchemeMeta(choice))
-    find<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", themeColour(choice, query.matches))
-  }
-  sync()
-  query.addEventListener("change", sync)
-}
-
 function start(): void {
   const boot = readBoot()
   try {
     // First, so a stale tab refuses every call the page's wiring makes.
     const shell = initShell(boot)
     wirePlatformKeys()
-    wireSystemThemeMeta()
+    initThemeToggle()
     initSignout()
     wireCopy()
     wireSecretToggle()

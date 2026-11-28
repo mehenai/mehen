@@ -1,0 +1,98 @@
+/* Mehen canonical semantic tokens: Papyrus (light) and Lapis / Midnight (dark).
+   Shared light-dark() layer across apps/web, apps/docs and apps/vault so every
+   surface uses the same verified WCAG AA pairs. The @font-face paths point at
+   ../fonts/ so consumers copying tokens/ and fonts/ side by side need no edits. */
+
+@font-face { font-family: "Fraunces"; src: url(../fonts/Fraunces-normal-100-900.woff2) format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Fraunces"; src: url(../fonts/Fraunces-italic-100-900.woff2) format("woff2"); font-weight: 100 900; font-style: italic; font-display: swap; }
+@font-face { font-family: "Inter"; src: url(../fonts/Inter-normal-100-900.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url(../fonts/JetBrainsMono-normal-100-800.woff2) format("woff2"); font-weight: 100 800; font-display: swap; }
+
+:root {
+  color-scheme: light;
+
+  /* Raw brand palette primitives */
+  --cream: #f3ead8;
+  --cream-deep: #e9dcc2;
+  --bone: #fbf7ee;
+  --apricot: #f2a65a;
+  --ember: #d4502b;
+  --teal: #1f6f73;
+  --teal-deep: #164f54;
+  --gold: #d9a741;
+  --midnight: #0f1626;
+  --midnight-2: #18223a;
+  --midnight-3: #0b111e;
+  --lapis: #2a4b8f;
+  --faience: #6ccfc6;
+
+  /* Surfaces and borders */
+  --canvas: light-dark(var(--cream), var(--midnight));
+  --sidebar: light-dark(var(--cream-deep), var(--midnight-3));
+  --surface: light-dark(var(--bone), var(--midnight-2));
+  --raised: light-dark(#fffdf7, #1e2a45);
+  --overlay: light-dark(var(--bone), #1e2a45);
+  --code-bg: light-dark(var(--cream), #0c1322);
+  --hover: light-dark(rgb(28 25 21 / 0.05), rgb(251 247 238 / 0.05));
+  --active: light-dark(rgb(28 25 21 / 0.08), rgb(251 247 238 / 0.09));
+  --line: light-dark(rgb(28 25 21 / 0.12), rgb(251 247 238 / 0.12));
+  --line-soft: light-dark(rgb(28 25 21 / 0.07), rgb(251 247 238 / 0.07));
+  --line-strong: light-dark(rgb(28 25 21 / 0.2), rgb(251 247 238 / 0.2));
+  --scrim: light-dark(rgb(28 25 21 / 0.35), rgb(4 7 14 / 0.6));
+  --selection: light-dark(rgb(31 111 115 / 0.18), rgb(42 75 143 / 0.6));
+
+  /* Ink hierarchy (every pair >= 4.5:1 on both --canvas and --surface) */
+  --ink: light-dark(#1c1915, var(--bone));
+  --ink-muted: light-dark(#4b443b, #c9cedb);
+  --ink-faint: light-dark(#665d4f, #9aa3b8);
+  --mute: var(--ink-faint);
+
+  /* Accent: teal on Papyrus, faience on Lapis */
+  --accent: light-dark(var(--teal), var(--faience));
+  --accent-strong: light-dark(var(--teal-deep), #8fdcd5);
+  --accent-soft: light-dark(rgb(31 111 115 / 0.12), rgb(108 207 198 / 0.14));
+  --accent-faint: light-dark(rgb(31 111 115 / 0.06), rgb(108 207 198 / 0.07));
+  --accent-ink: light-dark(var(--bone), var(--midnight));
+
+  /* Primary: pressed ember on Papyrus, warm apricot on Lapis */
+  --primary: light-dark(#c4461f, var(--apricot));
+  --primary-strong: light-dark(#b03d1a, #f6b878);
+  --primary-soft: light-dark(rgb(212 80 43 / 0.12), rgb(242 166 90 / 0.14));
+  --primary-ink: light-dark(var(--bone), var(--midnight));
+  --primary-shadow: 0 6px 18px light-dark(rgb(212 80 43 / 0.22), rgb(242 166 90 / 0.18));
+
+  /* Semantic status tones (WCAG AA on surface, canvas and tinted pills) */
+  --ok: light-dark(#266f44, #7fd29a);
+  --ok-soft: light-dark(rgb(38 111 68 / 0.12), rgb(127 210 154 / 0.14));
+  --warn: light-dark(#8a5a12, #ecc45a);
+  --warn-soft: light-dark(rgb(138 90 18 / 0.12), rgb(236 196 90 / 0.12));
+  --danger: light-dark(#ab2a22, #f08a6a);
+  --danger-soft: light-dark(rgb(171 42 34 / 0.1), rgb(240 138 106 / 0.14));
+  --danger-ink: light-dark(var(--bone), var(--midnight));
+
+  /* Mark tokens: ink coil + ember sun on Papyrus; gold coil + apricot sun on Lapis */
+  --coil: light-dark(#1c1915, var(--gold));
+  --sun: light-dark(var(--ember), var(--apricot));
+  --bg: var(--surface);
+
+  /* Typography and layout */
+  --serif: "Fraunces", Georgia, serif;
+  --display: var(--serif);
+  --sans: "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius: 16px;
+  --wrap: 1180px;
+  --shadow: 0 1px 2px light-dark(rgb(28 25 21 / 0.04), rgb(0 0 0 / 0.35)), 0 14px 36px light-dark(rgb(90 60 20 / 0.08), rgb(0 0 0 / 0.45));
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+html[data-theme="system"] {
+  color-scheme: light dark;
+}

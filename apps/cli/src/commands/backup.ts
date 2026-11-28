@@ -24,11 +24,11 @@ import { compareBackups, compareLines } from "../backup/compare.ts"
 import { exportDir, exportTargets, exportTo, readBackupStatus, ownRecipients, statusLines } from "../backup/export.ts"
 import { generateBackupKey } from "../backup/keygen.ts"
 import { bundleSummary, openBundle, summaryLines } from "../backup/open.ts"
-import { type EnvRestoreResult, type RestoreMode, type RestoreResult, enrolledMachineCheck, readIdentity, refuseKeyArgument, restoreEnv, restoreSnapshot } from "../backup/restore.ts"
+import { type EnvRestoreResult, type ExportVerifyResult, type RestoreMode, type RestoreResult, enrolledMachineCheck, readIdentity, refuseKeyArgument, restoreEnv, restoreSnapshot, verifyExport } from "../backup/restore.ts"
 import { RECIPIENTS_ENV, backupRecipients, namedRecipients, takeSnapshot } from "../backup/snapshot.ts"
 import { relativeAgo } from "./items.ts"
 
-const USAGE = "mehen backup keygen --out <path> [--on-enrolled-machine] | snapshot --plan <path> --to <dir> [--recipient <age1...>]... | check <snp_id.age|export.age> | restore <snp_id.age> --identity <file|-> (--verify-only | --to <dir> | --in-place [--force]) [--on-enrolled-machine] | restore <export.age> --identity <file|-> --env <dir> | export --to <dir> [--recipient <bkr_id>]... | status | open <export.age> --identity <file|-> | compare <snp_id.age> <export.age> --identity <file|-> --map <file>"
+const USAGE = "mehen backup keygen --out <path> [--on-enrolled-machine] | snapshot --plan <path> --to <dir> [--recipient <age1...>]... | check <snp_id.age|export.age> | restore <snp_id.age> --identity <file|-> (--verify-only | --to <dir> | --in-place [--force]) [--on-enrolled-machine] | restore <export.age> --identity <file|-> (--verify-only | --env <dir>) | export --to <dir> [--recipient <bkr_id>]... | status | open <export.age> --identity <file|-> | compare <snp_id.age> <export.age> --identity <file|-> --map <file>"
 const HELP = "mehen backup --help"
 
 const FLAGS_FOR: Record<string, readonly string[]> = {
@@ -59,7 +59,7 @@ function required(args: ParsedArgs, flag: string, action: string): string {
 
 function restoreMode(args: ParsedArgs): RestoreMode {
   const modes = [args.bool("verify-only"), args.string("to") !== null, args.bool("in-place")].filter(Boolean).length
-  if (modes !== 1) throw usageError("mehen backup restore needs exactly one of --verify-only, --to <dir> or --in-place for a snapshot, or --env <dir> for an export.", HELP)
+  if (modes !== 1) throw usageError("mehen backup restore needs exactly one of --verify-only, --to <dir> or --in-place for a snapshot, or --verify-only or --env <dir> for an export.", HELP)
   if (args.bool("force") && !args.bool("in-place")) throw usageError("--force goes with --in-place only.", HELP)
   if (args.bool("verify-only")) return { kind: "verify-only" }
   if (args.bool("in-place")) return { kind: "in-place", force: args.bool("force") }
@@ -75,6 +75,15 @@ function restoreLines(result: RestoreResult): string[] {
     return `${r.outcome.padEnd(10)} ${r.path}`
   })
   return [...lines, `restored ${result.written} of ${result.files} file${result.files === 1 ? "" : "s"} from ${result.machine}, ${day} (${result.id})`]
+}
+
+function exportVerifyLines(result: ExportVerifyResult): string[] {
+  const day = result.exportedAt.slice(0, 10)
+  const lines = [
+    `restorable: ${result.items} credential${result.items === 1 ? "" : "s"}, ${result.projects.length} project${result.projects.length === 1 ? "" : "s"} from ${result.workspace.slug}, ${day} (${result.id})`,
+  ]
+  for (const s of result.skipped) lines.push(`skipped ${s.project}: ${s.why}`)
+  return lines
 }
 
 function envRestoreLines(result: EnvRestoreResult): string[] {
@@ -262,9 +271,19 @@ export const backupCommand: Command = {
 
     const envDir = args.string("env")
     if (envDir !== null || !isSnapshotName(target as string)) {
-      if (envDir === null || args.bool("verify-only") || args.string("to") !== null || args.bool("in-place") || args.bool("force")) throw usageError("An export restores with --env <dir> alone (`mehen backup open` lists what it holds); --verify-only, --to and --in-place are for a snapshot (<snp_id>.age).", HELP)
+      const verifyOnly = args.bool("verify-only")
+      const modes = [verifyOnly, envDir !== null].filter(Boolean).length
+      if (modes !== 1 || args.string("to") !== null || args.bool("in-place") || args.bool("force")) {
+        throw usageError("An export restores with --env <dir> or --verify-only alone; --to and --in-place are for a snapshot (<snp_id>.age).", HELP)
+      }
       const identities = await identityFor(args, env, "restore")
-      const result = await restoreEnv({ archivePath: target as string, identities, dir: envDir })
+      if (verifyOnly) {
+        const result = await verifyExport({ archivePath: target as string, identities })
+        if (json) printJson(result)
+        else for (const line of exportVerifyLines(result)) printLine(line)
+        return EXIT.ok
+      }
+      const result = await restoreEnv({ archivePath: target as string, identities, dir: envDir as string })
       if (json) printJson(result)
       else for (const line of envRestoreLines(result)) printLine(line)
       return EXIT.ok

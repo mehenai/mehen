@@ -8,8 +8,8 @@
 // asked for its public half, so the public JWK is kept beside the blob and
 // proved against it with a signed challenge before it is ever reused.
 
-import { accessSync, constants, lstatSync } from "node:fs"
-import { readFile, rm } from "node:fs/promises"
+import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs"
+import { rm } from "node:fs/promises"
 import { userInfo } from "node:os"
 import { join } from "node:path"
 import { type DeviceJwk, type ProofSigner, importDeviceKey, isDeviceJwk, webCryptoSigner } from "@mehen/protocol"
@@ -59,14 +59,55 @@ function isKeyScope(value: unknown): value is KeyScope {
   return typeof s.vault === "string" && (s.tenant === null || typeof s.tenant === "string")
 }
 
+// Opens a private key-bearing file without following links, verifies the
+// opened descriptor itself (regular file, owned by this user, mode 0600 or
+// tighter), and reads from that same fd so a swap between check and read
+// cannot redirect it.
+function readPrivateFileFd(path: string, owner = userInfo().uid): string {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  let fd: number
+  try {
+    fd = openSync(path, flags)
+  } catch (error) {
+    if ((error as { code?: string }).code === "ELOOP") {
+      throw new CliError("key_insecure", `Refusing to use ${path}: it is a symbolic link, so the device key would be read from somewhere else.`, {
+        say: `Remove the link at ${path} and enrol this machine again with \`mehen enrol\`.`,
+      })
+    }
+    throw error
+  }
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile()) {
+      throw new CliError("key_insecure", `Refusing to use ${path}: it is not a regular file.`, {
+        say: `Move ${path} aside and enrol this machine again with \`mehen enrol\`.`,
+      })
+    }
+    if (info.uid !== owner) {
+      throw new CliError("key_insecure", `Refusing to use ${path}: it is owned by another user (uid ${info.uid}), so it is not this machine's key.`, {
+        say: `Remove ${path} (or take ownership of it) and enrol this machine again with \`mehen enrol\`.`,
+      })
+    }
+    if ((info.mode & 0o077) !== 0) {
+      const mode = (info.mode & 0o777).toString(8).padStart(3, "0")
+      throw new CliError("key_insecure", `Refusing to use ${path}: its mode is ${mode}, so other users on this machine can read it.`, {
+        command: `chmod 600 ${path}`,
+        say: `Restrict the device key with \`chmod 600 ${path}\`; if someone else may have copied it, revoke this device and enrol again.`,
+      })
+    }
+    return readFileSync(fd, "utf8")
+  } finally {
+    closeSync(fd)
+  }
+}
+
 // The scope recorded beside the key, or null when there is none mehen can read
 // (missing, a link, not this user's, malformed): a key from before scopes
 // were recorded, which the caller adopts for the vault at hand.
 export async function readKeyScope(dir: string, backend: Backend): Promise<KeyScope | null> {
   const path = keyScopePath(dir, backend)
   try {
-    await assertPrivateFile(path)
-    const parsed: unknown = JSON.parse(await readFile(path, "utf8"))
+    const parsed: unknown = JSON.parse(readPrivateFileFd(path))
     return isKeyScope(parsed) ? { vault: parsed.vault, tenant: parsed.tenant } : null
   } catch {
     return null
@@ -239,8 +280,7 @@ async function signsForItself(key: DeviceKey, jwk: DeviceJwk): Promise<boolean> 
 async function reusableSoftwareKey(path: string): Promise<{ key: DeviceKey; jwk: DeviceJwk } | null> {
   let file: SoftwareKeyFile
   try {
-    await assertPrivateFile(path)
-    const parsed: unknown = JSON.parse(await readFile(path, "utf8"))
+    const parsed: unknown = JSON.parse(readPrivateFileFd(path))
     if (!isSoftwareKeyFile(parsed)) return null
     file = parsed
   } catch {
@@ -266,8 +306,7 @@ async function reusableEnclaveKey(helper: string, blobPath: string, publicPath: 
   let parsed: unknown
   try {
     await assertPrivateFile(blobPath)
-    await assertPrivateFile(publicPath)
-    parsed = JSON.parse(await readFile(publicPath, "utf8"))
+    parsed = JSON.parse(readPrivateFileFd(publicPath))
   } catch {
     return null
   }
@@ -333,9 +372,7 @@ export async function loadDeviceKey(dir: string, backend: Backend, env: Env, opt
 // plain private public JWK.
 async function enclavePublicJwk(dir: string): Promise<DeviceJwk | null> {
   try {
-    const path = enclavePublicKeyPath(dir)
-    await assertPrivateFile(path)
-    const parsed: unknown = JSON.parse(await readFile(path, "utf8"))
+    const parsed: unknown = JSON.parse(readPrivateFileFd(enclavePublicKeyPath(dir)))
     return isDeviceJwk(parsed) && !("d" in parsed) ? { kty: "EC", crv: "P-256", x: parsed.x, y: parsed.y } : null
   } catch {
     return null
@@ -343,14 +380,28 @@ async function enclavePublicJwk(dir: string): Promise<DeviceJwk | null> {
 }
 
 // The key a session signs with and its public half as loaded: for a software
-// key derived from the very file loaded, for an enclave key its sidecar read
-// at load. A write that follows an answer compares the slot against this,
-// never against what is on disk by then. Null when the
+// key derived from the very file descriptor checked and read, for an enclave
+// key its sidecar read at load. A write that follows an answer compares the
+// slot against this, never against what is on disk by then. Null when the
 // public half cannot be known, which permits no such write.
 export async function loadSigningKey(dir: string, backend: Backend, env: Env, options: KeyLoadOptions = {}): Promise<{ key: DeviceKey; jwk: DeviceJwk | null }> {
   const path = keyPath(dir, backend)
+  if (backend === "secure-enclave") {
+    try {
+      await assertPrivateFile(path)
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") throw error
+      throw new CliError("unauthenticated", `The device key ${path} is missing, so this machine cannot prove who it is.`, {
+        command: "mehen enrol --workspace <slug>",
+        say: "Enrol this machine again with `mehen enrol --workspace <slug>` and accept it in the browser.",
+      })
+    }
+    const key = enclaveKey(options.observe ? await observedHelper(env) : await requireHelper(env), path)
+    return { key, jwk: await enclavePublicJwk(dir) }
+  }
+  let text: string
   try {
-    await assertPrivateFile(path)
+    text = readPrivateFileFd(path)
   } catch (error) {
     if ((error as { code?: string }).code !== "ENOENT") throw error
     throw new CliError("unauthenticated", `The device key ${path} is missing, so this machine cannot prove who it is.`, {
@@ -358,13 +409,9 @@ export async function loadSigningKey(dir: string, backend: Backend, env: Env, op
       say: "Enrol this machine again with `mehen enrol --workspace <slug>` and accept it in the browser.",
     })
   }
-  if (backend === "secure-enclave") {
-    const key = enclaveKey(options.observe ? await observedHelper(env) : await requireHelper(env), path)
-    return { key, jwk: await enclavePublicJwk(dir) }
-  }
   let parsed: unknown = null
   try {
-    parsed = JSON.parse(await Bun.file(path).text())
+    parsed = JSON.parse(text)
   } catch {
     parsed = null
   }

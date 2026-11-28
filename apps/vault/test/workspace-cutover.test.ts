@@ -104,39 +104,46 @@ it("the limiter refuses before any cutover probe, even with an incomplete direct
   await f.env.DB.prepare("DELETE FROM workspace_cutover").run()
   const probe = vi.fn(() => { throw new Error("Rate-limited requests must not probe the DO") })
   const bindings = { ...f.env,TENANT_VAULT: new Proxy(f.env.TENANT_VAULT,{ get() { return probe } }),RATE_LIMITER: { limit: async () => ({ success: false }) } as unknown as RateLimit }
-  const response = await worker.fetch(new Request("https://vault.test/healthz"),bindings,createExecutionContext())
+  const response = await worker.fetch(new Request("https://vault.test/api/account"),bindings,createExecutionContext())
   expect(response.status).toBe(429)
   expect(await response.json()).toEqual({ error: "rate_limited",message: "Too many requests; slow down." })
   expect(probe).not.toHaveBeenCalled()
 })
 
-it("health caches only success for less than 60 seconds and rechecks deleted markers at expiry",async () => {
+it("caches a verified cutover for the isolate lifetime per (DB, TENANT_VAULT) pair and never caches failures",async () => {
   const f = await createWorkspaceFixture(),clock = vi.spyOn(Date,"now").mockReturnValue(Date.now())
   let reads = 0
-  const db = new Proxy(f.env.DB,{ get(target,key) {
+  const wrapDb = () => new Proxy(f.env.DB,{ get(target,key) {
     if (key === "prepare") return (query: string) => { reads++; return target.prepare(query) }
     return Reflect.get(target,key)
   } })
   const probe = vi.fn(() => ({ cutoverGeneration: async () => WORKSPACE_GENERATION }))
-  const bindings = { ...f.env,DB: db,TENANT_VAULT: new Proxy(f.env.TENANT_VAULT,{ get(target,key) { return key === "getByName" ? probe : Reflect.get(target,key) } }) }
-  const request = () => worker.fetch(new Request("https://vault.test/healthz"),bindings,createExecutionContext())
+  const wrapVault = () => new Proxy(f.env.TENANT_VAULT,{ get(target,key) { return key === "getByName" ? probe : Reflect.get(target,key) } })
+  const db = wrapDb(),vault = wrapVault()
+  const bindings = { ...f.env,DB: db,TENANT_VAULT: vault }
+  const request = (envBindings = bindings) => worker.fetch(new Request("https://vault.test/healthz"),envBindings,createExecutionContext())
   try {
     expect((await request()).status).toBe(200)
     expect(probe).toHaveBeenCalledTimes(1)
     expect(reads).toBe(1)
     await f.env.DB.prepare("DELETE FROM workspace_cutover").run()
-    clock.mockReturnValue(Date.now()+59_999)
+    clock.mockReturnValue(Date.now()+3_600_000)
+    // Same (DB, TENANT_VAULT) pair remains verified for the isolate lifetime without re-reading D1.
     expect((await request()).status).toBe(200)
     expect(probe).toHaveBeenCalledTimes(1)
     expect(reads).toBe(1)
-    clock.mockReturnValue(Date.now()+1)
-    const expired = await request()
-    expect(expired.status).toBe(502)
-    expect(await expired.json()).toEqual(refusal)
+    // A fresh binding pair probes D1, fails closed, and does not cache the failure.
+    const freshBindings = { ...f.env,DB: db,TENANT_VAULT: wrapVault() }
+    const failed = await request(freshBindings)
+    expect(failed.status).toBe(502)
+    expect(await failed.json()).toEqual(refusal)
     expect(reads).toBe(2)
     expect(probe).toHaveBeenCalledTimes(1)
     await f.env.DB.prepare("INSERT INTO workspace_cutover VALUES (1,?)").bind(WORKSPACE_GENERATION).run()
-    expect((await request()).status).toBe(200)
+    expect((await request(freshBindings)).status).toBe(200)
+    expect(probe).toHaveBeenCalledTimes(2)
+    expect(reads).toBe(3)
+    expect((await request(freshBindings)).status).toBe(200)
     expect(probe).toHaveBeenCalledTimes(2)
     expect(reads).toBe(3)
   } finally { clock.mockRestore() }

@@ -1,4 +1,4 @@
-/* Mehen brand tokens: lapis and gold (dark). The old dark lander; nothing imports it now. */
+/* Mehen brand tokens: lapis and gold (dark). Paired with papyrus.css via semantic.css. */
 
 @font-face { font-family: "Fraunces"; src: url(../fonts/Fraunces-normal-100-900.woff2) format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: "Fraunces"; src: url(../fonts/Fraunces-italic-100-900.woff2) format("woff2"); font-weight: 100 900; font-style: italic; font-display: swap; }

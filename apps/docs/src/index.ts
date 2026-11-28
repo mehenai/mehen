@@ -6,7 +6,7 @@
 // answer. Query strings are never logged (invocation logs are off).
 
 import { renderSearch, SEARCH_LIMIT } from "./search-page.ts"
-import { type SearchEntry, search } from "./search.ts"
+import { MAX_QUERY_CHARS, type SearchEntry, search } from "./search.ts"
 
 export type Env = { ASSETS: Fetcher }
 
@@ -58,7 +58,7 @@ function cacheControl(pathname: string): string {
   return `public, max-age=${longLived ? DAY : FIVE_MINUTES}`
 }
 
-const TEXT_FILES = new Set(["/llms.txt", "/llms-full.txt", "/robots.txt"])
+const TEXT_FILES = new Set(["/llms.txt", "/llms-core.txt", "/llms-full.txt", "/robots.txt"])
 
 function contentType(pathname: string): string | null {
   if (pathname.endsWith(".md")) return "text/markdown; charset=utf-8"
@@ -72,16 +72,32 @@ export function twinPath(pathname: string): string {
   return pathname === "/" ? "/index.md" : `${pathname}.md`
 }
 
+function mediaQuality(accept: string, target: string): number {
+  let best = -1
+  for (const part of accept.split(",")) {
+    const [type, ...params] = part.trim().toLowerCase().split(";")
+    if (type?.trim() !== target) continue
+    const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="))
+    const value = q === undefined ? 1 : Number(q.slice(2))
+    if (!Number.isNaN(value) && value > best) best = value
+  }
+  return best
+}
+
 // Whether the client asked for markdown: `text/markdown` in Accept, with a
 // quality above zero.
 export function wantsMarkdown(accept: string | null): boolean {
   if (!accept) return false
-  return accept.split(",").some((part) => {
-    const [type, ...params] = part.trim().toLowerCase().split(";")
-    if (type?.trim() !== "text/markdown") return false
-    const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="))
-    return q === undefined || Number(q.slice(2)) > 0
-  })
+  return mediaQuality(accept, "text/markdown") > 0
+}
+
+// Whether the client prefers JSON over HTML on /search.
+export function wantsJson(accept: string | null): boolean {
+  if (!accept) return false
+  const json = mediaQuality(accept, "application/json")
+  if (json <= 0) return false
+  const htmlQ = mediaQuality(accept, "text/html")
+  return htmlQ < 0 || json >= htmlQ
 }
 
 // The page list and the search index, read once per isolate from the
@@ -126,9 +142,16 @@ function withHeaders(response: Response, pathname: string, extra: Record<string,
 
 async function searchPage(request: Request, env: Env, url: URL): Promise<Response> {
   const query = url.searchParams.get("q") ?? ""
+  if (wantsJson(request.headers.get("Accept"))) {
+    const index = await searchIndex(env, url)
+    const hits = search(index, query, SEARCH_LIMIT)
+    const body = `${JSON.stringify({ query: query.slice(0, MAX_QUERY_CHARS), hits })}\n`
+    const headers = new Headers({ ...SECURITY_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store", Vary: "Accept" })
+    return new Response(request.method === "HEAD" ? null : body, { headers })
+  }
   const [shell, index] = await Promise.all([env.ASSETS.fetch(new Request(new URL("/search", url))).then((r) => r.text()), searchIndex(env, url)])
   const body = renderSearch(shell, query, search(index, query, SEARCH_LIMIT))
-  const headers = new Headers({ ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+  const headers = new Headers({ ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", Vary: "Accept" })
   return new Response(request.method === "HEAD" ? null : body, { headers })
 }
 
@@ -139,17 +162,19 @@ export default {
       return new Response("Method not allowed\n", { status: 405, headers: { ...SECURITY_HEADERS, Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } })
     }
     const pathname = url.pathname
+    const canonical = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname
     if (pathname === "/.well-known/security.txt") {
       const headers = { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": `public, max-age=${FIVE_MINUTES}` }
       return new Response(request.method === "HEAD" ? null : securityTxt("https://docs.mehen.dev"), { headers })
     }
-    if (pathname === "/search") return await searchPage(request, env, url)
-    const isPage = (await pageList(env, url)).has(pathname)
+    if (canonical === "/search") return await searchPage(request, env, url)
+    const isPage = (await pageList(env, url)).has(canonical)
     const negotiated = isPage && wantsMarkdown(request.headers.get("Accept"))
-    const assetPath = negotiated ? twinPath(pathname) : pathname
+    const assetPath = negotiated ? twinPath(canonical) : pathname
     const asset = await env.ASSETS.fetch(new Request(new URL(`${assetPath}${url.search}`, url), request))
     const extra: Record<string, string> = isPage ? { Vary: "Accept" } : {}
     if (negotiated) extra["Content-Location"] = assetPath
+    else if (isPage && asset.status === 200) extra.Link = `<${twinPath(canonical)}>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"; type="text/plain"`
     return withHeaders(asset, assetPath, extra)
   },
 } satisfies ExportedHandler<Env>

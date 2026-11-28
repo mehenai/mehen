@@ -34,7 +34,25 @@ To join a workspace on Mehen Cloud instead, its Connect an agent page writes the
 
 [The procedure your agent follows](setup.md)
 
+## Choose your path
+
+- [New to Mehen / Non-technical](start.md): One command sets up a private vault on your Mac or Linux laptop, creates your passkey and wires your agents.
+- [Claude Code, Codex, pi and OpenCode](guides/harnesses.md): Wire MCP tools, the skill and `.env` guard hooks across twelve supported coding agents.
+- [Run YOLO safely](guides/unattended-agents.md): Pair full-auto or overnight runs with guard hooks, sandboxes, capped mandates and the unbreakable floor.
+- [Teams and Mehen Cloud](start/team.md): Shared workspaces, roles, team projects and phone approvals on Mehen Cloud (early access).
+- [Self-host](start/another-machine.md): Keep vault files off your agent's machine on a home server, Tailscale box or Docker container.
+
 ## How it works
+
+```diagram how-mehen-works
+AI Agent (holds name, never key)
+  --[ mehen fetch github + device proof ]--> Mehen Vault (sealed keys inside)
+                                               |-> Bound API (api.github.com): injects real key
+                                               |-> Unbound host (evil.example): refused before sending
+                                               |-> Held write -> Human + Passkey approves exact request
+                                               |-> Hash-linked audit log records every event
+  <--[ scrubbed response ]-------------------- Mehen Vault
+```
 
 ### Ask
 
@@ -61,4 +79,4 @@ Running the vault somewhere else? [Run it on another machine](start/another-mach
 
 ## For agents
 
-Every page is also markdown at `<path>.md`. Start with [`/llms.txt`](/llms.txt), [`/setup.md`](/setup.md) and [`/skill.md`](/skill.md).
+Every page is also markdown at `<path>.md` (or with `Accept: text/markdown`). Start with [`/llms-core.txt`](/llms-core.txt) for a compact core bundle, [`/llms.txt`](/llms.txt) for the full index, [`/setup.md`](/setup.md) and [`/skill.md`](/skill.md).

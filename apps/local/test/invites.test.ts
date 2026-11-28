@@ -40,7 +40,9 @@ test("invites by link only, and a second person joins through it and is confirme
   const people = await owner.page("/w/local/people")
   expect(people).toContain('data-region="invite-link-only"')
   expect(people).not.toContain('data-input="invite-email"')
-  expect(await owner.page("/w/local/")).toContain("Invite someone by link; you confirm them once they have joined.")
+  const home = await owner.page("/w/local/")
+  expect(home).not.toContain("Email-bound invitations")
+  expect(home).toContain("Register a portable backup key")
 
   const link = await owner.invite("local", { role: "guest", email: null, teams: [], shares: [{ project: project.id, level: "edit", protected: false, expiresAt: null }], expiresAt, onJoin: "confirm" })
   expect(link.url).toBe(`${vault.origin}/signup#${link.code}`)

@@ -112,8 +112,10 @@ export class LocalD1Statement {
 
 export class LocalD1 {
   readonly db: Database
+  private readonly path: string
 
   constructor(path: string) {
+    this.path = path
     assertPlainSqliteTarget(path)
     this.db = new Database(path, { create: true, strict: false })
     this.db.run("PRAGMA journal_mode = WAL")
@@ -148,6 +150,7 @@ export class LocalD1 {
       })()
       applied.push(name)
     }
+    enforcePrivateSqliteFiles(this.path)
     return applied
   }
 }

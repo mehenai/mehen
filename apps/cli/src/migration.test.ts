@@ -513,11 +513,12 @@ describe("untrusted journals", () => {
 
   test("ROOT_OWN includes runs.jsonl, adopt and managed-agents so status and doctor never misclassify a layout-2 root as legacy", async () => {
     const { ROOT_OWN, legacyLayout } = await import("./migration.ts")
-    for (const entry of ["runs.jsonl", "adopt", "managed-agents", "local-vault.json", "guard.json", "guard-installed.json", "setup-state.json", "settings.json", "backups", "bin"]) {
+    for (const entry of ["runs.jsonl", "guard-events.jsonl", "adopt", "managed-agents", "local-vault.json", "guard.json", "guard-installed.json", "setup-state.json", "settings.json", "backups", "bin"]) {
       expect(ROOT_OWN.has(entry)).toBe(true)
     }
     mkdirSync(root, { mode: 0o700 })
     writeFileSync(join(root, "runs.jsonl"), '{"at":"2026-01-01T00:00:00Z"}\n', { mode: 0o600 })
+    writeFileSync(join(root, "guard-events.jsonl"), '{"at":"2026-01-01T00:00:00Z","harness":"claude-code","tool":"read","rule":"secret-file","action":"deny"}\n', { mode: 0o600 })
     mkdirSync(join(root, "adopt"), { mode: 0o700 })
     writeFileSync(join(root, "managed-agents"), "", { mode: 0o600 })
     expect(await legacyLayout(root)).toBe(false)

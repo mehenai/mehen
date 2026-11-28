@@ -44,7 +44,7 @@ export function scoreEntry(entry: SearchEntry, tokens: string[], phrase: string)
   for (const token of tokens) {
     score += (h.includes(token) ? 3 : 0) + (t.includes(token) ? 2 : 0) + (x.includes(token) ? 1 : 0)
   }
-  if (phrase.length > 1 && (x.includes(phrase) || h.includes(phrase))) score += 2
+  if (phrase.length > 1 && (x.includes(phrase) || h.includes(phrase) || t.includes(phrase))) score += 2
   return score
 }
 

@@ -3,6 +3,7 @@
 // approval digest, response codings the redactor cannot read, the upstream
 // reason phrase, and echoes flagging the item for review.
 
+import { deflateSync, gzipSync } from "node:zlib"
 import { afterEach, describe, expect, it } from "vitest"
 import { runInDurableObject } from "cloudflare:test"
 import { env } from "cloudflare:workers"
@@ -375,13 +376,21 @@ describe("what comes back from the upstream", () => {
     expect(sent).toBe("gzip, br")
   })
 
-  it("returns 502 for a response in a coding the Worker does not decode, and passes gzip, br and identity", async () => {
-    for (const coding of ["zstd", "deflate", "compress", "gzip, zstd", "x-gzip"]) {
+  it("returns 502 for a response in a coding the Worker does not decode, and passes gzip, x-gzip, br, deflate and identity", async () => {
+    for (const coding of ["zstd", "compress", "gzip, zstd"]) {
       setUpstreamFetch(async () => new Response(`echo ${SECRET}`, { headers: { "content-encoding": coding } }))
       await expect(forwardRelay(material, null), coding).rejects.toMatchObject({ code: "upstream_failed", status: 502 })
     }
+    // Workers fetch() auto-decodes gzip and br (returning plaintext bytes with the header intact).
     for (const coding of ["gzip", "br", "identity", "GZIP"]) {
       setUpstreamFetch(async () => new Response(`echo ${SECRET}`, { headers: { "content-encoding": coding } }))
+      const res = await forwardRelay(material, null)
+      expect(await res.text(), coding).toBe("echo [redacted:echo-item]")
+      expect(res.headers.get("content-encoding")).toBeNull()
+    }
+    // Workers fetch() leaves x-gzip and deflate raw compressed; forwardRelay decodes them before redacting.
+    for (const [coding, body] of [["x-gzip", gzipSync(`echo ${SECRET}`)], ["deflate", deflateSync(`echo ${SECRET}`)]] as const) {
+      setUpstreamFetch(async () => new Response(body, { headers: { "content-encoding": coding } }))
       const res = await forwardRelay(material, null)
       expect(await res.text(), coding).toBe("echo [redacted:echo-item]")
       expect(res.headers.get("content-encoding")).toBeNull()

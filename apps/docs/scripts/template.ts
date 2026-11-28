@@ -66,17 +66,43 @@ function sectionLinks(site: SiteConfig, nav: readonly NavPage[], page: NavPage |
   })}`
 }
 
-// Every page under its section's eyebrow; agent-only pages last, under
-// "For agents".
+const COPY_ICON = new Html('<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>')
+
+const THEME_ICONS = new Html(
+  '<svg class="i theme-i theme-i-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>' +
+    '<svg class="i theme-i theme-i-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>' +
+    '<svg class="i theme-i theme-i-system" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+)
+
+function themeButton(): Html {
+  return html`<button class="theme" type="button" aria-label="Switch colour scheme" data-theme-toggle data-theme-mode="system" hidden>${THEME_ICONS}<span>System</span></button>`
+}
+
+// Every page grouped in collapsible sections; active section and Start here open
+// by default, agent-only pages last under "For agents".
 function sideLinks(site: SiteConfig, nav: readonly NavPage[], page: NavPage | null): Html {
-  const groups = liveSections(site, nav).map((s) => ({ title: s.title, pages: nav.filter((p) => p.section === s.id && !p.agentOnly) }))
+  const groups = liveSections(site, nav).map((s) => ({ id: s.id, title: s.title, pages: nav.filter((p) => p.section === s.id && !p.agentOnly) }))
   const agents = nav.filter((p) => p.agentOnly)
-  if (agents.length > 0) groups.push({ title: "For agents", pages: agents })
-  return html`${groups.filter((g) => g.pages.length > 0).map((g) => html`<p class="eyebrow">${g.title}</p>${g.pages.map((p) => html`<a href="${p.url}"${current(p.url === page?.url)}>${p.title}</a>`)}`)}`
+  if (agents.length > 0) groups.push({ id: "agents", title: "For agents", pages: agents })
+  const activeId = page?.agentOnly ? "agents" : (page?.section ?? null)
+  return html`${groups
+    .filter((g) => g.pages.length > 0)
+    .map((g) => {
+      const open = g.id === "start" || g.id === activeId
+      return html`<details class="side-group"${open ? html` open` : ""}><summary class="eyebrow">${g.title}</summary><div class="side-links">${g.pages.map((p) => html`<a href="${p.url}"${current(p.url === page?.url)}>${p.title}</a>`)}</div></details>`
+    })}`
+}
+
+const MAX_TOC_H3 = 24
+
+function tocHeadings(headings: readonly DocHeading[]): DocHeading[] {
+  const h3Count = headings.filter((h) => h.level === 3).length
+  const includeH3 = h3Count <= MAX_TOC_H3
+  return headings.filter((h) => h.level === 2 || (includeH3 && h.level === 3))
 }
 
 function onThisPage(headings: readonly DocHeading[]): Html {
-  return html`${headings.filter((h) => h.level === 2).map((h) => html`<a href="#${h.id}">${h.text}</a>`)}`
+  return html`${tocHeadings(headings).map((h) => html`<a href="#${h.id}"${h.level === 3 ? html` class="toc-h3"` : ""}>${h.text}</a>`)}`
 }
 
 // Previous and next follow the navigation: sections in order, agent-only
@@ -88,12 +114,17 @@ export function navOrder(site: SiteConfig, nav: readonly NavPage[]): NavPage[] {
 }
 
 function prevNext(site: SiteConfig, nav: readonly NavPage[], page: NavPage): Html {
-  const order = navOrder(site, nav)
+  const order = navOrder(site, nav).filter((p) => p.agentOnly === page.agentOnly)
   const at = order.findIndex((p) => p.url === page.url)
   const prev = at > 0 ? order[at - 1] : undefined
   const next = at >= 0 ? order[at + 1] : undefined
   if (!prev && !next) return html``
-  return html`<nav class="prev-next" aria-label="Previous and next">${prev ? html`<a rel="prev" href="${prev.url}"><small>Previous</small>${prev.title}</a>` : html`<span></span>`}${next ? html`<a rel="next" href="${next.url}"><small>Next</small>${next.title}</a>` : ""}</nav>`
+  const cue = (label: string, target: NavPage): string => {
+    if (target.section === page.section) return label
+    const sec = sectionOf(site, target.section)
+    return sec ? `${label} · ${sec.title}` : label
+  }
+  return html`<nav class="prev-next" aria-label="Previous and next">${prev ? html`<a rel="prev" href="${prev.url}"><small>${cue("Previous", prev)}</small>${prev.title}</a>` : html`<span></span>`}${next ? html`<a rel="next" href="${next.url}"><small>${cue("Next", next)}</small>${next.title}</a>` : ""}</nav>`
 }
 
 function crumbs(site: SiteConfig, nav: readonly NavPage[], page: NavPage): Html {
@@ -104,12 +135,18 @@ function crumbs(site: SiteConfig, nav: readonly NavPage[], page: NavPage): Html 
   return html`<p class="crumbs">${index ? html`<a href="${index}">${section.title}</a>` : html`<span>${section.title}</span>`}<span aria-hidden="true">›</span><span>${page.title}</span></p>`
 }
 
-// Under the h1, the side the page covers ("Local only"), the question and,
+export function metaRow(covers: string | null, url: string | null): Html {
+  if (covers === null && url === null) return html``
+  const md = url !== null ? twinPath(url) : null
+  return html`<div class="doc-meta-row">${covers ? html`<p class="covers">Covers: ${covers}</p>` : ""}${md !== null ? html`<div class="doc-actions"><button type="button" class="btn secondary sm" data-copy-md data-md-url="${md}">${COPY_ICON}<span>Copy as Markdown</span></button><a class="btn quiet sm" href="${md}">View .md</a></div>` : ""}</div>`
+}
+
+// Under the h1, the meta bar ("Local only" + Copy as Markdown), the question and,
 // with two or more h2s, the folded contents; inserted after the renderer's h1
 // so the body stays the renderer's output.
-export function withQuestion(body: Html, question: string, headings: readonly DocHeading[], covers: string | null = null): Html {
+export function withQuestion(body: Html, question: string, headings: readonly DocHeading[], covers: string | null = null, url: string | null = null): Html {
   const h2s = headings.filter((h) => h.level === 2)
-  const after = html`${covers ? html`<p class="covers">Covers: ${covers}</p>` : ""}<p class="question">${question}</p>${h2s.length >= 2 ? html`<details class="toc-inline"><summary>On this page</summary><nav aria-label="On this page, in the document">${onThisPage(headings)}</nav></details>` : ""}`
+  const after = html`${metaRow(covers, url)}<p class="question">${question}</p>${h2s.length >= 2 ? html`<details class="toc-inline"><summary>On this page</summary><nav aria-label="On this page, in the document">${onThisPage(headings)}</nav></details>` : ""}`
   const end = body.value.indexOf("</h1>")
   if (end < 0) return html`${after}${body}`
   const cut = end + "</h1>".length
@@ -161,7 +198,8 @@ ${input.sprite}
 <a class="lockup" href="/" aria-label="${site.name} docs home"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#m-coil-s"/></svg><span class="wordmark">mehen</span><span class="wordmark-docs">docs</span></a>
 <form class="search" action="/search" method="get" role="search">
 <label class="sr-only" for="q">Search the docs</label>
-<input id="q" type="search" name="q" placeholder="Search (/)" autocomplete="off" value="${input.query}" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list">
+<input id="q" type="search" name="q" placeholder="Search docs" autocomplete="off" value="${input.query}" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list">
+<span class="search-kbd" aria-hidden="true"><kbd>/</kbd><kbd>⌘K</kbd></span>
 <ul id="search-results" class="search-results" role="listbox" hidden></ul>
 </form>
 <nav class="top-links" aria-label="Sections">${sectionLinks(site, nav, page)}</nav>
@@ -169,9 +207,9 @@ ${input.sprite}
 <a class="btn quiet" href="https://mehen.dev/">mehen.dev</a>
 <a class="btn quiet" href="${site.appOrigin}/">Sign in</a>
 <a class="btn primary" href="/start">Get started</a>
-<button class="theme" type="button" aria-label="Switch colour scheme" data-theme-toggle hidden><span>Theme</span></button>
+${themeButton()}
 </div>
-<details class="menu"><summary>Menu</summary><div class="menu-panel"><nav class="menu-sections" aria-label="Sections, in the menu">${sectionLinks(site, nav, page)}</nav><nav class="menu-pages" aria-label="Pages, in the menu">${sideLinks(site, nav, page)}</nav><p class="menu-cta"><a class="btn primary" href="/start">Get started</a><a class="btn quiet" href="${site.appOrigin}/">Sign in</a><a class="btn quiet" href="https://mehen.dev/">mehen.dev</a><button class="theme" type="button" aria-label="Switch colour scheme" data-theme-toggle hidden><span>Theme</span></button></p></div></details>
+<details class="menu"><summary>Menu</summary><div class="menu-panel"><nav class="menu-sections" aria-label="Sections, in the menu">${sectionLinks(site, nav, page)}</nav><nav class="menu-pages" aria-label="Pages, in the menu">${sideLinks(site, nav, page)}</nav><p class="menu-cta"><a class="btn primary" href="/start">Get started</a><a class="btn quiet" href="${site.appOrigin}/">Sign in</a><a class="btn quiet" href="https://mehen.dev/">mehen.dev</a>${themeButton()}</p></div></details>
 </div>
 </header>
 <div class="wrap docs">
@@ -179,7 +217,7 @@ ${input.sprite}
 <main id="content" class="doc">
 ${page ? crumbs(site, nav, page) : ""}${input.body}
 <footer class="doc-foot">
-${page ? prevNext(site, nav, page) : ""}<p class="small muted">${url !== null ? html`<a href="${twinPath(url)}">This page as markdown</a> · ` : ""}<a href="/llms.txt">llms.txt</a> · mehen ${input.version}${disclosure ? html` · <a href="${DISCLOSURE}">Report a security problem</a>` : ""}</p>
+${page ? prevNext(site, nav, page) : ""}<p class="small muted">${url !== null ? html`<a href="${twinPath(url)}">This page as markdown</a> · ` : ""}<a href="/llms.txt">llms.txt</a> · <a href="/llms-core.txt">llms-core.txt</a> · mehen ${input.version}${disclosure ? html` · <a href="${DISCLOSURE}">Report a security problem</a>` : ""}</p>
 </footer>
 </main>
 ${h2s.length > 0 && !input.home ? html`<nav class="toc" aria-label="On this page"><p class="eyebrow">On this page</p>${onThisPage(input.headings)}</nav>` : ""}

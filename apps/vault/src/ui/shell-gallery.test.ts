@@ -35,6 +35,7 @@ describe("the palette's tiles", () => {
     const settings = { frozen: false, rights: { rename: true, freeze: true, unfreeze: true } }
     const icons = buildEntries({ pending: null, items: null, devices: null, projects: null, settings }, 0, scope).flatMap((e) => (e.tile.kind === "icon" ? [e.tile.name] : []))
     expect(icons).toContain("snowflake")
+    expect(icons).toContain("sparkle")
     for (const name of icons) expect(page, name).toContain(`<template data-tile="icon:${name}">`)
   })
 })
@@ -178,6 +179,31 @@ describe("the shell gallery", () => {
     expect(local).toContain("Invite someone by link; you confirm them once they have joined.")
     expect(local).not.toContain("Email-bound invitations")
     expect(rendered("workspace-home-get-started-owner")).toContain("Email-bound invitations; you confirm them once they have joined.")
+  })
+
+  it("puts theme toggle in every shell, renders origin badge, 4-tile KPIs, local 3-step progress above empty Needs you, and Security posture", () => {
+    const cloudHome = rendered("workspace-home")
+    expect(cloudHome).toContain('data-action="theme-toggle"')
+    expect(cloudHome).toContain('data-region="theme-label">Appearance: Light</span>')
+    expect(cloudHome).toContain('data-region="origin-badge"')
+    expect(cloudHome).toContain("Mehen Cloud")
+    expect(cloudHome).toContain('<b class="kpi-value">')
+    expect(cloudHome).toContain('data-region="home-posture"')
+
+    const localHome = rendered("workspace-home-local-custody")
+    expect(localHome).toContain("Local vault")
+    expect(localHome.indexOf('data-region="get-started"')).toBeLessThan(localHome.indexOf('data-region="home-needs"'))
+    expect(localHome).toContain('data-pct="33"')
+    expect(localHome).toContain("1 of 3 done")
+    expect(localHome).toContain('<li class="get-started-item done">')
+    expect(localHome).toContain("Register a portable backup key")
+    expect(localHome).toContain("mehen adopt file .env")
+    expect(localHome).toContain("mehen guard block")
+    expect(localHome).toContain('data-region="get-started-restore"')
+    expect(localHome).toContain("Show setup checklist")
+    expect(localHome).toContain("File 0600")
+    expect(localHome).toContain("Not set up")
+    expect(rendered("workspaces-picker")).toContain('data-action="theme-toggle"')
   })
 
   it("shows the picker's first-run states in their own words", () => {

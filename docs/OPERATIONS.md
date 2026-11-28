@@ -122,6 +122,7 @@ The global directory is a D1 database (`mehen`, EU jurisdiction) bound as `DB`. 
 | `migrations/0018_deployment_settings.sql` | The operators' Settings ([Settings](#settings)): `deployment_settings` (one row per setting the operators have set, with who set it last, whose `CHECK` refuses a change with no `operator:` actor), and the indexes the Audit view ([Audit](#audit)) reads `platform_events` and the `operator.*` rows of `account_events` by; additive |
 | `migrations/0019_invite_emails.sql` | Emailed invitation links ([Email Sending](#email-sending)): `invite_emails`, one row per link emailed as an invitation was made (the address, the inviting account, the workspace and when), indexed by address and by inviter for the limits and swept after a day; additive, and holds no link or code |
 | `migrations/0020_enrolment_prune.sql` | The index the enrolment prune step for attempts that never reached a workspace reads expired enrolments by, oldest first (`enrolments_settled` on status and `created_at`); additive, `CREATE INDEX IF NOT EXISTS` |
+| `migrations/0021_maintenance_indexes.sql` | Adds `account_events.mirror_pending` (with backfill, settlement trigger and partial index `account_events_mirror_pending`) plus 11 D1 maintenance and sweep indexes; additive |
 
 ```sh
 bunx wrangler d1 migrations list mehen --remote

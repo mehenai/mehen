@@ -169,7 +169,7 @@ export const WORKSPACE_PROJECT_PAGES: WorkspacePage[] = [
     reads: ["/items", "/projects"],
     render: async (rc, page) => {
       const [items, projects] = await Promise.all([read<{ items: WorkspaceItemSummary[] }>(rc, page, "/items"), projectsOf(rc, page)])
-      return render(rc, page, items, (v) => workspaceCredentialsPage(page.shell, { viewer: viewerOf(page), items: v.items, projects }))
+      return render(rc, page, items, (v) => workspaceCredentialsPage(page.shell, { viewer: viewerOf(page), items: v.items, projects, now: Date.now() }))
     },
   },
   {

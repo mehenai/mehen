@@ -15,12 +15,37 @@ const BUNDLE_FILES = [
   "/etc/ssl/cert.pem", // macOS, BSDs
 ]
 
+// Inherited CA bundle variables to merge into the run bundle so corporate or
+// local development CAs (e.g. mkcert) are never clobbered.
+export const INHERITED_CA_ENV_VARS = [
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "GIT_SSL_CAINFO",
+  "AWS_CA_BUNDLE",
+  "DENO_CERT",
+  "PIP_CERT",
+  "CARGO_HTTP_CAINFO",
+  "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+  "npm_config_cafile",
+] as const
+
 const PEM_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g
 
-// The caller's own SSL_CERT_FILE when set (an existing corporate bundle is
-// respected), else the distro or macOS bundle, then the OS trust store as
-// Node sees it (admin-installed enterprise roots), with the bundled Mozilla
-// roots as the last resort.
+export function readPemCertificates(path: string | undefined): string[] {
+  if (path === undefined || path === "" || !existsSync(path)) return []
+  try {
+    return readFileSync(path, "utf8").match(PEM_BLOCK) ?? []
+  } catch {
+    return []
+  }
+}
+
+// Always merges the distro/macOS bundle, the OS trust store as Node sees it,
+// and every inherited CA bundle env var (never dropping system roots when
+// SSL_CERT_FILE holds a single custom CA), falling back to Mozilla roots if
+// nothing else is available.
 export function loadSystemRoots(parentEnv: Record<string, string | undefined>): string[] {
   const seen = new Set<string>()
   const pems: string[] = []
@@ -32,14 +57,14 @@ export function loadSystemRoots(parentEnv: Record<string, string | undefined>): 
       pems.push(pem)
     }
   }
-  const inherited = parentEnv.SSL_CERT_FILE
-  const file = inherited !== undefined && inherited !== "" && existsSync(inherited) ? inherited : BUNDLE_FILES.find((path) => existsSync(path))
-  if (file !== undefined) add(readFileSync(file, "utf8").match(PEM_BLOCK) ?? [])
+  const systemFile = BUNDLE_FILES.find((path) => existsSync(path))
+  if (systemFile !== undefined) add(readPemCertificates(systemFile))
   try {
     add(tls.getCACertificates("system"))
   } catch {
     // Not every runtime exposes the system store; the file bundle stands alone then.
   }
   if (pems.length === 0) add(tls.rootCertificates)
+  for (const name of INHERITED_CA_ENV_VARS) add(readPemCertificates(parentEnv[name]))
   return pems
 }

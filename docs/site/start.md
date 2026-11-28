@@ -10,6 +10,14 @@ order: 10
 
 Mehen is open source and runs on your own machine. One command installs it, starts a vault here, makes your passkey, enrols this machine and wires your agents. From then on an agent uses your API keys without ever receiving them.
 
+> [!TIP]
+> **Five-step quick start:**
+> 1. Run one install command below (`curl ... | sh -s -- --up`, `npx @mehenai/cli up`, or Homebrew).
+> 2. Create your passkey (Touch ID, Face ID or device PIN) and workspace in the browser tab that opens.
+> 3. Confirm the four-group fingerprint to accept this machine.
+> 4. Restart your coding agent so it loads the `vault_*` tools and `.env` guard hooks.
+> 5. Move existing keys in with `mehen adopt file .env` (or `mehen adopt scan`), then run `mehen guard block`.
+
 ```sh
 curl -fsSL https://mehen.dev/install | sh -s -- --up
 ```
@@ -68,7 +76,8 @@ It enrols this machine in your new workspace, named after its host name, and ope
 
 It registers Mehen with every agent it finds on this machine: an MCP server called `mehen` and the Mehen skill, in Claude Code, Codex, Cursor, pi, Gemini CLI, OpenCode, VS Code, Claude Desktop, Antigravity, Windsurf, Cline and Zed ([Register mehen with each agent](guides/harnesses.md)). Then it installs the guard hooks in Claude Code, pi, Cursor and Codex, which check for `.env` and other key files or keys pasted into commands and files, and tell the agent what to use instead ([The guard hooks](guides/guard.md)). On a fresh machine with no saved guard level, `mehen up` starts the guard in `warn` mode so your existing `.env` repos keep working until you move their keys into Mehen; pass `--guard block` to block immediately, or run `mehen guard block` once your keys are in the vault. Restart each agent so it picks Mehen up. In Codex, open `/hooks` and trust Mehen's two hooks; Codex runs a new or changed hook only once you do. `--no-agents` leaves the agents alone.
 
-**Using Codex on macOS?** Codex's macOS shell sandbox blocks the Secure Enclave and loopback networking. Run `mehen up` in your own terminal (not inside a sandboxed shell), then restart Codex and use the `vault_*` MCP tools, which Codex launches outside its shell sandbox.
+> [!NOTE]
+> **Using Codex on macOS?** Codex's macOS shell sandbox blocks the Secure Enclave and loopback networking. Run `mehen up` in your own terminal (not inside a sandboxed shell), then restart Codex and use the `vault_*` MCP tools, which Codex launches outside its shell sandbox.
 
 ### 5. It says what is next
 

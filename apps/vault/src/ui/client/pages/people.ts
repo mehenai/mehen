@@ -9,7 +9,7 @@ import { scopeChangeIsNarrowing } from "@mehen/protocol/step-up-rules"
 import type { InviteEmailed, OwnerRef, WorkspaceDeviceScope, WorkspaceRole, WorkspaceStepUpAction } from "@mehen/protocol/workspace"
 import { STALE_TAB_STATUS, VaultFailure, workspaceApi } from "../api.ts"
 import { type Boot, all, el, find, inputValue, must, showProblems, withBusy } from "../dom.ts"
-import { RESCOPE_REJECTED_WORDS, type RescopeShown, agentSetup, buildInviteTerms, confirmChoiceShown, emailLinkShown, inviteMadeWords, inviteMessage, rescopeRejectAction, rescopeSignBody, scopeFromForm } from "../people-logic.ts"
+import { RESCOPE_REJECTED_WORDS, ROLE_DESCRIPTIONS, type RescopeShown, agentSetup, buildInviteTerms, confirmChoiceShown, emailLinkShown, inviteMadeWords, inviteMessage, rescopeRejectAction, rescopeSignBody, scopeFromForm } from "../people-logic.ts"
 import type { ShellState } from "../shell-logic.ts"
 import { workspaceStepUp } from "../step-up.ts"
 import { CHANGED_SINCE_SHOWN, sameAction } from "../workspace-logic.ts"
@@ -44,10 +44,12 @@ function wireInvite(shell: ShellState): void {
   const confirmChoice = find('[data-region="invite-confirm-myself"]', form)
   // "Email the link to them" only where there is an address to send it to.
   const emailLink = find('[data-region="invite-email-link"]', form)
+  const roleDesc = find('[data-region="invite-role-desc"]', form)
   const refreshConfirmChoice = () => {
     const role = inputValue('[data-input="invite-role"]', form)
     if (confirmChoice) confirmChoice.hidden = !confirmChoiceShown(role, binding())
     if (emailLink) emailLink.hidden = !emailLinkShown(role, binding())
+    if (roleDesc && Object.hasOwn(ROLE_DESCRIPTIONS, role)) roleDesc.textContent = ROLE_DESCRIPTIONS[role as WorkspaceRole]
   }
   form.addEventListener("change", refreshConfirmChoice)
   refreshConfirmChoice()
@@ -178,10 +180,16 @@ function wireConfirm(shell: ShellState, button: HTMLButtonElement): void {
 function wireRolePicker(select: HTMLSelectElement): void {
   const member = select.dataset.member ?? ""
   const button = find<HTMLButtonElement>(`[data-action="member-role"][data-member="${CSS.escape(member)}"]`)
+  const desc = find(`[data-region="member-role-desc"][data-member="${CSS.escape(member)}"]`)
   if (!button) return
   const refresh = () => {
     button.disabled = select.value === ""
     button.classList.toggle("widen", select.value === "owner")
+    if (desc) {
+      const has = Object.hasOwn(ROLE_DESCRIPTIONS, select.value)
+      desc.textContent = has ? ROLE_DESCRIPTIONS[select.value as WorkspaceRole] : ""
+      desc.hidden = !has
+    }
   }
   select.addEventListener("change", refresh)
   refresh()

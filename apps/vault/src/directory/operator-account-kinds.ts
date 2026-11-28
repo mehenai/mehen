@@ -73,7 +73,7 @@ const workspaceCreation: OperatorKindHandler = {
     const op = crypto.randomUUID()
     const choice = creationChoice(terms)
     const unchanged = (value: 0 | 1) => [
-      env.DB.prepare(`INSERT INTO account_events(id,account,at,action,detail,targets) SELECT ?,id,?,?,?,'[]' FROM accounts WHERE id=? AND status='active' AND can_create_workspaces=${value}`).bind(`evt_${crypto.randomUUID()}`, now, value === 1 ? "operator.allow_workspaces" : "operator.deny_workspaces", JSON.stringify({ by, allowed: value }), terms.target),
+      env.DB.prepare(`INSERT INTO account_events(id,account,at,action,detail,targets,mirror_pending) SELECT ?,id,?,?,?,'[]',0 FROM accounts WHERE id=? AND status='active' AND can_create_workspaces=${value}`).bind(`evt_${crypto.randomUUID()}`, now, value === 1 ? "operator.allow_workspaces" : "operator.deny_workspaces", JSON.stringify({ by, allowed: value }), terms.target),
       env.DB.prepare(`INSERT INTO account_notices(id,account,kind,payload,at) SELECT ?,id,'workspace',?,? FROM accounts WHERE id=? AND status='active' AND can_create_workspaces=${value}`).bind(`ntc_${crypto.randomUUID().replaceAll("-", "")}`, JSON.stringify({ change: "workspace_creation", allowed: value, by }), now, terms.target),
     ]
     const landed = accountGuard(env, "EXISTS (SELECT 1 FROM accounts WHERE id=? AND can_create_workspaces_op=?)", [terms.target, op])
@@ -82,7 +82,7 @@ const workspaceCreation: OperatorKindHandler = {
       statements: [
         env.DB.prepare("UPDATE accounts SET can_create_workspaces_by=NULL,can_create_workspaces_op=? WHERE id=? AND status='active' AND can_create_workspaces_by IS NOT NULL").bind(op, terms.target),
         landed,
-        env.DB.prepare("INSERT INTO account_events(id,account,at,action,detail,targets) VALUES (?,?,?,'operator.default_workspaces',?,'[]')").bind(`evt_${crypto.randomUUID()}`, terms.target, now, JSON.stringify({ by, allowed: null })),
+        env.DB.prepare("INSERT INTO account_events(id,account,at,action,detail,targets,mirror_pending) VALUES (?,?,?,'operator.default_workspaces',?,'[]',0)").bind(`evt_${crypto.randomUUID()}`, terms.target, now, JSON.stringify({ by, allowed: null })),
         accountNotice(env, terms.target, { change: "workspace_creation", allowed: null, by }, now),
       ],
       details,

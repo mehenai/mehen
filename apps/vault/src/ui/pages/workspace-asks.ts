@@ -162,6 +162,13 @@ function runCredentialsBlock(run: NonNullable<ReturnType<typeof runCredentials>>
     : html`<p class="muted">Only plain values.</p>`}</div>`
 }
 
+function methodToneAttr(method: string): Html {
+  const upper = method.toUpperCase()
+  if (upper === "GET" || upper === "HEAD" || upper === "OPTIONS") return html` data-method-tone="read"`
+  if (upper === "DELETE") return html` data-method-tone="delete"`
+  return html``
+}
+
 // Everything the passkey signs, unfolded: the exact request, every header
 // forwarded with it, the email, and who asked. Only the digests are folded.
 function wholeTruth(view: ApprovalDetail): Html {
@@ -171,7 +178,7 @@ function wholeTruth(view: ApprovalDetail): Html {
   return html`<div class="truth-head" id="truth"><h2>The whole truth</h2><p class="muted">What the passkey signs, as the vault reads it. The summary above is drawn from this; if they disagree, this wins.</p></div>
   ${push !== null ? pushRequestCard(a, push.push) : html`<section class="card" aria-label="The exact request" data-region="exact-request">
     <h2>The exact request</h2>
-    <p class="request-line"><span class="method">${cardText(a.request.method)}</span> <code class="url">${cardText(a.request.url)}</code></p>
+    <p class="request-line"><span class="method"${methodToneAttr(a.request.method)}>${cardText(a.request.method)}</span> <code class="url">${cardText(a.request.url)}</code></p>
     <dl class="kv small"><dt>Content type</dt><dd>${a.request.contentType !== null ? html`<code>${cardText(a.request.contentType)}</code>` : html`<span class="muted">none</span>`}</dd>
       <dt>Content encoding</dt><dd>${a.request.contentEncoding !== null ? html`<code>${cardText(a.request.contentEncoding)}</code>` : html`<span class="muted">none</span>`}</dd></dl>
     ${run && a.request.body !== null ? html`<h3>The command line</h3><p class="muted small">Every argument on its own line, exactly as it will run.</p>` : html`<h3>${REQUEST_BODY_HEADING}</h3><p class="muted small" data-region="body-note">${REQUEST_BODY_NOTE}</p>`}
@@ -209,7 +216,7 @@ type OfferedRule = Extract<RuleOffer, { refused: null }>
 
 function ruleRequestWords(terms: OfferedRule["terms"]): Html {
   const graphql = terms.graphql
-  return html`<span class="method">${terms.method}</span> <code>${cardText(`${terms.host}${terms.anchorPath}`)}</code>${graphql !== null
+  return html`<span class="method"${methodToneAttr(terms.method)}>${terms.method}</span> <code>${cardText(`${terms.host}${terms.anchorPath}`)}</code>${graphql !== null
     ? html`<br><span data-region="rule-graphql">${RULE_GRAPHQL_WORDS.lead} ${graphql.fields.map((f, i) => html`${i === 0 ? "" : i === graphql.fields.length - 1 ? " and " : ", "}<code>${cardText(f)}</code>`)} ${RULE_GRAPHQL_WORDS.tail}</span>`
     : ""}${terms.queryNames.length > 0 ? html`<br><span data-region="rule-query">${RULE_QUERY_WORDS} ${terms.queryNames.map((q, i) => html`${i === 0 ? "" : i === terms.queryNames.length - 1 ? " and " : ", "}<code>${cardText(q)}</code>`)}, ${RULE_QUERY_VALUES_WORDS}</span>` : ""}`
 }

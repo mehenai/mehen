@@ -8,9 +8,11 @@
 
 import { afterEach, describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import * as http from "node:http"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { brotliCompressSync, gzipSync } from "node:zlib"
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib"
+import { setUpstreamFetch } from "mehen-local:vault"
 import { createClient, deviceSigner, enrolmentStatus, generateKey, startEnrolment } from "../../../packages/client/src/index.ts"
 import { addressFor, parseTrustedProxies, resolveClientIp, resolveConfig } from "../src/config.ts"
 import {
@@ -20,12 +22,13 @@ import {
   readLocalControlToken,
   verifyBootstrapHandoff,
 } from "../src/control-auth.ts"
-import { readPrivateFile } from "../src/custody.ts"
+import { KEYS_FILE, readPrivateFile } from "../src/custody.ts"
 import { hardenProcess } from "../src/harden.ts"
 import { LOCK_FILE, acquireDataLock, startLocalVault, type LocalVault } from "../src/host.ts"
 import { LocalBucket } from "../src/r2.ts"
 import { LocalRateLimit } from "../src/rate-limit.ts"
-import { SsrfBlockedError, createSsrfSafeFetch, isPrivateIp, pinnedHttpTransport } from "../src/ssrf.ts"
+import { rotateLocalRootKey } from "../src/rotate.ts"
+import { DEFAULT_UPSTREAM_TIMEOUT_MS, SsrfBlockedError, createSsrfSafeFetch, isPrivateIp, pinnedHttpTransport } from "../src/ssrf.ts"
 import { Person } from "./person.ts"
 
 const FILE_ONLY = { custody: { platform: process.platform, env: {}, helper: null } }
@@ -663,4 +666,194 @@ describe("Phase 3 security hardening regressions", () => {
     expect(resolveClientIp("127.0.0.1", "::ffff:198.51.100.7", ["loopback"])).toBe("198.51.100.7")
     expect(resolveClientIp("::ffff:203.0.113.5", "198.51.100.1", ["loopback"])).toBe("203.0.113.5")
   })
+})
+
+describe("Wave 2A local vault hardening and root key rotation", () => {
+  test("pinnedHttpTransport defaults to 120s, decodes x-gzip and deflate, handles empty chunked gzip without Z_BUF_ERROR, and enforces idle body timeout", async () => {
+    expect(DEFAULT_UPSTREAM_TIMEOUT_MS).toBe(120_000)
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const path = new URL(req.url).pathname
+        if (path === "/x-gzip") {
+          return new Response(gzipSync("hello-xgzip"), { status: 200, headers: { "content-encoding": "x-gzip" } })
+        }
+        if (path === "/deflate") {
+          return new Response(deflateSync("hello-deflate"), { status: 200, headers: { "content-encoding": "deflate" } })
+        }
+        if (path === "/empty-chunked-gzip") {
+          const emptyStream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.close()
+            },
+          })
+          return new Response(emptyStream, { status: 200, headers: { "content-encoding": "gzip" } })
+        }
+        if (path === "/stalled-body") {
+          const stalled = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("first-chunk\n"))
+              // Never enqueues again and never closes.
+            },
+          })
+          return new Response(stalled, { status: 200 })
+        }
+        return new Response("not-found", { status: 404 })
+      },
+    })
+    try {
+      const target = { address: "127.0.0.1", family: 4 as const }
+      const send = (path: string, idleTimeoutMs?: number) => {
+        const url = new URL(`http://127.0.0.1:${server.port}${path}`)
+        return pinnedHttpTransport(new Request(url.toString()), url, target, 5_000, idleTimeoutMs)
+      }
+
+      const xgzipRes = await send("/x-gzip")
+      expect(xgzipRes.headers.get("content-encoding")).toBeNull()
+      expect(await xgzipRes.text()).toBe("hello-xgzip")
+      const deflateRes = await send("/deflate")
+      expect(deflateRes.headers.get("content-encoding")).toBeNull()
+      expect(await deflateRes.text()).toBe("hello-deflate")
+      const emptyChunked = await send("/empty-chunked-gzip")
+      expect(emptyChunked.status).toBe(200)
+      expect(emptyChunked.headers.get("content-encoding")).toBeNull()
+      expect(await emptyChunked.text()).toBe("")
+
+      const stalled = await send("/stalled-body", 80)
+      const reader = stalled.body!.getReader()
+      const first = await reader.read()
+      expect(new TextDecoder().decode(first.value)).toBe("first-chunk\n")
+      await expect(reader.read()).rejects.toThrow(/idle timeout/i)
+    } finally {
+      await server.stop(true)
+    }
+  })
+
+  test("O_NONBLOCK prevents FIFOs at private key or KEK paths from hanging the process", async () => {
+    const dir = scratch()
+    const fifo = join(dir, "pipe.kek")
+    const mkfifo = Bun.spawnSync(["mkfifo", "-m", "0600", fifo])
+    if (mkfifo.exitCode !== 0) return
+    expect(() => readPrivateFile(fifo)).toThrow(/not a private file/)
+    const { loadSecrets } = await import("../src/custody.ts")
+    const vaultDir = join(dir, "vault")
+    mkdirSync(vaultDir, { mode: 0o700 })
+    await expect(loadSecrets(vaultDir, { platform: "linux", env: {}, helper: null, kekFile: fifo, strict: true })).rejects.toThrow(/not a private file/)
+  })
+
+  test("LocalBucket.get refuses symlinks via O_NOFOLLOW and startLocalVault enforces maxRequestBodySize", async () => {
+    const root = scratch()
+    const outside = join(root, "outside-secret.txt")
+    writeFileSync(outside, "sensitive", { mode: 0o600 })
+    const bucket = new LocalBucket(join(root, "backups"))
+    symlinkSync(outside, join(root, "backups", "escape.bin"))
+    await expect(bucket.get("escape.bin")).rejects.toThrow(/symlinked backup object/)
+
+    const dataDir = join(root, "vault")
+    const vault = await startLocalVault({ dataDir, port: 0, hostname: "127.0.0.1", origin: null }, FILE_ONLY)
+    started.push(vault)
+    const oversized = new Uint8Array(17 * 1024 * 1024)
+    const res = await fetch(`${vault.origin}/v1/relay`, { method: "POST", body: oversized })
+    expect(res.status).toBe(413)
+  })
+
+  test("rotateLocalRootKey keeps retired versions by default, supports opt-in pruneRetired without duplicate audit rows, and local relay carries GET JSON bodies", async () => {
+    const dataDir = join(scratch(), "vault")
+    const vault1 = await startLocalVault({ dataDir, port: 0, hostname: "127.0.0.1", origin: null }, FILE_ONLY)
+    const bootstrap = (await Bun.file(join(dataDir, BOOTSTRAP_FILE)).text()).trim()
+    const person = new Person(vault1.origin)
+    await person.signUp(bootstrap)
+    const workspace = await person.createWorkspace("home", "Home")
+    const key = await generateKey()
+    const enrol = await startEnrolment({ vaultUrl: vault1.origin, key, workspace: "home", owner: { kind: "self" }, name: "rot-mac" })
+    await person.acceptMachine(dataDir, workspace, enrol.code, enrol.enrolment, { jwk: key.jwk })
+    const active = await enrolmentStatus({ vaultUrl: vault1.origin, key, enrolment: enrol.enrolment })
+    if (active.status !== "active") throw new Error("expected active enrolment")
+    const client1 = createClient({ vaultUrl: vault1.origin, tenant: active.tenant, signer: deviceSigner(active.device, key.privateKey) })
+    let seenAuth = ""
+    let seenGetBody = ""
+    const upstream = http.createServer((req, res) => {
+      seenAuth = String(req.headers.authorization ?? "")
+      const chunks: Buffer[] = []
+      req.on("data", (chunk: Buffer) => chunks.push(chunk))
+      req.on("end", () => {
+        if (req.method === "GET") seenGetBody = Buffer.concat(chunks).toString("utf8")
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: true }))
+      })
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+    const upstreamPort = (upstream.address() as { port: number }).port
+    try {
+      const intake = await client1.intake({
+        kind: "api-key",
+        slug: "rot-test-key",
+        reason: "root key rotation test",
+        home: "workspace",
+        binding: { hosts: ["127.0.0.1"], schemes: ["http"], ports: [upstreamPort] },
+      })
+      const sealKey = await person.call<{ jwk: JsonWebKey }>("/v1/seal-key")
+      const { canonicalJson, importSealPublicKey, seal, sha256B64 } = await import("@mehen/protocol")
+      const submit = {
+        slug: "rot-test-key",
+        home: { kind: "workspace" as const },
+        binding: { hosts: ["127.0.0.1"], schemes: ["http" as const], ports: [upstreamPort] },
+        publicFields: {},
+        tags: [],
+        allowReads: true,
+        sealed: { key: await seal(await importSealPublicKey(sealKey.jwk), "sk_rotated_secret_987654321", `intake/${intake.intake}/key`) },
+      }
+      await person.signed(
+        `/api/w/home/intakes/${intake.intake}/submit`,
+        submit,
+        { type: "intake.submit", intake: intake.intake, digest: await sha256B64(canonicalJson(submit)) },
+        "home",
+      )
+      await vault1.stop()
+
+      // Default rotation keeps v1 alongside v2 so existing local dumps remain readable.
+      const rotatedKeep = await rotateLocalRootKey(dataDir, FILE_ONLY)
+      expect(rotatedKeep.previousVersion).toBe(1)
+      expect(rotatedKeep.rootVersion).toBe(2)
+      expect(rotatedKeep.workspacesRotated).toBe(1)
+      expect(rotatedKeep.totalRewrapped.itemSecrets).toBeGreaterThanOrEqual(1)
+      expect(rotatedKeep.prunedVersions).toEqual([])
+      const keptRing = JSON.parse((JSON.parse(readPrivateFile(join(dataDir, KEYS_FILE))!) as { ROOT_KEYS: string }).ROOT_KEYS) as Record<string, string>
+      expect(Object.keys(keptRing).sort()).toEqual(["1", "2"])
+
+      // Opt-in pruneRetired verifies decryption under v3-only (no duplicate audit row) and prunes [1, 2].
+      const rotatedPrune = await rotateLocalRootKey(dataDir, { ...FILE_ONLY, pruneRetired: true })
+      expect(rotatedPrune.previousVersion).toBe(2)
+      expect(rotatedPrune.rootVersion).toBe(3)
+      expect(rotatedPrune.prunedVersions).toEqual([1, 2])
+      const prunedRing = JSON.parse((JSON.parse(readPrivateFile(join(dataDir, KEYS_FILE))!) as { ROOT_KEYS: string }).ROOT_KEYS) as Record<string, string>
+      expect(Object.keys(prunedRing)).toEqual(["3"])
+
+      // Reopen the vault under v3-only keys on the same port so the existing session
+      // stays valid, and verify the rotated secret still opens via relay including
+      // Elasticsearch-style GET with JSON body via pinnedHttpTransport on Bun.
+      setUpstreamFetch(createSsrfSafeFetch({ allowPrivate: true }))
+      const vault2 = await startLocalVault({ dataDir, port: vault1.port, hostname: "127.0.0.1", origin: null }, { ...FILE_ONLY, allowPrivateUpstream: true })
+      started.push(vault2)
+      const client2 = createClient({ vaultUrl: vault2.origin, tenant: active.tenant, signer: deviceSigner(active.device, key.privateKey) })
+      const relayed = await client2.relay({
+        item: "rot-test-key",
+        method: "GET",
+        url: `http://127.0.0.1:${upstreamPort}/_search`,
+        headers: [["Content-Type", "application/json"]],
+        body: new TextEncoder().encode('{"query":{"match_all":{}}}'),
+      })
+      expect(relayed.status).toBe(200)
+      expect(seenAuth).toBe("Bearer sk_rotated_secret_987654321")
+      expect(seenGetBody).toBe('{"query":{"match_all":{}}}')
+
+      // Verify exactly 2 vault.root_key_rotated audit rows (one per actual rotation; zero from verifyOnly Pass-2).
+      const auditPage = await person.call<{ events: { action: string }[] }>("/api/w/home/audit?limit=100")
+      expect(auditPage.events.filter((e) => e.action === "vault.root_key_rotated")).toHaveLength(2)
+    } finally {
+      setUpstreamFetch(null)
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    }
+  }, 30_000)
 })

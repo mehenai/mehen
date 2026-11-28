@@ -24,6 +24,10 @@
   margin: 10px 0 0;
 }
 
+.backup-steps {
+  margin-top: 10px;
+}
+
 .card-foot.invite {
   align-items: center;
   flex-wrap: wrap;

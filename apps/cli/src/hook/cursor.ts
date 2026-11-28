@@ -28,6 +28,14 @@ function cwdOf(input: CursorInput): string {
   return str(input.cwd) ?? str(roots[0]) ?? process.cwd()
 }
 
+export const CURSOR_WRITE_TOOLS: ReadonlySet<string> = new Set(["Write", "StrReplace", "Edit", "MultiEdit", "EditNotebook"])
+
+function writePathOf(input: unknown): string | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined
+  const obj = input as Record<string, unknown>
+  return str(obj.file_path) ?? str(obj.path) ?? str(obj.target_file) ?? str(obj.target_notebook)
+}
+
 export function cursorToolCall(input: CursorInput): ToolCall {
   const cwd = cwdOf(input)
   switch (input.hook_event_name) {
@@ -35,8 +43,11 @@ export function cursorToolCall(input: CursorInput): ToolCall {
       return { tool: "shell", command: str(input.command), cwd }
     case "beforeReadFile":
       return { tool: "read", path: str(input.file_path), cwd }
-    case "preToolUse":
-      return input.tool_name === "Write" ? { tool: "write", content: strings(input.tool_input).join("\n"), cwd } : { tool: "other", cwd }
+    case "preToolUse": {
+      if (typeof input.tool_name !== "string" || !CURSOR_WRITE_TOOLS.has(input.tool_name)) return { tool: "other", cwd }
+      const path = writePathOf(input.tool_input)
+      return { tool: "write", ...(path !== undefined ? { path } : {}), content: strings(input.tool_input).join("\n"), cwd }
+    }
     default:
       return { tool: "other", cwd }
   }

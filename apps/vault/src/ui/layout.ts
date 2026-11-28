@@ -13,7 +13,7 @@ import { timedSync } from "../server-timing.ts"
 import { spellCardText } from "../relay/spelling.ts"
 import { cardText } from "./components.ts"
 import { type Html, html, safeHref } from "./html.ts"
-import { BRAND_SLUGS, type IconName, brandLogo, icon, vaultMark } from "./icons.ts"
+import { BRAND_SLUGS, type IconName, brandLogo, icon, themeIcon, vaultMark } from "./icons.ts"
 import { type PolicyRulesLine, policyRulesLine } from "./policy-indicator.ts"
 import { ACCOUNT_NAV, type AccountPageKey, type AccountShell, MORE_PAGES, PHONE_TABS, WORKSPACE_NAV, type WorkspaceNavItem, type WorkspaceShell, accountLinkKeys, identityLine, workspaceHref, workspaceSwitcher } from "./shell.ts"
 
@@ -115,6 +115,10 @@ function tabs(page: PageInput): NavItem[] {
   return TABS.filter((t) => t.id !== "credentials" || links.credentials)
 }
 
+function themeToggleButton(): Html {
+  return html`<button type="button" class="icon-btn theme-toggle" data-action="theme-toggle" aria-label="Appearance: Light. Switch to Dark." title="Appearance: Light">${themeIcon()}</button>`
+}
+
 function rail(viewer: Viewer, page: PageInput): Html {
   const links = shellLinks(page)
   const [home, ...rest] = tabs(page)
@@ -134,6 +138,7 @@ function rail(viewer: Viewer, page: PageInput): Html {
   <div class="rail-user">
     <span class="avatar" aria-hidden="true">${initialOf(viewer.name)}</span>
     <span class="user-text"><span class="user-name">${viewer.name}</span><span class="user-role">${viewer.role === "owner" ? "Owner" : "Member"}</span></span>
+    ${themeToggleButton()}
     <button type="button" class="icon-btn" data-action="signout" aria-label="Sign out">${icon("signout")}</button>
   </div>
 </aside>`
@@ -148,6 +153,7 @@ function topBar(viewer: Viewer, page: PageInput): Html {
     <button type="button" class="icon-btn" data-action="palette" aria-label="Search">${icon("search")}</button>
     ${links.catalogue ? html`<a class="icon-btn" href="/connect" aria-label="Add a credential">${icon("plus")}</a>` : ""}
     <a class="icon-btn" href="${DOCS_HOME}" rel="noopener" aria-label="Docs">${icon("book")}</a>
+    ${themeToggleButton()}
     ${links.settings ? html`<a class="avatar" href="/settings" aria-label="${viewer.name}, settings">${initialOf(viewer.name)}</a>` : ""}
     <button type="button" class="icon-btn" data-action="signout" aria-label="Sign out">${icon("signout")}</button>
   </div>
@@ -213,6 +219,7 @@ function workspaceRail(shell: WorkspaceShell, page: PageInput): Html {
   <div class="rail-user">
     <span class="avatar" aria-hidden="true">${initialOf(shell.accountName)}</span>
     <span class="user-text"><span class="user-name">${cardText(shell.accountName)}</span></span>
+    ${themeToggleButton()}
     <button type="button" class="icon-btn" data-action="signout" aria-label="Sign out">${icon("signout")}</button>
   </div>
 </aside>`
@@ -226,6 +233,7 @@ function workspaceTopBar(shell: WorkspaceShell, page: PageInput): Html {
   <div class="top-tools">
     <button type="button" class="icon-btn" data-action="palette" aria-label="Search">${icon("search")}</button>
     <a class="icon-btn" href="${DOCS_HOME}" rel="noopener" aria-label="Docs">${icon("book")}</a>
+    ${themeToggleButton()}
     <button type="button" class="icon-btn" data-action="signout" aria-label="Sign out">${icon("signout")}</button>
   </div>
 </header>`
@@ -250,6 +258,7 @@ function workspaceTabBar(shell: WorkspaceShell, page: PageInput): Html {
       ${rest.map((item) => html`<li>${workspaceLink(shell, item, page, true)}</li>`)}
       ${accountLinkKeys(shell.accountPages).map((key) => html`<li><a href="${ACCOUNT_NAV[key].path}">${icon(ACCOUNT_NAV[key].icon)}<span>${ACCOUNT_NAV[key].label}</span></a></li>`)}
       <li><a href="${DOCS_HOME}" rel="noopener">${icon("book")}<span>Docs</span></a></li>
+      <li><button type="button" data-action="theme-toggle" aria-label="Appearance: Light. Switch to Dark.">${themeIcon()}<span data-region="theme-label">Appearance: Light</span></button></li>
       <li><button type="button" data-action="signout">${icon("signout")}<span>Sign out</span></button></li>
     </ul>
   </div>
@@ -279,7 +288,7 @@ function workspaceFocusTop(shell: WorkspaceShell): Html {
   return html`<header class="top focus-top">
   ${brandLockup(null)}
   <span class="focus-identity">${identityLine(shell.identity)}</span>
-  <a class="top-link" href="${workspaceHref(shell.identity.workspace.slug)}">${icon("home")}<span>Home</span></a>
+  <div class="focus-tools">${themeToggleButton()}<a class="top-link" href="${workspaceHref(shell.identity.workspace.slug)}">${icon("home")}<span>Home</span></a></div>
 </header>`
 }
 
@@ -292,21 +301,21 @@ function accountTop(account: AccountShell, page: PageInput): Html {
   return html`<header class="top focus-top account-top">
   ${brandLockup(null)}
   <nav class="top-nav account-nav" aria-label="Account">${account.accountPages.map((key) => html`<a class="top-link" href="${ACCOUNT_NAV[key].path}"${page.current === ACCOUNT_CURRENT[key] ? html` aria-current="page"` : ""}>${ACCOUNT_NAV[key].short === ACCOUNT_NAV[key].label ? ACCOUNT_NAV[key].label : html`<span class="label-long">${ACCOUNT_NAV[key].label}</span><span class="label-short">${ACCOUNT_NAV[key].short}</span>`}${key === "needs-you" ? NEEDS_COUNT : ""}</a>`)}<a class="top-link docs-link" href="${DOCS_HOME}" rel="noopener">Docs</a></nav>
-  <button type="button" class="icon-btn" data-action="signout" aria-label="Sign out">${icon("signout")}</button>
+  <div class="top-tools">${themeToggleButton()}<button type="button" class="icon-btn" data-action="signout" aria-label="Sign out">${icon("signout")}</button></div>
 </header>`
 }
 
 function focusTop(viewer: Viewer | null): Html {
   return html`<header class="top focus-top">
   ${brandLockup(null)}
-  ${viewer ? html`<a class="top-link" href="/">${icon("home")}<span>Home</span></a>` : ""}
+  <div class="focus-tools">${themeToggleButton()}${viewer ? html`<a class="top-link" href="/">${icon("home")}<span>Home</span></a>` : ""}</div>
 </header>`
 }
 
 // The tiles the palette may show, as <template>s the client clones: every
 // brand mark and the kind, machine and action icons. Nothing else in the
 // palette is markup; the client builds the rest from text.
-const PALETTE_ICONS: IconName[] = ["key", "link", "badge", "lock", "braces", "mail", "desktop", "tower", "laptop", "phone", "watch", "bell", "grid", "sliders", "list", "book", "users", "terminal", "snowflake"]
+const PALETTE_ICONS: IconName[] = ["key", "link", "badge", "lock", "braces", "mail", "desktop", "tower", "laptop", "phone", "watch", "bell", "grid", "sliders", "list", "book", "users", "terminal", "snowflake", "sparkle"]
 
 function paletteTiles(): Html {
   return html`<div data-region="palette-tiles" hidden>${BRAND_SLUGS.map((slug) => html`<template data-tile="brand:${slug}">${brandLogo(slug)}</template>`)}${PALETTE_ICONS.map((name) => html`<template data-tile="icon:${name}">${icon(name)}</template>`)}</div>`

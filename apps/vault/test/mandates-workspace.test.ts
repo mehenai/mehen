@@ -68,7 +68,7 @@ async function relayRun(ctx: VaultContext, request: Record<string, unknown>, dev
 }
 const bothPlaceholders = (run: { run: string; placeholders: string[] }) => ({ run: run.run, method: "POST", url: "https://api.example.com/tasks", headers: [["content-type", "application/json"], ["Authorization", `Bearer ${run.placeholders[0]}`], ["Authorization", `Bearer ${run.placeholders[1]}`]], body: json({ title: "one" }) })
 const at = (ctx: VaultContext, ms: number): VaultContext => Object.assign(Object.create(ctx) as VaultContext, { now: () => ms })
-const audits = (ctx: VaultContext, action: string) => ctx.sql.exec<{ actor: string; target: string; detail: string }>("SELECT actor,target,detail FROM audit WHERE action=?", action).toArray().map((row) => ({ ...row, detail: JSON.parse(row.detail) as Record<string, unknown> }))
+const audits = (ctx: VaultContext, action: string) => ctx.sql.exec<{ actor: string; target: string; detail: string }>("SELECT actor,target,detail FROM audit WHERE action=? ORDER BY seq", action).toArray().map((row) => ({ ...row, detail: JSON.parse(row.detail) as Record<string, unknown> }))
 async function refusal(run: () => Promise<unknown> | unknown): Promise<{ code: string; message: string; extra?: Record<string, unknown> }> {
   try { await run() } catch (error) { return { code: (error as { code: string }).code, message: (error as Error).message, extra: (error as { extra?: Record<string, unknown> }).extra } }
   throw new Error("Expected a refusal")

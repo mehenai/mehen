@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { homedir, tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { LOCAL_AUTH_HEADER, readLocalControlToken } from "../src/control-auth.ts"
+import { resolveConfig } from "../src/config.ts"
 import { ENCLAVE_KEY_FILE, KEYRING_MARKER, KEYS_FILE, SEALED_FILE, type CustodyHost, loadSecrets, storedData } from "../src/custody.ts"
 import { DISK, type Disk } from "../src/durable.ts"
 import { startLocalVault, type LocalVault } from "../src/host.ts"
@@ -408,6 +409,73 @@ describe("the host reports its custody", () => {
     expect(await (await fetch(`${vault.origin}/local/v1/state`)).json()).toEqual({ ok: true, local: true })
     const token = readLocalControlToken(dataDir)!
     expect(await (await fetch(`${vault.origin}/local/v1/state`, { headers: { [LOCAL_AUTH_HEADER]: token } })).json()).toMatchObject({ custody: "secure-enclave" })
+  })
+})
+
+describe("kek-file custody (Docker Secrets / headless)", () => {
+  test("seals new and migrated keys with raw 32-byte, 64-hex, and base64 KEK files and satisfies strict custody", async () => {
+    const root = scratch()
+    const rawKek = crypto.getRandomValues(new Uint8Array(32))
+    const formats: [string, Uint8Array | string][] = [
+      ["raw", rawKek],
+      ["hex", `${Buffer.from(rawKek).toString("hex")}\n`],
+      ["b64", `${Buffer.from(rawKek).toString("base64url")}\n`],
+    ]
+    for (const [name, content] of formats) {
+      const kekPath = join(root, `kek-${name}.key`)
+      writeFileSync(kekPath, content, { mode: 0o600 })
+      const dataDir = vaultDir(root, `vault-${name}`)
+      if (name === "hex") writeFileSync(join(dataDir, KEYS_FILE), JSON.stringify(OLD), { mode: 0o600 })
+      const host: CustodyHost = { platform: "linux", env: {}, helper: null, kekFile: kekPath, strict: true }
+      const first = await loadSecrets(dataDir, host)
+      expect(first.custody).toBe("kek-file")
+      if (name === "hex") expect(first.secrets).toEqual(OLD)
+      expect(existsSync(join(dataDir, KEYS_FILE))).toBe(false)
+      expect(mode(join(dataDir, SEALED_FILE))).toBe(0o600)
+      expect(readFileSync(join(dataDir, SEALED_FILE), "utf8")).not.toContain(JSON.parse(first.secrets.ROOT_KEYS)["1"])
+      expect(await loadSecrets(dataDir, host)).toEqual(first)
+    }
+  })
+
+  test("refuses world-readable, symlinked, wrong, or missing KEK files", async () => {
+    const root = scratch()
+    const kekPath = join(root, "kek.key")
+    writeFileSync(kekPath, crypto.getRandomValues(new Uint8Array(32)), { mode: 0o600 })
+    const dataDir = vaultDir(root)
+    const host: CustodyHost = { platform: "linux", env: {}, helper: null, kekFile: kekPath, strict: true }
+    await loadSecrets(dataDir, host)
+
+    // World-readable KEK is refused.
+    chmodSync(kekPath, 0o644)
+    await expect(loadSecrets(dataDir, host)).rejects.toThrow(/not a private file/)
+    chmodSync(kekPath, 0o600)
+
+    // Symlinked KEK is refused.
+    const linkKek = join(root, "kek-link.key")
+    symlinkSync(kekPath, linkKek)
+    await expect(loadSecrets(dataDir, { ...host, kekFile: linkKek })).rejects.toThrow(/not a private file/)
+
+    // Wrong KEK cannot open keys.sealed.json.
+    const wrongKek = join(root, "wrong.key")
+    writeFileSync(wrongKek, crypto.getRandomValues(new Uint8Array(32)), { mode: 0o600 })
+    await expect(loadSecrets(dataDir, { ...host, kekFile: wrongKek })).rejects.toThrow(/does not open with this KEK/)
+
+    // Removing MEHEN_SERVE_KEK_FILE once sealed fails closed instead of making new keys.
+    await expect(loadSecrets(dataDir, { platform: "linux", env: {}, helper: null })).rejects.toThrow(/KEK file/)
+  })
+
+  test("resolveConfig reads MEHEN_SERVE_KEK_FILE and startLocalVault reports kek-file custody and sets LOCAL_CUSTODY", async () => {
+    const root = scratch()
+    const kekPath = join(root, "docker-secret.kek")
+    writeFileSync(kekPath, Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex"), { mode: 0o600 })
+    const dataDir = join(root, "vault")
+    const cfg = resolveConfig({ dataDir, port: 0, hostname: "127.0.0.1" }, { MEHEN_SERVE_KEK_FILE: kekPath })
+    expect(cfg.kekFile).toBe(kekPath)
+    const vault = await startLocalVault(cfg, { custody: { platform: "linux", env: {}, helper: null }, strictCustody: true })
+    started.push(vault)
+    expect(vault.state().custody).toBe("kek-file")
+    const token = readLocalControlToken(dataDir)!
+    expect(await (await fetch(`${vault.origin}/local/v1/state`, { headers: { [LOCAL_AUTH_HEADER]: token } })).json()).toMatchObject({ custody: "kek-file" })
   })
 })
 

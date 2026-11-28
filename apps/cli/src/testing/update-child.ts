@@ -6,6 +6,7 @@
 
 import { installation } from "../install-state.ts"
 import { type UpdateStep, update } from "../update.ts"
+import { BUILD_KIND } from "../version.ts"
 
 const input = JSON.parse(process.argv[2] ?? "{}") as { binary: string; killAt: UpdateStep; env: Record<string, string>; current: string }
 await update({
@@ -15,6 +16,7 @@ await update({
   current: input.current,
   commit: "0ld0000",
   build: "release",
+  trustBuild: BUILD_KIND,
   platform: "linux",
   arch: "x64",
   wait: false,

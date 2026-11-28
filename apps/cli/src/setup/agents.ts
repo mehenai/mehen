@@ -1,7 +1,9 @@
+import { existsSync } from "node:fs"
+import { readdir } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { usageError } from "../errors.ts"
 import { WAIT_MAX_SECONDS } from "../mcp/constants.ts"
-import { info } from "./files.ts"
+import { info, textFile } from "./files.ts"
 import type { SkillBase } from "./skills.ts"
 
 export type AgentName = "claude-code" | "codex" | "cursor" | "pi" | "gemini" | "opencode" | "vscode" | "claude-desktop" | "antigravity" | "windsurf" | "cline" | "zed"
@@ -13,26 +15,65 @@ export type AgentName = "claude-code" | "codex" | "cursor" | "pi" | "gemini" | "
 export type Agent = { name: AgentName | "mcp-file"; binary: string | null; dir: string | null; file: string; key: string; base: string; section: string; restart: string; skills: SkillBase | null; toml?: boolean }
 export const MCP_FILE = "mcp-file"
 
-export function agents(home: string, platform = process.platform): Agent[] {
+type AgentEnv = Record<string, string | undefined>
+
+function placed(home: string, dir: string, file: string): { dir: string; file: string; key: string; base: string } {
+  const under = insideHome(home, file)
+  return { dir, file, key: under ? relative(home, file) : file, base: under ? home : dirname(file) }
+}
+
+export function agents(home: string, platform = process.platform, env: AgentEnv = {}): Agent[] {
   const mac = platform === "darwin"
-  const vscode = mac ? "Library/Application Support/Code/User" : ".config/Code/User"
-  const desktop = mac ? "Library/Application Support/Claude" : ".config/Claude"
-  const cline = `${vscode}/globalStorage/saoudrizwan.claude-dev/settings`
-  const list: Omit<Agent, "key" | "base">[] = [
-    { name: "claude-code", binary: "claude", dir: ".claude", file: ".claude.json", section: "mcpServers", skills: ".claude", restart: "Restart Claude Code." },
-    { name: "codex", binary: "codex", dir: ".codex", file: ".codex/config.toml", section: "mcp_servers", toml: true, skills: ".agents", restart: "Restart Codex." },
-    { name: "cursor", binary: "cursor", dir: ".cursor", file: ".cursor/mcp.json", section: "mcpServers", skills: ".agents", restart: "Reload the Cursor window." },
-    { name: "pi", binary: "pi", dir: ".pi", file: ".pi/agent/mcp.json", section: "mcpServers", skills: ".agents", restart: "Restart pi (check with `pi mcp list`)." },
-    { name: "gemini", binary: "gemini", dir: ".gemini", file: ".gemini/settings.json", section: "mcpServers", skills: ".agents", restart: "Restart Gemini CLI and trust the folder you work in; user-level servers are off in untrusted folders." },
-    { name: "opencode", binary: "opencode", dir: ".config/opencode", file: ".config/opencode/opencode.json", section: "mcp", skills: ".agents", restart: "Restart OpenCode." },
-    { name: "vscode", binary: "code", dir: vscode, file: `${vscode}/mcp.json`, section: "servers", skills: ".agents", restart: "Run Developer: Reload Window in VS Code (default user profile)." },
-    { name: "claude-desktop", binary: "claude-desktop", dir: desktop, file: `${desktop}/claude_desktop_config.json`, section: "mcpServers", skills: null, restart: "Quit and reopen Claude Desktop." },
-    { name: "antigravity", binary: null, dir: ".gemini/antigravity", file: ".gemini/antigravity/mcp_config.json", section: "mcpServers", skills: ".agents", restart: "Restart Antigravity (or refresh MCP servers)." },
-    { name: "windsurf", binary: "windsurf", dir: ".codeium/windsurf", file: ".codeium/windsurf/mcp_config.json", section: "mcpServers", skills: ".agents", restart: "Reload Windsurf." },
-    { name: "cline", binary: null, dir: cline, file: `${cline}/cline_mcp_settings.json`, section: "mcpServers", skills: ".agents", restart: "Reload VS Code / Cline." },
-    { name: "zed", binary: "zed", dir: ".config/zed", file: ".config/zed/settings.json", section: "context_servers", skills: ".agents", restart: "Restart Zed." },
+  const xdg = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? resolve(env.XDG_CONFIG_HOME) : join(home, ".config")
+  const vscodeDir = mac ? join(home, "Library/Application Support/Code/User") : join(xdg, "Code/User")
+  const desktopDir = mac ? join(home, "Library/Application Support/Claude") : join(xdg, "Claude")
+  const clineDir = join(vscodeDir, "globalStorage/saoudrizwan.claude-dev/settings")
+  const claudeDir = env.CLAUDE_CONFIG_DIR ? resolve(env.CLAUDE_CONFIG_DIR) : join(home, ".claude")
+  const claudeFile = env.CLAUDE_CONFIG_DIR ? join(claudeDir, ".claude.json") : join(home, ".claude.json")
+  const codexDir = env.CODEX_HOME ? resolve(env.CODEX_HOME) : join(home, ".codex")
+  const piDir = env.PI_CODING_AGENT_DIR ? resolve(env.PI_CODING_AGENT_DIR) : join(home, ".pi")
+  const piFile = env.PI_CODING_AGENT_DIR ? join(piDir, "mcp.json") : join(home, ".pi/agent/mcp.json")
+  const opencodeDir = join(xdg, "opencode")
+  const opencodeFile = existsSync(join(opencodeDir, "opencode.jsonc")) ? join(opencodeDir, "opencode.jsonc") : join(opencodeDir, "opencode.json")
+  const zedDir = join(xdg, "zed")
+
+  return [
+    { name: "claude-code", binary: "claude", ...placed(home, claudeDir, claudeFile), section: "mcpServers", skills: ".claude", restart: "Restart Claude Code." },
+    { name: "codex", binary: "codex", ...placed(home, codexDir, join(codexDir, "config.toml")), section: "mcp_servers", toml: true, skills: ".agents", restart: "Restart Codex." },
+    { name: "cursor", binary: "cursor", ...placed(home, join(home, ".cursor"), join(home, ".cursor/mcp.json")), section: "mcpServers", skills: ".agents", restart: "Reload the Cursor window." },
+    { name: "pi", binary: "pi", ...placed(home, piDir, piFile), section: "mcpServers", skills: ".agents", restart: "Restart pi (check with `pi mcp list`)." },
+    { name: "gemini", binary: "gemini", ...placed(home, join(home, ".gemini"), join(home, ".gemini/settings.json")), section: "mcpServers", skills: ".gemini", restart: "Restart Gemini CLI and trust the folder you work in; user-level servers are off in untrusted folders." },
+    { name: "opencode", binary: "opencode", ...placed(home, opencodeDir, opencodeFile), section: "mcp", skills: ".agents", restart: "Restart OpenCode." },
+    { name: "vscode", binary: "code", ...placed(home, vscodeDir, join(vscodeDir, "mcp.json")), section: "servers", skills: ".agents", restart: "Run Developer: Reload Window in VS Code (default user profile)." },
+    { name: "claude-desktop", binary: "claude-desktop", ...placed(home, desktopDir, join(desktopDir, "claude_desktop_config.json")), section: "mcpServers", skills: null, restart: "Quit and reopen Claude Desktop." },
+    { name: "antigravity", binary: "agy", ...placed(home, join(home, ".gemini/antigravity"), join(home, ".gemini/antigravity/mcp_config.json")), section: "mcpServers", skills: ".gemini/antigravity", restart: "Restart Antigravity (or refresh MCP servers)." },
+    { name: "windsurf", binary: "windsurf", ...placed(home, join(home, ".codeium/windsurf"), join(home, ".codeium/windsurf/mcp_config.json")), section: "mcpServers", skills: ".codeium/windsurf", restart: "Reload Windsurf." },
+    { name: "cline", binary: null, ...placed(home, clineDir, join(clineDir, "cline_mcp_settings.json")), section: "mcpServers", skills: ".cline", restart: "Reload VS Code / Cline." },
+    { name: "zed", binary: "zed", ...placed(home, zedDir, join(zedDir, "settings.json")), section: "context_servers", skills: ".agents", restart: "Restart Zed." },
   ]
-  return list.map((agent) => ({ ...agent, dir: join(home, agent.dir!), file: join(home, agent.file), key: agent.file, base: home }))
+}
+
+// Whether a harness is installed: its folder, its file or its binary. A
+// folder holding nothing but setup's own (or a linked) skill is not one.
+export async function detectAgent(agent: Agent, env: AgentEnv, home: string): Promise<boolean> {
+  if (agent.dir === null) return true
+  const fileExists = Boolean(await info(agent.file))
+  let directoryExists = Boolean(await info(agent.dir))
+  if (directoryExists && !fileExists && (agent.name === "claude-code" || agent.name === "gemini" || agent.name === "antigravity" || agent.name === "windsurf")) {
+    try {
+      const contents = await readdir(agent.dir)
+      if (contents.length === 1 && contents[0] === "skills") {
+        const skillsDir = join(agent.dir, "skills")
+        const skillNames = await readdir(skillsDir)
+        const linked = (await info(skillsDir))?.isSymbolicLink() || (await info(join(skillsDir, "mehen")))?.isSymbolicLink() || (await info(join(skillsDir, "mehen/SKILL.md")))?.isSymbolicLink()
+        const ownSkill = linked ? null : await textFile(home, join(skillsDir, "mehen/SKILL.md"))
+        if (skillNames.length === 1 && skillNames[0] === "mehen" && (linked || ownSkill?.includes("\n  mehen-version:"))) directoryExists = false
+      }
+    } catch {
+      // Leave directoryExists as-is if the folder cannot be listed.
+    }
+  }
+  return directoryExists || fileExists || (agent.binary !== null && Boolean(Bun.which(agent.binary, { PATH: env.PATH ?? "" })))
 }
 
 function insideHome(home: string, path: string): boolean {

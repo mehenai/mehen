@@ -153,18 +153,31 @@ export function initGetStarted(): void {
   const card = document.querySelector<HTMLElement>('[data-region="get-started"]')
   const id = card?.dataset.workspace
   if (!card || id === undefined || id === "") return
+  const restore = document.querySelector<HTMLElement>('[data-region="get-started-restore"]')
   const key = `${GET_STARTED_KEY}${id}`
+  const sync = (hidden: boolean) => {
+    card.hidden = hidden
+    if (restore) restore.hidden = !hidden
+  }
   try {
-    if (localStorage.getItem(key) === "hidden") card.hidden = true
+    if (localStorage.getItem(key) === "hidden") sync(true)
   } catch {
     // Storage refused (a private window): the card stays.
   }
   card.querySelector('[data-action="hide-get-started"]')?.addEventListener("click", () => {
-    card.hidden = true
+    sync(true)
     try {
       localStorage.setItem(key, "hidden")
     } catch {
       // Hidden for this page view only.
+    }
+  })
+  restore?.querySelector('[data-action="show-get-started"]')?.addEventListener("click", () => {
+    sync(false)
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      // Shown for this page view only.
     }
   })
 }

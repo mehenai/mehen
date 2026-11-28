@@ -2,12 +2,14 @@ import { base64UrlDecode, checkOidcClaims, OIDC_LIMITS, OIDC_PROVIDERS, type Oid
 import { z } from "zod"
 import type { Env } from "../env.ts"
 import { VaultError } from "../http.ts"
+import { upstreamFetch } from "../relay/upstream.ts"
 
 export type OidcFetch = (url: string, init: RequestInit) => Promise<Response>
-let providerFetch: OidcFetch = (url, init) => fetch(url, init)
+const defaultOidcFetch: OidcFetch = (url, init) => upstreamFetch(new Request(url, init))
+let providerFetch: OidcFetch = defaultOidcFetch
 let cached: { keys: z.infer<typeof Key>[]; freshUntil: number; staleUntil: number } | null = null
 /** Test-only transport seam. Production endpoints and signature checks stay pinned. */
-export function setOidcFetchForTest(value: OidcFetch | null): void { providerFetch = value ?? ((url, init) => fetch(url, init)); cached = null }
+export function setOidcFetchForTest(value: OidcFetch | null): void { providerFetch = value ?? defaultOidcFetch; cached = null }
 const Key = z.object({ kty: z.literal("RSA"), kid: z.string().min(1).max(255), n: z.string().min(342).max(1400), e: z.literal("AQAB"), alg: z.literal("RS256").optional(), use: z.literal("sig").optional() })
 const Keys = z.object({ keys: z.array(z.unknown()).max(32) })
 const Header = z.object({ alg: z.literal("RS256"), kid: z.string().min(1).max(255), typ: z.literal("JWT").optional() })

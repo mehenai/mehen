@@ -31,6 +31,9 @@ import type { LocalOptions, LocalState, LocalVault, StartLocalVaultOptions } fro
 
 // Above the longest answer the vault holds open (a 25 s long poll).
 export const IDLE_TIMEOUT_SECONDS = 60
+// Slightly above MAX_RELAY_REQUEST_BYTES (14 MiB) so Bun rejects oversized
+// bodies before buffering up to its 128 MiB default.
+export const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 
 export type { LocalOptions, LocalState, LocalVault, StartLocalVaultOptions }
 export { BOOTSTRAP_FILE, LOCAL_AUTH_HEADER, LOCAL_TOKEN_FILE }
@@ -246,6 +249,9 @@ function acquireSsrfUpstream(): () => void {
 }
 
 export async function startLocalVault(config: LocalConfig, options: LocalOptions = {}): Promise<LocalVault> {
+  // Enforce private file creation permissions even for programmatic callers
+  // that bypass `mehen serve`, covering lockfiles and SQLite -wal/-shm files.
+  process.umask(0o077)
   // Refused before anything binds a port or reads a key.
   if (config.origin === null) addressFor(config, config.port || 1)
   ensureSafeDirectory(config.dataDir, refuseDataDir)
@@ -275,8 +281,10 @@ async function startLocked(config: LocalConfig, release: () => void, options: Lo
   const platforms = new LocalNamespace<object, object>(dataDir, "PlatformVault", PlatformVault)
   const backups = new LocalBucket(join(dataDir, "backups"))
   const accounts = () => db.db.query("SELECT 1 FROM accounts LIMIT 1").get() !== null
+  const kekFile = options.kekFile ?? config.kekFile
   const custodyHost = {
     ...(options.custody ?? { platform: process.platform, env: process.env, helper: null }),
+    ...(kekFile !== undefined && options.custody?.kekFile === undefined ? { kekFile } : {}),
     ...(options.strictCustody !== undefined ? { strict: options.strictCustody } : {}),
   }
   let loaded
@@ -325,6 +333,7 @@ async function startLocked(config: LocalConfig, release: () => void, options: Lo
     BROWSER_FILL: "on",
     PUSH: "on",
     BOOTSTRAP_CODE: undefined,
+    LOCAL_CUSTODY: custody,
     ...secrets,
   }
 
@@ -458,7 +467,7 @@ async function startLocked(config: LocalConfig, release: () => void, options: Lo
   // ?wait=1 poll for up to 25 s; the client then sees its wait cut short.
   let server: ReturnType<typeof Bun.serve>
   try {
-    server = Bun.serve({ hostname: config.hostname, port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: handle })
+    server = Bun.serve({ hostname: config.hostname, port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, maxRequestBodySize: MAX_REQUEST_BODY_BYTES, fetch: handle })
   } catch (error) {
     releaseUpstream()
     closeStoresSync()

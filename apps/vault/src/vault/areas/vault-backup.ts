@@ -136,10 +136,67 @@ async function backupKey(ctx: VaultContext, version: number): Promise<CryptoKey>
   return deriveBackupKey(await root, ctx.tenant)
 }
 
-export async function sealVaultDump(ctx: VaultContext, date: string, plaintext: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
-  const rootVersion = parseRootKeys(ctx.env.ROOT_KEYS).current
-  const sealed = await sealBackup(await backupKey(ctx, rootVersion), backupAad(ctx.tenant, date, rootVersion), await through(plaintext, new CompressionStream("gzip")))
+const STREAM_CHUNK_CHARS = 64 * 1024
+
+// Synchronous from the first SQL read to the last, streaming 64 KiB NDJSON
+// chunks straight into CompressionStream("gzip") so large workspaces avoid
+// holding lines[], lines.join("\n"), plaintext bytes and Blob copies together.
+async function serialiseAndCompressVault(ctx: VaultContext, date: string): Promise<Uint8Array<ArrayBuffer>> {
+  const compressor = new CompressionStream("gzip")
+  const outPromise = new Response(compressor.readable).arrayBuffer()
+  const writer = compressor.writable.getWriter()
+  const writes: Promise<void>[] = []
+  let buffer = ""
+  const flush = (force: boolean) => {
+    if (!buffer.length || (!force && buffer.length < STREAM_CHUNK_CHARS)) return
+    const chunk = utf8(buffer)
+    buffer = ""
+    writes.push(
+      writer.write(chunk).finally(() => {
+        try { chunk.fill(0) } catch { /* detached */ }
+      }),
+    )
+  }
+  const push = (line: string) => {
+    buffer += `${line}\n`
+    if (buffer.length >= STREAM_CHUNK_CHARS) flush(false)
+  }
+  try {
+    const schema = schemaEntries(ctx.sql)
+    push(JSON.stringify({ format: DUMP_FORMAT, tenant: ctx.tenant, date, createdAt: ctx.now() }))
+    for (const entry of schema) push(JSON.stringify({ schema: entry }))
+    for (const table of schema.filter((entry) => entry.type === "table")) {
+      const cursor = ctx.sql.exec(`SELECT * FROM ${quoted(table.name)}`)
+      push(JSON.stringify({ table: table.name, columns: cursor.columnNames }))
+      for (const row of cursor.raw()) push(JSON.stringify({ row: row.map((value) => value instanceof ArrayBuffer ? { b64: base64(new Uint8Array(value)) } : value) }))
+    }
+    flush(true)
+  } catch (error) {
+    void writer.abort(error).catch(() => undefined)
+    void outPromise.catch(() => undefined)
+    throw error
+  }
+  await Promise.all([...writes, writer.close()])
+  return new Uint8Array(await outPromise)
+}
+
+async function sealCompressedVaultDump(ctx: VaultContext, date: string, compressed: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const ring = parseRootKeys(ctx.env.ROOT_KEYS)
+  const rootVersion = ring.current
+  const root = ring.versions.get(rootVersion)
+  if (!root) throw new VaultError("conflict", `That backup needs root key version ${rootVersion}, which this deploy does not have.`)
+  const key = await deriveBackupKey(await root, ctx.tenant)
+  const sealed = await sealBackup(key, backupAad(ctx.tenant, date, rootVersion), compressed)
   return concatBytes(utf8(`${JSON.stringify({ format: OBJECT_FORMAT, tenant: ctx.tenant, date, rootVersion })}\n`), sealed)
+}
+
+export async function sealVaultDump(ctx: VaultContext, date: string, plaintext: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const compressed = await through(plaintext, new CompressionStream("gzip"))
+  try {
+    return await sealCompressedVaultDump(ctx, date, compressed)
+  } finally {
+    compressed.fill(0)
+  }
 }
 
 // Opens a dump with this object's own root keys: the operator never handles
@@ -197,8 +254,8 @@ export async function dumpVault(ctx: VaultContext, date: string): Promise<DumpRe
     const size = ctx.sql.databaseSize
     if (size > MAX_DUMP_DATABASE_BYTES) throw new VaultError("too_large", `This workspace's storage is ${size} bytes, above the ${MAX_DUMP_DATABASE_BYTES}-byte limit for a dump; nothing was dumped.`)
     if (isEmpty(ctx)) throw new VaultError("conflict", "This workspace object is empty; nothing was dumped.")
-    const plaintext = serialiseVault(ctx, date)
-    try { bytes = await sealVaultDump(ctx, date, plaintext) } finally { plaintext.fill(0) }
+    const compressed = await serialiseAndCompressVault(ctx, date)
+    try { bytes = await sealCompressedVaultDump(ctx, date, compressed) } finally { compressed.fill(0) }
   }
   const sha256 = await sha256Hex(bytes)
   if (!existing) await bucket.put(key, bytes, { customMetadata: { sha256 } })

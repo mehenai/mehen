@@ -34,6 +34,7 @@ const CORE: Area = {
 
 const ALARM_RETRY_MS = 60_000
 const ALARM_BATCH = 50
+export const MAX_ALARM_ATTEMPTS = 24
 const READ_STATEMENT = /^\s*SELECT\b/i
 
 // The object's storage as the vault uses it, patched in place rather than
@@ -293,9 +294,13 @@ export class TenantVault extends DurableObject<Env> {
   private armAlarm(): void {
     const next = one(this.sql.exec<{ due: number | null }>("SELECT MIN(due_at) AS due FROM schedule"))?.due
     if (next === null || next === undefined) return
-    void this.ctx.storage.getAlarm().then((current) => {
-      if (current === null || current > next) return this.ctx.storage.setAlarm(next)
-    })
+    this.ctx.waitUntil(
+      this.ctx.storage.getAlarm().then((current) => {
+        if (current === null || current > next) return this.ctx.storage.setAlarm(next)
+      }).catch((error: unknown) => {
+        console.error(JSON.stringify({ at: "alarm.arm", error: error instanceof Error ? error.name : "unknown" }))
+      }),
+    )
   }
 
   async invoke(invocation: Invocation | WorkspaceInvocation): Promise<InvocationResult> {
@@ -371,14 +376,19 @@ export class TenantVault extends DurableObject<Env> {
         // A managed workspace's purge erased every table, the schedule too.
         if (managedPurged(this.ctx.storage)) return
       } catch (error) {
-        console.error(JSON.stringify({ at: "alarm", area: job.area, error: error instanceof Error ? error.name : "unknown" }))
+        const nextAttempts = job.attempts + 1
+        if (nextAttempts >= MAX_ALARM_ATTEMPTS) {
+          console.error(JSON.stringify({ at: "alarm.dead_letter", area: job.area, key: job.key, attempts: nextAttempts, error: error instanceof Error ? error.name : "unknown" }))
+          continue
+        }
+        console.error(JSON.stringify({ at: "alarm", area: job.area, attempts: nextAttempts, error: error instanceof Error ? error.name : "unknown" }))
         const backoff = Math.min(ALARM_RETRY_MS * 2 ** job.attempts, 6 * 3600_000)
         this.sql.exec(
           "INSERT INTO schedule (area, key, due_at, attempts) VALUES (?, ?, ?, ?) ON CONFLICT (area, key) DO NOTHING",
           job.area,
           job.key,
           now + backoff,
-          job.attempts + 1,
+          nextAttempts,
         )
       }
     }

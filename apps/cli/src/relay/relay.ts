@@ -85,6 +85,7 @@ export type LocalRelayOptions = {
 // intercept host rather than requests: a client that reached the relay but
 // refused the run CA did not bypass the proxy, and fails loudly by itself.
 export type RelaySeen = { interceptHosts: number; baseUrls: number }
+export type RelayStats = { calls: number; held: number; refused: number }
 
 export type LocalRelay = {
   port: number
@@ -93,6 +94,7 @@ export type LocalRelay = {
   // http://127.0.0.1:<port>/r/<run secret>/<item><upstream path>
   baseUrl(item: string): string
   seen(): RelaySeen
+  stats(): RelayStats
   close(): Promise<void>
 }
 
@@ -226,7 +228,10 @@ function outcomeUnknownAnswer(message: string): Response {
 const STREAMING_TYPES: ReadonlySet<string> = new Set([
   "text/event-stream",
   "application/x-ndjson",
+  "application/ndjson",
+  "text/x-ndjson",
   "application/jsonl",
+  "application/json-seq",
   "application/vnd.amazon.eventstream",
   "application/grpc",
   "application/grpc-web",
@@ -234,7 +239,9 @@ const STREAMING_TYPES: ReadonlySet<string> = new Set([
 ])
 export function streamingAnswer(response: Response): boolean {
   const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase()
-  return STREAMING_TYPES.has(type) || STREAMING_TYPES.has(type.replace(/\+[^/]*$/, ""))
+  if (STREAMING_TYPES.has(type) || STREAMING_TYPES.has(type.replace(/\+[^/]*$/, ""))) return true
+  if (response.headers.has("x-vercel-ai-data-stream") || response.headers.has("x-vercel-ai-ui-message-stream")) return true
+  return false
 }
 // The vault's own response limit (relay/forward.ts MAX_RELAY_RESPONSE_BYTES).
 const MAX_WRITE_ANSWER_BYTES = 32 * 1024 * 1024
@@ -326,7 +333,7 @@ async function writeResponse(socket: Duplex, method: string, response: Response,
     head += `${name}: ${value}\r\n`
   })
   for (const cookie of response.headers.getSetCookie()) head += `set-cookie: ${cookie}\r\n`
-  const bodiless = method === "HEAD" || response.status === 204 || response.status === 304 || response.status < 200
+  const bodiless = method === "HEAD" || response.status === 204 || response.status === 205 || response.status === 304 || response.status < 200
   if (!bodiless) head += "transfer-encoding: chunked\r\n"
   if (close) head += "connection: close\r\n"
   await writeWithBackpressure(socket, Buffer.from(`${head}\r\n`, "latin1"))
@@ -366,12 +373,14 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
   const ca = options.ca
   const limits = options.answerLimits ?? PROCESS_ANSWER_LIMITS
   const seen: RelaySeen = { interceptHosts: 0, baseUrls: 0 }
+  const stats: RelayStats = { calls: 0, held: 0, refused: 0 }
   let port = 0
 
+  const normalizeHostPattern = (pattern: string) => pattern.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "")
   const itemRoutes = options.itemRoutes ?? []
-  const itemRouteFor = (host: string) => itemRoutes.find((route) => route.hosts.some((pattern) => hostMatches(pattern, host)))
-  const isFenced = (host: string) => options.fencedHosts.some((pattern) => hostMatches(pattern, host))
-  const isIntercepted = (host: string) => ca !== null && (options.interceptHosts.some((pattern) => hostMatches(pattern, host)) || itemRouteFor(host) !== undefined)
+  const itemRoutesFor = (host: string) => itemRoutes.filter((route) => route.hosts.some((pattern) => hostMatches(normalizeHostPattern(pattern), host)))
+  const isFenced = (host: string) => options.fencedHosts.some((pattern) => hostMatches(normalizeHostPattern(pattern), host))
+  const isIntercepted = (host: string) => ca !== null && (options.interceptHosts.some((pattern) => hostMatches(normalizeHostPattern(pattern), host)) || itemRoutesFor(host).length > 0)
   const guardsHosts = options.fencedHosts.length > 0 || options.interceptHosts.length > 0 || itemRoutes.length > 0
   const isRefusedAddress = (host: string) => {
     const address = guardsHosts ? ipLiteral(host) : null
@@ -442,20 +451,20 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
   }
 
   // An intercepted request: an ad hoc item's as the item-mode call vault_fetch
-  // makes, when it carries that item's stand-in; otherwise the run's.
+  // makes, when it carries one of the matching items' distinct stand-ins;
+  // otherwise the run's.
   function relayRoute(head: HttpHead, host: string, url: string): Routed {
-    const route = itemRouteFor(host)
-    if (route !== undefined) {
-      if (!carriesStandIn(head, route.standIn)) {
-        return {
-          refuse: {
-            status: 403,
-            error: "forbidden",
-            message: `mehen refused this request to ${host}: it does not carry the stand-in mehen run put in ${route.variable}, so it was not sent with ${route.item}. Nothing was sent. Send the key from ${route.variable} as the program normally would.`,
-          },
-        }
+    const routes = itemRoutesFor(host)
+    if (routes.length > 0) {
+      const matched = routes.find((route) => carriesStandIn(head, route.standIn))
+      if (matched === undefined) {
+        const message =
+          routes.length === 1
+            ? `mehen refused this request to ${host}: it does not carry the stand-in mehen run put in ${routes[0]!.variable}, so it was not sent with ${routes[0]!.item}. Nothing was sent. Send the key from ${routes[0]!.variable} as the program normally would.`
+            : `mehen refused this request to ${host}: it does not carry any of the stand-ins mehen run put in ${routes.map((r) => `${r.variable} (${r.item})`).join(", ")}. Nothing was sent. Send one of those variables as the program normally would.`
+        return { refuse: { status: 403, error: "forbidden", message } }
       }
-      return { relay: { item: route.item, method: head.method, url, headers: forwardableHeaders(head) } }
+      return { relay: { item: matched.item, method: head.method, url, headers: forwardableHeaders(head) } }
     }
     if (options.run === null) return { refuse: { status: 403, error: "forbidden", message: `mehen refused this request to ${host}: no credential of this run is bound to it. Nothing was sent.` } }
     return { relay: { run: options.run, method: head.method, url, headers: forwardableHeaders(head) } }
@@ -477,9 +486,14 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
   }
 
   async function callVault(relay: Omit<RelayRequestInput, "body">, body: Buffer): Promise<Response> {
+    stats.calls++
     try {
       return await options.api.relay({ ...relay, ...(body.length > 0 ? { body: body.toString("base64url") } : {}) })
     } catch (error) {
+      if (error instanceof VaultApiError) {
+        if (error.body.error === "approval_required") stats.held++
+        else if (error.status === 401 || error.status === 403) stats.refused++
+      }
       if (error instanceof VaultApiError && !(error instanceof RelayUnmarkedAnswerError)) {
         try {
           options.onVaultRefusal?.(error)
@@ -516,6 +530,7 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
         }
         const routed = route(head)
         if ("refuse" in routed) {
+          stats.refused++
           await writeWithBackpressure(socket, rawRefusal(routed.refuse))
           break
         }
@@ -576,7 +591,7 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
       ALPNProtocols: ["http/1.1"],
       // SNI, when present, must name the CONNECT host: no domain fronting.
       SNICallback: (servername, callback) => {
-        if (servername.toLowerCase() !== authority.host) callback(new Error(`SNI ${servername} does not match CONNECT ${authority.host}`), undefined)
+        if (servername.toLowerCase().replace(/\.$/, "") !== authority.host) callback(new Error(`SNI ${servername} does not match CONNECT ${authority.host}`), undefined)
         else callback(null, context)
       },
     })
@@ -614,10 +629,12 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
       return
     }
     if (isFenced(authority.host)) {
+      stats.refused++
       client.end(rawRefusal(fencedRefusal(authority.host)))
       return
     }
     if (isRefusedAddress(authority.host)) {
+      stats.refused++
       client.end(rawRefusal(addressRefusal(authority.host)))
       return
     }
@@ -629,6 +646,7 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
       return
     }
     if (containsPlaceholder(head.target) || head.headers.some(([, value]) => containsPlaceholder(value))) {
+      stats.refused++
       client.end(
         rawRefusal({
           status: 403,
@@ -698,10 +716,12 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
       return
     }
     if (isFenced(authority.host)) {
+      stats.refused++
       socket.end(rawRefusal(fencedRefusal(authority.host)))
       return
     }
     if (isRefusedAddress(authority.host)) {
+      stats.refused++
       socket.end(rawRefusal(addressRefusal(authority.host)))
       return
     }
@@ -737,6 +757,7 @@ export async function startLocalRelay(options: LocalRelayOptions): Promise<Local
       return `http://127.0.0.1:${port}/r/${runSecret}/${item}${path}`
     },
     seen: () => ({ ...seen }),
+    stats: () => ({ ...stats }),
     close: () =>
       new Promise<void>((resolve) => {
         for (const socket of sockets) socket.destroy()

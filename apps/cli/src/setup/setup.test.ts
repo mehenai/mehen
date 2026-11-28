@@ -1486,15 +1486,15 @@ describe("--toolsets", () => {
   const desktop = () => agents(home, "darwin").find((a) => a.name === "claude-desktop")!
   const desktopToolsets = async () => (jsonEntry(await readFile(desktop().file, "utf8"), "mcpServers") as { env?: Record<string, string> } | undefined)?.env?.MEHEN_MCP_TOOLSETS
 
-  test("Claude Desktop, which runs no shell, gets inspect and connect in a new entry; --toolsets core takes them out and they stay out", async () => {
+  test("Claude Desktop, which runs no shell, gets inspect, connect, writes and policy in a new entry; --toolsets core takes them out and they stay out", async () => {
     expect((await run(["claude-desktop"], { platform: "darwin" })).agents[0]?.mcp).toBe("added")
-    expect(await desktopToolsets()).toBe("inspect,connect")
+    expect(await desktopToolsets()).toBe("inspect,connect,writes,policy")
     expect((await run(["claude-desktop"], { platform: "darwin", toolsets: ["core"] })).agents[0]?.mcp).toBe("updated")
     expect(await desktopToolsets()).toBeUndefined()
     expect((await run(["claude-desktop"], { platform: "darwin" })).agents[0]?.mcp).toBe("unchanged")
     expect(await desktopToolsets()).toBeUndefined()
     expect((await run(["claude-desktop"], { platform: "darwin", resetEnv: true })).agents[0]?.mcp).toBe("updated")
-    expect(await desktopToolsets()).toBe("inspect,connect")
+    expect(await desktopToolsets()).toBe("inspect,connect,writes,policy")
     expect((await run(["claude-desktop"], { platform: "darwin", toolsets: ["core", "writes"] })).agents[0]?.mcp).toBe("updated")
     expect(await desktopToolsets()).toBe("writes")
   })
@@ -1577,5 +1577,38 @@ describe("a mehen Homebrew installed", () => {
     expect((await run([], { binary: setupBinary({}, brew.keg), mcpFile })).agents[0]?.mcp).toBe("added")
     expect(jsonEntry(await readFile(mcpFile, "utf8"), "mcpServers")).toMatchObject({ command: brew.opt })
     expect((await run([], { binary: setupBinary({}, brew.bin), mcpFile })).agents[0]?.mcp).toBe("unchanged")
+  })
+})
+
+describe("Wave 2A harness paths, env overrides, opencode.jsonc and native skill dirs", () => {
+  test("respects XDG_CONFIG_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR and PI_CODING_AGENT_DIR, plus agy binary and opencode.jsonc", async () => {
+    const xdg = join(home, "custom-xdg")
+    const codexHome = join(home, "custom-codex")
+    const claudeDir = join(home, "custom-claude")
+    const piDir = join(home, "custom-pi")
+    const env = {
+      XDG_CONFIG_HOME: xdg,
+      CODEX_HOME: codexHome,
+      CLAUDE_CONFIG_DIR: claudeDir,
+      PI_CODING_AGENT_DIR: piDir,
+      PATH: join(home, "path-bin"),
+    }
+    await put(join(xdg, "opencode", "opencode.jsonc"), "{ // comment\n}\n")
+    await put(join(home, "path-bin", "agy"), "#!/bin/sh\nexit 0\n")
+    await chmod(join(home, "path-bin", "agy"), 0o755)
+
+    const list = agents(home, "linux", env)
+    expect(list.find((a) => a.name === "codex")?.file).toBe(join(codexHome, "config.toml"))
+    expect(list.find((a) => a.name === "claude-code")?.file).toBe(join(claudeDir, ".claude.json"))
+    expect(list.find((a) => a.name === "pi")?.file).toBe(join(piDir, "mcp.json"))
+    expect(list.find((a) => a.name === "opencode")?.file).toBe(join(xdg, "opencode", "opencode.jsonc"))
+    expect(list.find((a) => a.name === "zed")?.file).toBe(join(xdg, "zed", "settings.json"))
+    expect(list.find((a) => a.name === "antigravity")?.binary).toBe("agy")
+
+    const result = await run(undefined, { platform: "linux", env })
+    const names = result.agents.map((a) => a.name)
+    expect(names).toContain("opencode")
+    expect(names).toContain("antigravity")
+    expect(result.skills.some((s) => s.path.includes(join(".gemini", "antigravity", "skills", "mehen", "SKILL.md")))).toBe(true)
   })
 })

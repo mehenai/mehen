@@ -12,6 +12,26 @@ An agent that runs overnight on a server, or that you leave working while you do
 
 Mandates are on by default in a local vault (`mehen up` or `mehen serve`), switched on workspace by workspace on Mehen Cloud, and never in a managed workspace. Where they are off, `mehen mandate` says "This workspace has no mandates: they are not switched on here, or this vault is older than them.", no ask carries `mandateCover`, and every held request asks as usual: use [standing rules](standing-rules.md) for repeated requests, or approve each one.
 
+```diagram autonomy-ladder
+1. Policy (Ask on writes) -> 2. Standing rule (1 shape, 1-30d) -> 3. Task grant (<=200 routine calls)
+  -> 4. Posture (Routine or Trusted own machines) -> 5. Mandate (Safe YOLO: caps, hours, Pause/Freeze)
+--------------------------------------------------------------------------------------------------------
+THE UNBREAKABLE FLOOR (held at every level):
+Unbound hosts | Policy denies | Live keys | Protected envs (prod) | Credential/webhook/access/money ops | 120/min trip
+```
+
+## Running in YOLO / full-auto mode
+
+Running an agent with its own tool prompts switched off (`claude --dangerously-skip-permissions`, Codex `--full-auto`, or an unattended `pi` or OpenCode session) is fast until the agent sits next to plaintext `.env` files and unrestricted API keys. Mehen lets you keep full-auto speed on code and builds while keeping credentials behind four explicit controls:
+
+1. **Block `.env` and key-file reads (`mehen guard block`).** Once your keys are in the vault, switch the guard from `warn` to `block` so a full-auto agent cannot accidentally read `.env`, SSH keys or cloud logins ([The guard hooks](guard.md)).
+2. **Isolate the vault's files.** In Claude Code, turn on `/sandbox` and re-run `mehen guard install` so the agent's shell cannot read or modify the local vault folder. For full OS-level separation across any harness (Claude Code, Codex, `pi` or OpenCode), [run the vault on another machine](../start/another-machine.md) with `mehen serve --origin`.
+3. **Keep the workspace approval dial tight and sign a scoped mandate.** Leave your workspace's default approval posture conservative (**Ask on writes**) and use a short, capped [mandate](../concepts/mandates.md) for the specific machine, credentials, request kinds (`read,change`) and working hours your YOLO session needs. If anything looks wrong, press **Pause** (or run `mehen mandate pause`) or **Freeze** the workspace immediately.
+4. **Rely on the unbreakable floor.** Even under an active mandate in full-auto mode, the vault still refuses unbound hosts and policy denies, and still demands a passkey for live keys, protected environments (`prod`), credential or permission changes, webhooks, forwarding, money movements and bursts over 120 non-read requests per minute.
+
+> [!TIP]
+> **Safe YOLO checklist:** `mehen adopt file .env` -> `mehen guard block` -> enable `/sandbox` (or `mehen serve` on another host) -> sign a 1-day or 7-day mandate with tight daily caps and a schedule -> keep **Pause** one click away.
+
 ## Before you start
 
 - **The machine must be yours.** A mandate is signed by the member who owns the machine, for that machine alone. A machine a team owns, such as a CI runner or a chat bot shared by a team, cannot have one yet; for its routine work, [propose a task grant](standing-rules.md#task-grants). A guest's machine cannot have one either.
@@ -48,7 +68,8 @@ Say you work alongside an agent on your laptop all day and approve most of what 
 
 Whatever you tick, a mandate never covers minting or reading credentials, webhooks, forwarding, inbox rules, SSO, members, invites, permissions, sharing, publishing, money, a live key, a request Mehen cannot read, a host only a wildcard in the binding admits, a protected credential, environment or run, a workload's request, or anything in a managed or frozen workspace. Those ask every time, and the agent hands you the link as usual.
 
-**What that promise is worth depends on the service.** On GitHub, Stripe and Cloudflare, the routes on their reviewed lists and the floors their templates name hold route by route; any other route there is judged as on a service nobody has reviewed. On a service nobody has reviewed, Mehen can only judge a request by its method, address and shape: it asks for what those name and lets the rest through. A route that moves money but whose path and body look like an ordinary change goes through as a change. The sign page says this in those words. So on a service nobody has reviewed, tick only the credentials and kinds you would be content to see used in ways nobody predicted, with caps that bound the damage. That is still more than an agent reading the same key from a `.env` file gets, which has no floor at all.
+> [!WARNING]
+> **What that promise is worth depends on the service.** On GitHub, Stripe and Cloudflare, the routes on their reviewed lists and the floors their templates name hold route by route; any other route there is judged as on a service nobody has reviewed. On a service nobody has reviewed, Mehen can only judge a request by its method, address and shape: it asks for what those name and lets the rest through. A route that moves money but whose path and body look like an ordinary change goes through as a change. The sign page says this in those words. So on a service nobody has reviewed, tick only the credentials and kinds you would be content to see used in ways nobody predicted, with caps that bound the damage. That is still more than an agent reading the same key from a `.env` file gets, which has no floor at all.
 
 ## When it stops covering
 

@@ -35,6 +35,13 @@ export const RunLogEntrySchema = z.strictObject({
   // ran, from its parent, a service manager or the terminal, and passed on.
   signal: z.enum(["SIGINT", "SIGTERM"]).optional(),
   forwarded: z.literal(true).optional(),
+  // Optional non-secret run telemetry (backward compatible with older entries).
+  run: z.string().min(1).max(128).optional(),
+  workspace: z.string().min(1).max(128).optional(),
+  device: z.string().min(1).max(128).optional(),
+  calls: z.number().int().min(0).optional(),
+  held: z.number().int().min(0).optional(),
+  refused: z.number().int().min(0).optional(),
 })
 export type RunLogEntry = z.infer<typeof RunLogEntrySchema>
 

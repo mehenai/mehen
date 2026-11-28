@@ -318,6 +318,51 @@ export function envFileText(bundle: BackupBundle, project: BackupBundle["project
 
 export type EnvRestoreOptions = { archivePath: string; identities: readonly string[]; dir: string }
 
+export type ExportVerifyResult = {
+  id: string
+  workspace: BackupBundle["workspace"]
+  exportedAt: string
+  mode: "verify-only"
+  items: number
+  projects: { slug: string; files: { env: string; variables: number; missing: EnvMissing[] }[] }[]
+  skipped: { project: string; why: string }[]
+}
+
+export type ExportVerifyOptions = { archivePath: string; identities: readonly string[] }
+
+// Decrypts and schema-verifies an export in memory, checking every project,
+// environment and variable reference without writing any plaintext .env file.
+export async function verifyExport(options: ExportVerifyOptions): Promise<ExportVerifyResult> {
+  const bundle = await openBundle(options.archivePath, options.identities)
+  if (!ID_TEXT.test(bundle.workspace.id) || !Slug.safeParse(bundle.workspace.slug).success || URL.canParse(bundle.vault) === false || new URL(bundle.vault).origin !== bundle.vault) {
+    throw backupFailure(`${options.archivePath} opens, but names a workspace or vault mehen will not write into mehen.toml.`, "Use an export `mehen backup export` or the Settings page wrote.")
+  }
+  const projects: ExportVerifyResult["projects"] = []
+  const skipped: ExportVerifyResult["skipped"] = []
+  for (const project of bundle.projects) {
+    const envs = project.environments.filter((e) => EnvName.safeParse(e.name).success)
+    if (!Slug.safeParse(project.slug).success || !ID_TEXT.test(project.id) || envs.length !== project.environments.length) {
+      skipped.push({ project: project.id, why: "its slug, id or an environment name cannot be a file name" })
+      continue
+    }
+    const files: { env: string; variables: number; missing: EnvMissing[] }[] = []
+    for (const env of envs) {
+      const { variables, missing } = envFileText(bundle, project, env)
+      files.push({ env: env.name, variables, missing })
+    }
+    projects.push({ slug: project.slug, files })
+  }
+  return {
+    id: bundle.id,
+    workspace: bundle.workspace,
+    exportedAt: bundle.exportedAt,
+    mode: "verify-only",
+    items: bundle.items.length,
+    projects,
+    skipped,
+  }
+}
+
 // Anyone who knows the recipient can make a bundle the identity opens, so
 // every name that becomes a path or goes into mehen.toml is checked first.
 export async function restoreEnv(options: EnvRestoreOptions): Promise<EnvRestoreResult> {

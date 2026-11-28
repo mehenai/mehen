@@ -10,6 +10,16 @@ order: 0
 
 Two ideas run through all of it. **Use credentials without reading them:** a credential lives in the vault, the vault makes the call or hands a program a placeholder, and the credential goes only where a human said it may go. **A machine never does more than the person or team that owns it.**
 
+```diagram how-mehen-works
+AI Agent (holds name, never key)
+  --[ mehen fetch github + device proof ]--> Mehen Vault (sealed keys inside)
+                                               |-> Bound API (api.github.com): injects real key
+                                               |-> Unbound host (evil.example): refused before sending
+                                               |-> Held write -> Human + Passkey approves exact request
+                                               |-> Hash-linked audit log records every event
+  <--[ scrubbed response ]-------------------- Mehen Vault
+```
+
 ## The pieces
 
 - **An account** is one human: their passkeys, recovery codes and sessions. It belongs to any number of workspaces.

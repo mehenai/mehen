@@ -20,6 +20,7 @@ export type LocalConfig = {
   hostname: string
   origin: string | null
   trustedProxies?: string[]
+  kekFile?: string
 }
 
 export type Address = {
@@ -228,16 +229,18 @@ export function addressFor(config: LocalConfig, port: number): Address {
 }
 
 export function resolveConfig(
-  input: { dataDir?: string | undefined; port?: string | number | undefined; hostname?: string | undefined; origin?: string | undefined; trustedProxies?: string | string[] | undefined },
+  input: { dataDir?: string | undefined; port?: string | number | undefined; hostname?: string | undefined; origin?: string | undefined; trustedProxies?: string | string[] | undefined; kekFile?: string | undefined },
   env: Record<string, string | undefined> = process.env,
 ): LocalConfig {
   const origin = input.origin ?? env.MEHEN_SERVE_ORIGIN
   const trustedProxies = parseTrustedProxies(input.trustedProxies ?? env.MEHEN_SERVE_TRUSTED_PROXIES)
+  const rawKekFile = (input.kekFile ?? env.MEHEN_SERVE_KEK_FILE ?? "").trim()
   return {
     dataDir: resolve(input.dataDir ?? env.MEHEN_SERVE_DATA ?? defaultDataDir(env)),
     port: typeof input.port === "number" ? input.port : parsePort(input.port ?? env.MEHEN_SERVE_PORT),
     hostname: input.hostname ?? env.MEHEN_SERVE_HOST ?? "127.0.0.1",
     origin: origin ? canonicalLocalOrigin(origin) : null,
     ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
+    ...(rawKekFile ? { kekFile: resolve(rawKekFile) } : {}),
   }
 }

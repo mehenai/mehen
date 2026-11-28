@@ -142,11 +142,16 @@ describe("/account", () => {
 })
 
 describe("sign in", () => {
-  it("tells someone with no invitation who to ask on hosted origins", () => {
+  it("offers cloud early access and local vault paths to visitors without an invitation on hosted origins", () => {
     const body = renderDocument(signinPage("/")).value
-    expect(body).toContain("No invitation yet? Ask the person who runs your workspace to invite you; Mehen never creates accounts on its own.")
+    expect(body).toContain('class="auth-emblem"')
+    expect(body).toContain('href="mailto:hello@mehen.dev"')
+    expect(body).toContain('href="https://mehen.dev"')
+    expect(body).toContain('href="https://docs.mehen.dev/start"')
     const cloud = renderDocument(signinPage("/", "https://app.mehen.dev", { firstAccount: true })).value
-    expect(cloud).toContain("No invitation yet? Ask the person who runs your workspace to invite you; Mehen never creates accounts on its own.")
+    expect(cloud).toContain("No invitation yet? Ask your workspace owner to invite you")
+    expect(cloud).toContain('href="mailto:hello@mehen.dev"')
+    expect(cloud).toContain('href="https://docs.mehen.dev/start"')
   })
 
   it("gives local-first mehen up guidance on loopback origins", () => {
@@ -155,17 +160,17 @@ describe("sign in", () => {
     expect(first).toContain("<code>mehen up</code>")
     expect(first).toContain('href="https://docs.mehen.dev/guides/remove"')
     expect(first).toContain("secret-tool clear")
-    expect(first).not.toContain("Ask the person who runs your workspace")
+    expect(first).not.toContain("Ask your workspace owner")
     const existing = renderDocument(signinPage("/", "http://127.0.0.1:7787", { firstAccount: false })).value
     expect(existing).toContain("Setting up this machine again?")
     expect(existing).toContain("<code>mehen up</code>")
-    expect(existing).not.toContain("Ask the person who runs your workspace")
+    expect(existing).not.toContain("Ask your workspace owner")
   })
 })
 
 describe("auditOutcome", () => {
-  it("classifies present- and past-tense vault audit actions accurately", () => {
-    for (const action of ["relay.deny", "relay.refuse", "relay.tripwire", "approval.deny", "policy.deny", "device.revoke", "workspace.freeze", "policy.cancel", "adoption.expire", "mandate.stop", "mandate.trip", "push.not_sent"]) {
+  it("classifies present- and past-tense vault audit actions and detail outcomes accurately", () => {
+    for (const action of ["relay.deny", "relay.refuse", "relay.tripwire", "relay.echo", "approval.deny", "policy.deny", "device.revoke", "workspace.freeze", "policy.cancel", "adoption.expire", "mandate.stop", "mandate.trip", "push.not_sent"]) {
       expect(auditOutcome(action), action).toBe("refused")
     }
     for (const action of ["approval.request", "policy.propose", "rule.propose", "mandate.propose", "intake.create", "adoption.create", "oauth.connect_create"]) {
@@ -174,6 +179,10 @@ describe("auditOutcome", () => {
     for (const action of ["relay.allow", "approval.approve", "member.confirm", "workload.created"]) {
       expect(auditOutcome(action), action).toBe("allowed")
     }
+    expect(auditOutcome("item.fill", JSON.stringify({ outcome: "refused:origin_mismatch" }))).toBe("refused")
+    expect(auditOutcome("item.fill", JSON.stringify({ outcome: "denied" }))).toBe("refused")
+    expect(auditOutcome("item.fill", JSON.stringify({ outcome: "typed" }))).toBe("allowed")
+    expect(auditOutcome("relay.echo", JSON.stringify({ host: "api.github.com" }))).toBe("refused")
   })
 })
 

@@ -1,4 +1,5 @@
 // Human pages use account sessions and canonical workspace routing only.
+import type { BackupStatus } from "@mehen/protocol/backup"
 import type { InboxResponse, WorkspaceInboxResponse } from "@mehen/protocol/inbox"
 import type { AccountSession, ApprovalGroupView, WorkspaceDeviceView, WorkspaceItemSummary, WorkspaceMemberView, WorkspaceProject, WorkspaceSettingsView } from "@mehen/protocol/workspace"
 import type { WorkspaceInviteView } from "../vault/areas/workspace-runtime.ts"
@@ -15,7 +16,7 @@ import { NOT_FOUND_ERROR, type PageInput, SESSION_ENDED_HEADING, type Viewer, er
 import { type Loaded, accountReadServed, apiGet, workspaceApiGet, workspaceReadServed } from "../ui/load.ts"
 import { isLocalOrigin, recoverPage, recoverPasskeyPage, signinPage } from "../ui/pages/account.ts"
 import { recoverPendingPage } from "../ui/pages/account-setup.ts"
-import { type HomeData, pickerPage, workspaceHomePage, workspaceNotFoundPage } from "../ui/pages/workspaces.ts"
+import { type HomeCustody, type HomeData, pickerPage, workspaceHomePage, workspaceNotFoundPage } from "../ui/pages/workspaces.ts"
 import { needsYouPage } from "../ui/pages/needs-you.ts"
 import { workspacePendingPage } from "../ui/pages/workspace-pending.ts"
 import { workspaceReviewPage } from "../ui/pages/workspace-review.ts"
@@ -112,7 +113,7 @@ async function homePage(rc: RequestContext, page: WorkspacePageContext): Promise
   const insider = viewer.role !== "guest"
   const elevated = viewer.role === "owner" || viewer.role === "admin"
   const mandates = mandatesOn(rc.env, page.workspace.workspace.id) && workspaceReadServed("/mandates")
-  const [inbox, devices, items, projects, members, invites, settings, nudges, mandateList] = await Promise.all([
+  const [inbox, devices, items, projects, members, invites, settings, nudges, mandateList, backups] = await Promise.all([
     read<WorkspaceInboxResponse>("/inbox"),
     read<{ devices: WorkspaceDeviceView[] }>("/devices"),
     read<{ items: WorkspaceItemSummary[] }>("/items"),
@@ -123,8 +124,16 @@ async function homePage(rc: RequestContext, page: WorkspacePageContext): Promise
     // A guest may never set a credential to routine, so is never nudged.
     insider && workspaceReadServed("/nudges") ? read<{ nudges: PostureNudge[] }>("/nudges") : skip,
     mandates ? read<MandateList>("/mandates") : skip,
+    insider && workspaceReadServed("/backup/recipients") ? read<BackupStatus>("/backup/recipients") : skip,
   ])
   for (const loaded of [inbox, devices, items, projects]) if (!loaded.ok && loaded.error.error === "unauthenticated") return signinRedirect(rc)
+  const rawCustody = rc.env.LOCAL_CUSTODY
+  const custody: HomeCustody | undefined =
+    rawCustody === "secure-enclave" || rawCustody === "keyring" || rawCustody === "keychain" || rawCustody === "kek-file" || rawCustody === "file"
+      ? rawCustody
+      : isLocalOrigin(rc.env.VAULT_ORIGIN)
+        ? undefined
+        : "cloud"
   const data: HomeData = {
     viewer,
     inbox: settled(inbox),
@@ -139,6 +148,8 @@ async function homePage(rc: RequestContext, page: WorkspacePageContext): Promise
     mandateMachines: mandateList !== null ? activeMandateMachines(settled(mandateList)) : null,
     mandateResume: mandateList !== null ? resumeMandateMachines(settled(mandateList)) : null,
     emailInvites: emailInvitesCompletable(rc.env),
+    custody,
+    backups: backups !== null ? settled(backups) : null,
   }
   return pageResponse(workspaceHomePage(page.shell, data))
 }

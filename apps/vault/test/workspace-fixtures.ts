@@ -5,6 +5,7 @@ import type { Share, WorkspaceDeviceScope, WorkspaceRole } from "@mehen/protocol
 import type { Env } from "../src/env.ts"
 import type { AccessDevice, AccessMember, AccessPrincipal, AccessState } from "../src/vault/access.ts"
 import { SESSION_COOKIE, sha256Text } from "../src/directory/session.ts"
+import { clearWorkspaceCutoverCacheForTest } from "../src/directory/workspace-cutover.ts"
 
 export const WORKSPACE_FULL_SCOPE: WorkspaceDeviceScope = { tags: [], projects: [], maxEnvironment: "protected", modes: ["relay", "sign", "mint", "placeholder", "lease"], privateCredentials: false }
 export function workspaceAccessState(now = Date.now()): AccessState {
@@ -55,6 +56,7 @@ export async function createWorkspaceFixture(): Promise<WorkspaceTestFixture> {
 // Pool storage persists between tests. Only isolated workspace-test bindings
 // enter this reset; the deployable legacy DB binding must never be passed.
 export async function resetWorkspaceDatabase(db: D1Database): Promise<void> {
+ clearWorkspaceCutoverCacheForTest(db)
  const tables = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'").all<{ name: string }>()
  if (tables.results.some((t) => !/^[a-z_][a-z0-9_]*$/.test(t.name))) throw new Error("Unexpected fixture table name")
  await db.batch([db.prepare("PRAGMA defer_foreign_keys=true"), ...tables.results.map((t) => db.prepare(`DROP TABLE ${t.name}`))])

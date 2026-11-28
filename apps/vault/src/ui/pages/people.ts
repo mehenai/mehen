@@ -11,7 +11,7 @@
 
 import type { TeamView, WorkspaceMemberView, WorkspaceProject, WorkspaceRole } from "@mehen/protocol/workspace"
 import type { WorkspaceInviteView } from "../../vault/areas/workspace-runtime.ts"
-import { ACTIVATION_BUTTON, type CredentialHomeOf, INVITE_MAX_DAYS, type PeopleViewer, ROLE_LABELS, ROLE_PLACEHOLDER, activationWords, delegatedCredentials, elevated, inviteMadeWords, inviteRoles, memberActions, onJoinWords, personLabel, roleChoices } from "../client/people-logic.ts"
+import { ACTIVATION_BUTTON, type CredentialHomeOf, INVITE_MAX_DAYS, type PeopleViewer, ROLE_DESCRIPTIONS, ROLE_LABELS, ROLE_PLACEHOLDER, activationWords, delegatedCredentials, elevated, inviteMadeWords, inviteRoles, memberActions, onJoinWords, personLabel, roleChoices } from "../client/people-logic.ts"
 import { spellCardText } from "../../relay/spelling.ts"
 import { cardText, emptyState, notice, pageHead, pill, plainText, timeTag } from "../components.ts"
 import { type Html, html } from "../html.ts"
@@ -138,7 +138,8 @@ function inviteForm(shell: WorkspaceShell, viewer: PeopleViewer, data: PeopleDat
     <h2>Invite someone</h2>
     <form class="stack" data-form="invite" novalidate>
       <label class="field"><span class="label">Role</span>
-        <select data-input="invite-role">${roles.map((r) => html`<option value="${r}"${r === selected ? html` selected` : ""}>${ROLE_LABELS[r]}</option>`)}</select></label>
+        <select data-input="invite-role">${roles.map((r) => html`<option value="${r}"${r === selected ? html` selected` : ""}>${ROLE_LABELS[r]}</option>`)}</select>
+        <span class="hint" data-region="invite-role-desc">${ROLE_DESCRIPTIONS[selected]}</span></label>
       ${inviteBinding(shell, linkOnly, projects.length)}
       <div class="oidc-slot" data-slot="oidc-invite-proof" hidden></div>
       ${teams.length > 0 || projects.length > 0 ? html`<details class="fold" data-region="invite-access"${linkOnly ? html` open` : ""}><summary>${icon("chevronRight")}<span>${linkOnly ? "Access: projects" : "Access: teams and projects"}</span></summary><div class="stack">
@@ -201,6 +202,7 @@ function memberControls(viewer: PeopleViewer | null, member: WorkspaceMemberView
     ${actions.includes("reinstate") ? html`<button type="button" class="btn secondary sm" data-action="member-reinstate" data-member="${member.member}" aria-label="Reinstate ${who}">Reinstate</button>` : ""}
     ${actions.includes("remove") ? html`<button type="button" class="btn danger-quiet sm" data-action="member-remove" data-member="${member.member}" aria-label="Remove ${who}">Remove</button>` : ""}
     </div>
+    ${actions.includes("role") ? html`<p class="small muted" data-region="member-role-desc" data-member="${member.member}" hidden></p>` : ""}
   </details>`
 }
 

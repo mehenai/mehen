@@ -37,6 +37,16 @@ Relay the request's ask before you wait. `--field` picks a field when the item's
 
 ## Run
 
+```diagram placeholder-run
+Child process (mehen run -- <cmd>)
+  gets OPENAI_API_KEY=sk-proj-jvph... (per-run placeholder) + HTTPS_PROXY + per-run CA
+  --> Local Relay (127.0.0.1)
+        |-> Bound host (api.openai.com) -> Mehen Vault swaps placeholder in declared header -> Bound API (real key)
+        |-> Other hosts                 -> Opaque tunnel (placeholder never swapped, worthless string)
+        |-> Fenced host (other env)     -> Refused (environment_refused)
+        |-> Misplaced placeholder       -> Refused (surface_refused tripwire)
+```
+
 In any clone or worktree, including a throwaway one under `/tmp`:
 
 ```sh

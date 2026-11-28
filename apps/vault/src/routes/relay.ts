@@ -7,10 +7,16 @@ import { RelayRequest } from "@mehen/protocol/api"
 import { base64UrlDecode } from "@mehen/protocol"
 import { FORWARDED_HEADER } from "@mehen/protocol/api"
 import { VaultError, parseJson, responseFor } from "../http.ts"
-import { type RelayMaterial, forwardRelay } from "../relay/forward.ts"
+import { MAX_RELAY_UPSTREAM_TIMEOUT_MS, type RelayMaterial, forwardRelay, supportsGetRequestBody } from "../relay/forward.ts"
 import type { Route } from "../router.ts"
 import { invokeVault } from "../vault/client.ts"
 import { type Handler, deviceRequest } from "./context.ts"
+
+export function assertRelayBodySupported(method: string, body: Uint8Array<ArrayBuffer> | null): void {
+  if (body !== null && body.byteLength > 0 && (method === "HEAD" || (method === "GET" && !supportsGetRequestBody()))) {
+    throw new VaultError("bad_request", `${method} requests with a body are not supported by this vault runtime; send the request as POST instead.`)
+  }
+}
 
 // RelayRequest allows a 14,000,000 character base64url body; this leaves
 // room for the JSON around it.
@@ -34,10 +40,15 @@ export const relayRoutes: Route<Handler>[] = [
           throw new VaultError("bad_request", "The relay body must be base64url.")
         }
       }
+      assertRelayBodySupported(material.method, body)
       const host = new URL(material.url).host
+      const rawTimeout = rc.request.headers.get("mehen-timeout-ms")
+      const parsedTimeout = rawTimeout !== null && /^\d{1,7}$/.test(rawTimeout.trim()) ? Number(rawTimeout.trim()) : undefined
+      const timeoutMs = parsedTimeout !== undefined && parsedTimeout > 0 ? Math.min(parsedTimeout, MAX_RELAY_UPSTREAM_TIMEOUT_MS) : undefined
       try {
         return await forwardRelay(material, body, {
           signal: rc.request.signal,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           onEcho: (items) => {
             rc.ctx.waitUntil(
               invokeVault(rc.env, device.tenant, { op: "relay.echo", input: { items, host, ...(material.workspaceAudit?{workspaceAudit:material.workspaceAudit}:{}) }, auth: { kind: "system", reason: "relay echo" } }).catch(() => undefined),

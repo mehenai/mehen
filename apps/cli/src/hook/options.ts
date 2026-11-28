@@ -27,7 +27,7 @@ export type OptionSpec = {
   operands: "files" | "program-then-files" | "none" | "sources"
 }
 
-export type ParsedOptions = { operands: Word[]; files: Word[]; unknown: string | null; programGiven: boolean; target: boolean }
+export type ParsedOptions = { operands: Word[]; files: Word[]; programs: Word[]; unknown: string | null; programGiven: boolean; target: boolean }
 
 // A record's own entry for a key the command line chose: never one it
 // inherits from Object.prototype (`--constructor`, `toString`).
@@ -62,6 +62,13 @@ const GREP = spec(
   "program-then-files",
   true,
 )
+
+const SED = spec(
+  { ...arities("nrEsuz", "flag"), i: "optional", e: "program", f: "programFile" },
+  { ...names("null-data zero-terminated quiet silent posix regexp-extended separate sandbox unbuffered debug follow-symlinks", "flag"), "in-place": "optional", "line-length": "value", expression: "program", file: "programFile" },
+  "program-then-files",
+)
+const AWK = spec({ ...arities("vF", "value"), f: "programFile", e: "program" }, { ...names("assign field-separator", "value"), file: "programFile", source: "program" }, "program-then-files")
 
 export const OPTION_SPECS: Record<string, OptionSpec> = {
   cat: spec(arities("AbeEnstTuv", "flag"), names("show-all number-nonblank show-ends number squeeze-blank show-tabs show-nonprinting", "flag"), "files"),
@@ -108,12 +115,21 @@ export const OPTION_SPECS: Record<string, OptionSpec> = {
     },
     "sources",
   ),
-  sed: spec(
-    { ...arities("nrEsuz", "flag"), i: "optional", e: "program", f: "programFile" },
-    { ...names("null-data zero-terminated quiet silent posix regexp-extended separate sandbox unbuffered debug follow-symlinks", "flag"), "in-place": "optional", "line-length": "value", expression: "program", file: "programFile" },
-    "program-then-files",
+  mv: spec(
+    { ...arities("bfinTuUvZ", "flag"), t: "value", S: "value" },
+    {
+      ...names("force interactive no-clobber strip-trailing-slashes no-target-directory update verbose context", "flag"),
+      backup: "optional",
+      ...names("suffix target-directory", "value"),
+    },
+    "sources",
   ),
-  awk: spec({ ...arities("vF", "value"), f: "programFile", e: "program" }, { ...names("assign field-separator", "value"), file: "programFile", source: "program" }, "program-then-files"),
+  sed: SED,
+  gsed: SED,
+  awk: AWK,
+  gawk: AWK,
+  mawk: AWK,
+  nawk: AWK,
   jq: spec(
     { ...arities("nrjascCMSeRhV", "flag"), L: "value", f: "programFile" },
     {
@@ -136,11 +152,12 @@ function valueAt(args: Word[], i: number, word: Word, attached: string): [Word |
 // programs take options after operands too, so every word is looked at
 // until `--`. A word only the shell knows is an operand.
 export function parseOptions(spec: OptionSpec, args: Word[]): ParsedOptions {
-  const out: ParsedOptions = { operands: [], files: [], unknown: null, programGiven: false, target: false }
+  const out: ParsedOptions = { operands: [], files: [], programs: [], unknown: null, programGiven: false, target: false }
   let ended = false
   let rest = false
   const take = (arity: Arity, name: string, value: Word | undefined) => {
     if (arity === "file" || arity === "programFile") if (value) out.files.push(value)
+    if (arity === "program") if (value) out.programs.push(value)
     if (arity === "program" || arity === "programFile") out.programGiven = true
     if (name === "t" || name === "target-directory") out.target = true
   }

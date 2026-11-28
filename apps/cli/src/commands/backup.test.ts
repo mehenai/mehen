@@ -67,7 +67,7 @@ describe("mehen backup on the command line", () => {
   test("is listed in mehen --help and answers --help with its eight actions", async () => {
     const help = await runJv(["backup", "--help"], f.env)
     expect(help.code).toBe(EXIT.ok)
-    for (const action of ["keygen --out", "snapshot --plan", "check <snp_id.age|export.age>", "restore <snp_id.age> --identity <file|->", "restore <export.age> --identity <file|-> --env <dir>", "export --to <dir>", "| status", "open <export.age>", "compare <snp_id.age> <export.age>"]) expect(help.stdout).toContain(action)
+    for (const action of ["keygen --out", "snapshot --plan", "check <snp_id.age|export.age>", "restore <snp_id.age> --identity <file|->", "restore <export.age> --identity <file|-> (--verify-only | --env <dir>)", "export --to <dir>", "| status", "open <export.age>", "compare <snp_id.age> <export.age>"]) expect(help.stdout).toContain(action)
     expect((await runJv(["--help"], f.env)).stdout).toContain("  backup ")
   })
 

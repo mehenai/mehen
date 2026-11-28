@@ -6,7 +6,7 @@ import { CliError } from "../errors.ts"
 import { errorJson, errorLines } from "../output.ts"
 import { tempDir } from "../testing/run-mehen.ts"
 import { plainText, segments, styler } from "../tty.ts"
-import { STOP_WAIT_MS, clearLinuxKeyring, findTrustedSecretTool, isServeOf, LAUNCHD_LABEL, type Runner, SYSTEMD_UNIT, ServiceError, defaultRunner, installService, serviceEnvironment, systemdState, launchdPath, launchdPlist, removeService, serviceKind, systemdPath, systemdUnit } from "./service.ts"
+import { STOP_WAIT_MS, clearLinuxKeyring, findTrustedSecretTool, isServeOf, LAUNCHD_LABEL, type Runner, SYSTEMD_UNIT, ServiceError, defaultRunner, installService, processEnvironment, serviceEnvironment, systemdState, launchdPath, launchdPlist, removeService, serviceKind, systemdPath, systemdUnit } from "./service.ts"
 import { openerFor, sshTunnel, tunnelLine } from "./browser.ts"
 import { agentLines, custodyLine, enrolContext, enrolLines, ensureUpGuardLevel, parseUpGuard, textLines, timedOut } from "./index.ts"
 import { keyringAdvice } from "../local-vault.ts"
@@ -87,6 +87,47 @@ describe("the environment the service runs with", () => {
     expect(bare).not.toContain("MEHEN_HOME")
     expect(bare.match(/^Environment=/gm)).toBeNull()
   })
+  test("detached process environment allowlists only safe system vars and plan overrides", () => {
+    const env = processEnvironment(
+      {
+        PATH: "/usr/bin",
+        HOME: "/Users/a",
+        USER: "a",
+        TMPDIR: "/tmp",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+        XDG_DATA_HOME: "/Users/a/.local/share",
+        XDG_RUNTIME_DIR: "/run/user/1000",
+        MEHEN_HOME: "/Users/a/.config/mehen",
+        MEHEN_NO_AUTO_UPDATE: "1",
+        MEHEN_SERVICE: "process",
+        MEHEN_SERVE_KEK_FILE: "/run/secrets/mehen_kek",
+        MEHEN_CUSTODY: "strict",
+        OPENAI_API_KEY: "sk-proj-ambient-secret-value-0000",
+        AWS_SECRET_ACCESS_KEY: "aws-secret",
+        MEHEN_RELEASE_KEYS: "deadbeef",
+        MEHEN_DL_BASE: "http://127.0.0.1:9999",
+      },
+      { MEHEN_HOME: "/override/home" },
+    )
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/Users/a",
+      USER: "a",
+      TMPDIR: "/tmp",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      XDG_DATA_HOME: "/Users/a/.local/share",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      MEHEN_HOME: "/override/home",
+      MEHEN_NO_AUTO_UPDATE: "1",
+      MEHEN_SERVICE: "process",
+      MEHEN_SERVE_KEK_FILE: "/run/secrets/mehen_kek",
+      MEHEN_CUSTODY: "strict",
+    })
+    expect(env.OPENAI_API_KEY).toBeUndefined()
+    expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined()
+    expect(env.MEHEN_RELEASE_KEYS).toBeUndefined()
+    expect(env.MEHEN_DL_BASE).toBeUndefined()
+  })
 })
 
 describe("which service", () => {
@@ -111,8 +152,12 @@ describe("the browser", () => {
     expect(openerFor({ DISPLAY: ":0", WSL_DISTRO_NAME: "Ubuntu" }, "linux", (b) => (b === "cmd.exe" ? "/mnt/c/Windows/System32/cmd.exe" : null))).toEqual(["cmd.exe", "/c", "start", ""])
   })
 
-  test("over SSH, a loopback vault's page is reached through a tunnel on the same port", () => {
+  test("over SSH, no browser opens even on macOS unless MEHEN_BROWSER is set, and a loopback vault's page is reached through a tunnel on the same port", () => {
     const ssh = { SSH_CONNECTION: "10.0.0.2 51234 10.0.0.9 22" }
+    expect(openerFor(ssh, "darwin")).toBeNull()
+    expect(openerFor({ SSH_CLIENT: "10.0.0.2 51234 22" }, "darwin")).toBeNull()
+    expect(openerFor({ ...ssh, DISPLAY: ":0" }, "linux")).toBeNull()
+    expect(openerFor({ ...ssh, MEHEN_BROWSER: "/usr/bin/open" }, "darwin")).toEqual(["/usr/bin/open"])
     expect(sshTunnel("http://localhost:7787", ssh, "devbox")).toBe("ssh -L 7787:localhost:7787 devbox")
     expect(sshTunnel("http://127.0.0.1:7790", { SSH_CLIENT: "10.0.0.2 51234 22" }, "devbox")).toBe("ssh -L 7790:localhost:7790 devbox")
     expect(sshTunnel("http://localhost:7787", {}, "devbox")).toBeNull()
@@ -439,14 +484,23 @@ describe("which process is this vault's", () => {
 
 describe("the agent lines", () => {
   test("each agent the guard covers says whether its guard is on, and why not", () => {
-    const setup = { agents: ["claude-code", "pi", "cursor", "codex", "gemini"].map((name) => ({ name, mcp: "added" })) }
-    const guard = { agents: [{ agent: "claude-code", status: "added" }, { agent: "pi", status: "unchanged" }, { agent: "cursor", status: "skipped", reason: "hooks.json: Malformed agent settings." }, { agent: "codex", status: "added" }] }
+    const setup = { agents: ["claude-code", "pi", "cursor", "codex", "gemini", "zed"].map((name) => ({ name, mcp: "added" })) }
+    const guard = {
+      agents: [
+        { agent: "claude-code", status: "added" },
+        { agent: "pi", status: "unchanged" },
+        { agent: "cursor", status: "skipped", reason: "hooks.json: Malformed agent settings." },
+        { agent: "codex", status: "added" },
+        { agent: "gemini", status: "added" },
+      ],
+    }
     expect(agentLines(setup, guard).split("\n").slice(1)).toEqual([
       "  claude-code: wired, guard on",
       "  pi: wired, guard on",
       "  cursor: wired, guard not on (hooks.json: Malformed agent settings.)",
       "  codex: wired, guard on once you trust it in Codex's /hooks",
-      "  gemini: wired",
+      "  gemini: wired, guard on",
+      "  zed: wired",
     ])
     expect(agentLines(setup, null)).toContain("  cursor: wired, guard not on (run `mehen guard install` to see why)")
   })

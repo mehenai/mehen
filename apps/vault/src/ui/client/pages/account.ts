@@ -6,7 +6,8 @@ import { type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRe
 import { normaliseRecoveryCode } from "@mehen/protocol/recovery-code"
 import { safeNext } from "../../wording.ts"
 import { VaultFailure, api } from "../api.ts"
-import { type Appearance, applyAppearance, colorSchemeMeta, readAppearance, themeColour } from "../appearance.ts"
+import { readAppearance } from "../appearance.ts"
+import { setBrowserAppearance, syncAppearanceControls } from "../theme-control.ts"
 import { type Boot, all, clearNotice, find, inlineConfirm, must, showError, withBusy } from "../dom.ts"
 import { accountStepUp } from "../step-up.ts"
 import { retryWords } from "../security-logic.ts"
@@ -278,19 +279,13 @@ function initAccountSessions(): void {
 // as data-theme on the document, as theme.ts does at load.
 function initAppearanceChips(): void {
   const chips = all<HTMLButtonElement>('[data-region="appearance"] [data-theme-choice]')
-  const show = (choice: Appearance) => {
-    for (const chip of chips) chip.setAttribute("aria-pressed", chip.dataset.themeChoice === choice ? "true" : "false")
-  }
   if (chips.length === 0) return
-  show(readAppearance(localStorage))
+  syncAppearanceControls(readAppearance(localStorage))
   for (const chip of chips) {
     chip.addEventListener("click", () => {
       const choice = chip.dataset.themeChoice
       if (choice !== "system" && choice !== "light" && choice !== "dark") return
-      applyAppearance(document.documentElement, localStorage, choice)
-      find<HTMLMetaElement>('meta[name="color-scheme"]')?.setAttribute("content", colorSchemeMeta(choice))
-      find<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", themeColour(choice, matchMedia("(prefers-color-scheme: dark)").matches))
-      show(choice)
+      setBrowserAppearance(choice)
     })
   }
 }

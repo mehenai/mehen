@@ -18,7 +18,11 @@ describe("Cursor's payloads", () => {
   test("the shell, read and Write hooks map onto the guard's calls; other tools are not its business", () => {
     expect(cursorToolCall(shell("cat .env"))).toEqual({ tool: "shell", command: "cat .env", cwd: CWD })
     expect(cursorToolCall(read(`${CWD}/.env`))).toEqual({ tool: "read", path: `${CWD}/.env`, cwd: CWD })
-    expect(cursorToolCall(tool("Write", { path: "src/a.ts", contents: { text: KEY } }))).toEqual({ tool: "write", content: `src/a.ts\n${KEY}`, cwd: CWD })
+    expect(cursorToolCall(tool("Write", { path: "src/a.ts", contents: { text: KEY } }))).toEqual({ tool: "write", path: "src/a.ts", content: `src/a.ts\n${KEY}`, cwd: CWD })
+    expect(cursorToolCall(tool("StrReplace", { path: "src/a.ts", new_string: KEY }))).toEqual({ tool: "write", path: "src/a.ts", content: `src/a.ts\n${KEY}`, cwd: CWD })
+    expect(cursorToolCall(tool("Edit", { file_path: "src/a.ts", new_string: KEY }))).toEqual({ tool: "write", path: "src/a.ts", content: `src/a.ts\n${KEY}`, cwd: CWD })
+    expect(cursorToolCall(tool("MultiEdit", { file_path: "src/a.ts", edits: [{ new_string: KEY }] }))).toEqual({ tool: "write", path: "src/a.ts", content: `src/a.ts\n${KEY}`, cwd: CWD })
+    expect(cursorToolCall(tool("EditNotebook", { target_notebook: "nb.ipynb", new_source: KEY }))).toEqual({ tool: "write", path: "nb.ipynb", content: `nb.ipynb\n${KEY}`, cwd: CWD })
     expect(cursorToolCall(tool("Shell", { command: "cat .env" }))).toEqual({ tool: "other", cwd: CWD })
     expect(cursorToolCall({ hook_event_name: "beforeReadFile", file_path: "/x/.env" })).toMatchObject({ tool: "read", path: "/x/.env" })
   })

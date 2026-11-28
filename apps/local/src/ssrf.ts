@@ -12,10 +12,11 @@ import { lookup as dnsLookup } from "node:dns/promises"
 import * as http from "node:http"
 import * as https from "node:https"
 import { isIP } from "node:net"
-import type { Readable } from "node:stream"
-import { createBrotliDecompress, createGunzip } from "node:zlib"
+import { PassThrough, type Readable, type Transform } from "node:stream"
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 
-export const DEFAULT_UPSTREAM_TIMEOUT_MS = 30_000
+export const DEFAULT_UPSTREAM_TIMEOUT_MS = 120_000
+export const DEFAULT_IDLE_BODY_TIMEOUT_MS = 120_000
 
 export class SsrfBlockedError extends TypeError {
   override readonly name = "SsrfBlockedError"
@@ -23,12 +24,14 @@ export class SsrfBlockedError extends TypeError {
 
 export type LookupResult = { address: string; family: 4 | 6 }
 export type DnsLookup = (hostname: string) => Promise<LookupResult[]>
-export type PinnedTransport = (request: Request, url: URL, target: LookupResult, timeoutMs: number) => Promise<Response>
+export type PinnedTransport = (request: Request, url: URL, target: LookupResult, timeoutMs: number, idleBodyTimeoutMs?: number) => Promise<Response>
 
 export type SsrfFetchOptions = {
   lookup?: DnsLookup
   transport?: PinnedTransport
   timeoutMs?: number
+  idleBodyTimeoutMs?: number
+  allowPrivate?: boolean
 }
 
 function parseIpv4Octets(raw: string): [number, number, number, number] | null {
@@ -212,7 +215,52 @@ function streamWithTeardown(
   return { body, fail }
 }
 
-export async function pinnedHttpTransport(request: Request, url: URL, target: LookupResult, timeoutMs: number): Promise<Response> {
+// Lazily creates the zlib/brotli decompressor on the first non-empty chunk so
+// empty chunked responses carrying Content-Encoding: gzip/x-gzip/deflate/br
+// finish cleanly as an empty stream instead of throwing Z_BUF_ERROR.
+function lazyDecompress(source: Readable, make: () => Transform): Readable {
+  const out = new PassThrough()
+  let decompressor: Transform | null = null
+  const onError = (err: Error) => {
+    if (decompressor && !decompressor.destroyed) decompressor.destroy(err)
+    if (!out.destroyed) out.destroy(err)
+  }
+  source.on("error", onError)
+  source.on("data", (chunk: Buffer | Uint8Array | string) => {
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk
+    if (bytes.byteLength === 0) return
+    if (decompressor === null) {
+      decompressor = make()
+      decompressor.on("error", (err) => {
+        if (!out.destroyed) out.destroy(err)
+      })
+      decompressor.pipe(out)
+    }
+    if (!decompressor.write(bytes)) {
+      source.pause()
+      decompressor.once("drain", () => {
+        if (!source.destroyed) source.resume()
+      })
+    }
+  })
+  source.once("end", () => {
+    if (decompressor) decompressor.end()
+    else out.end()
+  })
+  out.once("close", () => {
+    if (decompressor && !decompressor.destroyed) decompressor.destroy()
+    if (!source.destroyed) source.destroy()
+  })
+  return out
+}
+
+export async function pinnedHttpTransport(
+  request: Request,
+  url: URL,
+  target: LookupResult,
+  timeoutMs: number,
+  idleBodyTimeoutMs = DEFAULT_IDLE_BODY_TIMEOUT_MS,
+): Promise<Response> {
   const isHttps = url.protocol === "https:"
   const hostname = unbracket(url.hostname)
   const port = url.port ? Number(url.port) : isHttps ? 443 : 80
@@ -226,6 +274,9 @@ export async function pinnedHttpTransport(request: Request, url: URL, target: Lo
   })
   if (headers.host === undefined) headers.host = url.host
   const bodyBytes = request.body !== null ? new Uint8Array(await request.arrayBuffer()) : null
+  if (bodyBytes && bodyBytes.byteLength > 0 && headers["content-length"] === undefined) {
+    headers["content-length"] = String(bodyBytes.byteLength)
+  }
   const headerTimeout = AbortSignal.timeout(timeoutMs)
   const callerSignal = request.signal ?? null
 
@@ -266,17 +317,31 @@ export async function pinnedHttpTransport(request: Request, url: URL, target: Lo
     let activeStream: Readable | null = null
     let activeRes: http.IncomingMessage | null = null
     let failStream: ((err: unknown) => void) | null = null
+    let idleTimer: ReturnType<typeof setTimeout> | null = null
 
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+    }
     const destroyAll = (reason?: unknown) => {
+      clearIdleTimer()
       const err = reason instanceof Error ? reason : reason !== undefined ? new Error(String(reason)) : undefined
       if (err !== undefined) failStream?.(err)
       if (activeStream && !activeStream.destroyed) activeStream.destroy(err)
       if (activeRes && !activeRes.destroyed) activeRes.destroy(err)
       if (!req.destroyed) req.destroy(err)
     }
+    const armIdleTimer = () => {
+      clearIdleTimer()
+      if (idleBodyTimeoutMs <= 0 || !Number.isFinite(idleBodyTimeoutMs)) return
+      idleTimer = setTimeout(() => destroyAll(new Error("upstream body idle timeout")), idleBodyTimeoutMs)
+    }
     const onHeaderTimeout = () => destroyAll(headerTimeout.reason ?? new Error("upstream request timed out"))
     const onCallerAbort = () => destroyAll(callerSignal?.reason ?? new Error("upstream request aborted"))
     const detachCaller = () => {
+      clearIdleTimer()
       callerSignal?.removeEventListener("abort", onCallerAbort)
     }
     const finishHeaders = (err?: unknown, res?: Response) => {
@@ -307,26 +372,27 @@ export async function pinnedHttpTransport(request: Request, url: URL, target: Lo
         finishHeaders(undefined, new Response(null, { status, headers: responseHeaders }))
         return
       }
-      // Mirror Fetch / Cloudflare Workers auto-decompression of gzip and br so
-      // forwardRelay's StreamRedactor scans decoded plaintext bytes. Skip
-      // decompression on declared empty bodies (content-length: 0) so gunzip
-      // does not fail with Z_BUF_ERROR.
+      // Decode gzip, x-gzip, deflate and br locally and strip content-encoding
+      // + content-length so forwardRelay's StreamRedactor always receives
+      // plaintext bytes without double-decompression. Decompressors are created
+      // lazily on first non-empty chunk so empty bodies (both content-length: 0
+      // and 0-byte chunked) never fail with Z_BUF_ERROR.
       const coding = responseHeaders.get("content-encoding")?.trim().toLowerCase() ?? ""
       let stream: Readable = res
-      if (declaredLength !== "0" && coding === "gzip") {
-        const gunzip = createGunzip()
-        res.on("error", (err) => {
-          if (!gunzip.destroyed) gunzip.destroy(err)
-        })
-        stream = res.pipe(gunzip)
-      } else if (declaredLength !== "0" && coding === "br") {
-        const brotli = createBrotliDecompress()
-        res.on("error", (err) => {
-          if (!brotli.destroyed) brotli.destroy(err)
-        })
-        stream = res.pipe(brotli)
+      if (coding === "gzip" || coding === "x-gzip" || coding === "deflate" || coding === "br") {
+        if (declaredLength !== "0") {
+          if (coding === "gzip" || coding === "x-gzip") stream = lazyDecompress(res, () => createGunzip())
+          else if (coding === "deflate") stream = lazyDecompress(res, () => createInflate())
+          else if (coding === "br") stream = lazyDecompress(res, () => createBrotliDecompress())
+        }
+        responseHeaders.delete("content-encoding")
+        responseHeaders.delete("content-length")
       }
       activeStream = stream
+      armIdleTimer()
+      res.on("data", armIdleTimer)
+      res.once("end", clearIdleTimer)
+      res.once("close", clearIdleTimer)
       res.once("aborted", () => destroyAll(new Error("upstream response aborted")))
       const wrapped = streamWithTeardown(stream, destroyAll, detachCaller)
       failStream = wrapped.fail
@@ -345,6 +411,8 @@ export function createSsrfSafeFetch(options: SsrfFetchOptions = {}): (request: R
   const resolveDns = options.lookup ?? defaultLookup
   const send = options.transport ?? pinnedHttpTransport
   const timeoutMs = options.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS
+  const idleBodyTimeoutMs = options.idleBodyTimeoutMs ?? DEFAULT_IDLE_BODY_TIMEOUT_MS
+  const allowPrivate = options.allowPrivate === true
 
   return async (request: Request): Promise<Response> => {
     let url: URL
@@ -357,24 +425,26 @@ export function createSsrfSafeFetch(options: SsrfFetchOptions = {}): (request: R
       throw new SsrfBlockedError(`Blocked unsupported upstream protocol: ${url.protocol}`)
     }
     const host = unbracket(url.hostname).toLowerCase().replace(/\.+$/, "")
-    if (!host || host === "localhost" || host.endsWith(".localhost")) {
+    if (!allowPrivate && (!host || host === "localhost" || host.endsWith(".localhost"))) {
       throw new SsrfBlockedError(`Blocked loopback upstream host: ${host || "(empty)"}`)
     }
     const ipVersion = isIP(host)
     let target: LookupResult
     if (ipVersion !== 0) {
-      if (isPrivateIp(host)) throw new SsrfBlockedError(`Blocked private IP upstream host: ${host}`)
+      if (!allowPrivate && isPrivateIp(host)) throw new SsrfBlockedError(`Blocked private IP upstream host: ${host}`)
       target = { address: host, family: ipVersion === 6 ? 6 : 4 }
     } else {
       const records = await resolveDns(host)
       if (records.length === 0) throw new SsrfBlockedError(`Upstream host did not resolve: ${host}`)
-      for (const record of records) {
-        if (isPrivateIp(record.address)) {
-          throw new SsrfBlockedError(`Blocked upstream host ${host} resolving to private address ${record.address}`)
+      if (!allowPrivate) {
+        for (const record of records) {
+          if (isPrivateIp(record.address)) {
+            throw new SsrfBlockedError(`Blocked upstream host ${host} resolving to private address ${record.address}`)
+          }
         }
       }
       target = records[0]!
     }
-    return send(request, url, target, timeoutMs)
+    return send(request, url, target, timeoutMs, idleBodyTimeoutMs)
   }
 }

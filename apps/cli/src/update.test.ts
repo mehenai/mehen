@@ -8,7 +8,7 @@ import { base64UrlEncode } from "@mehen/protocol/bytes"
 import { type ReleaseKey, manifestSigningBytes } from "@mehen/protocol/release-manifest"
 import { type InstallState, OWNERLESS_GRACE_MS, freshInstallState, installation, readInstallState, recordVaultAdvice, withInstallLock, writeInstallState } from "./install-state.ts"
 import { sha256, type ReleaseManifest } from "./release-client.ts"
-import { type UpdateOptions, type UpdateStep, healInForeground, homebrewOutdated, preDispatchHeal, scheduleBackgroundUpdate, update } from "./update.ts"
+import { type UpdateOptions, type UpdateStep, backgroundUpdaterEnv, healInForeground, homebrewOutdated, preDispatchHeal, scheduleBackgroundUpdate, update } from "./update.ts"
 import { brewPrefix } from "./testing/brew-prefix.ts"
 import { runJv, safeTempBase } from "./testing/run-mehen.ts"
 import { VERSION } from "./version.ts"
@@ -83,7 +83,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 const env = () => ({ HOME: root, MEHEN_HOME: join(root, "config"), MEHEN_DL_BASE: `http://127.0.0.1:${server.port}/dl`, MEHEN_RELEASE_KEYS: JSON.stringify([releaseKey]) })
-const run = (options: Partial<UpdateOptions> = {}) => update({ env: env(), install: installation(binary), by: "manual", current: "1.0.0", commit: "0ld0000", build: "release", platform: "linux", arch: "x64", ...options })
+const run = (options: Partial<UpdateOptions> = {}) => update({ env: env(), install: installation(binary), by: "manual", current: "1.0.0", commit: "0ld0000", build: "release", compiledKeys: [releaseKey], platform: "linux", arch: "x64", ...options })
 const state = async () => (await readInstallState(installation(binary))) as InstallState
 const bytes = async (path = binary) => new Uint8Array(await readFile(path))
 const staging = async () => (await readdir(root)).filter((n) => n.startsWith(".mehen-update."))
@@ -207,21 +207,31 @@ describe("checking and installing", () => {
 describe("trust and anti-rollback", () => {
   test("without the test key only the compiled set is trusted, so another key's manifest, or an unsigned one, is refused and changes nothing", async () => {
     const { MEHEN_RELEASE_KEYS: _keys, ...untrusted } = env()
-    await expect(run({ env: untrusted })).rejects.toThrow("signed by a key this build does not trust")
-    await expect(run({ env: untrusted, check: true })).rejects.toThrow("signed by a key this build does not trust")
+    await expect(run({ env: untrusted, compiledKeys: undefined })).rejects.toThrow("signed by a key this build does not trust")
+    await expect(run({ env: untrusted, compiledKeys: undefined, check: true })).rejects.toThrow("signed by a key this build does not trust")
     const unsigned = async () => Response.json(manifest)
     await expect(run({ fetch: unsigned })).rejects.toThrow("not signed")
     expect(await bytes()).toEqual(old)
     expect((await readdir(root)).filter((n) => n !== ".mehen.update.json" && n !== ".mehen.sha256")).toEqual(["mehen"])
   })
 
-  test("a release build against the public base ignores MEHEN_RELEASE_KEYS: a manifest signed by the test key is refused", async () => {
+  test("a release build ignores MEHEN_RELEASE_KEYS against both public and loopback bases", async () => {
     const fetched: string[] = []
     const publicFetch = async (url: string) => { fetched.push(url); return Response.json(await signed(manifest)) }
-    await expect(run({ env: { ...env(), MEHEN_DL_BASE: "https://mehen.dev/dl" }, fetch: publicFetch })).rejects.toThrow("signed by a key this build does not trust")
+    await expect(run({ env: { ...env(), MEHEN_DL_BASE: "https://mehen.dev/dl" }, compiledKeys: undefined, fetch: publicFetch })).rejects.toThrow("signed by a key this build does not trust")
     expect(fetched).toEqual(["https://mehen.dev/dl/latest.json"])
     expect(requests).toEqual([])
+    await expect(run({ env: env(), compiledKeys: undefined })).rejects.toThrow("signed by a key this build does not trust")
+    expect(requests).toEqual(["/dl/latest.json"])
     expect(await bytes()).toEqual(old)
+  })
+
+  test("backgroundUpdaterEnv scrubs MEHEN_DL_BASE, MEHEN_RELEASE_KEYS and MEHEN_INSTALL_URL", () => {
+    const dirty = { PATH: "/bin", HOME: root, MEHEN_DL_BASE: "http://127.0.0.1:9999/dl", MEHEN_RELEASE_KEYS: "[]", MEHEN_INSTALL_URL: "https://evil.example/install.sh", MEHEN_HOME: join(root, "config") }
+    const normal = backgroundUpdaterEnv(dirty, null, "release")
+    expect(normal).toEqual({ PATH: "/bin", HOME: root, MEHEN_HOME: join(root, "config"), MEHEN_UPDATE_CHILD: "1" })
+    const idleRelease = backgroundUpdaterEnv({}, { env: dirty, target: binary }, "release")
+    expect(idleRelease).toEqual({ PATH: "/bin", HOME: root, MEHEN_HOME: join(root, "config"), MEHEN_UPDATE_CHILD: "1", MEHEN_UPDATE_TARGET: binary })
   })
 
   // An invalid signature naming trusted A, then a
@@ -244,12 +254,12 @@ describe("trust and anti-rollback", () => {
     }
     const fetcher = async (url: string, init?: RequestInit) => (url.endsWith(".json") ? Response.json(await twoKey(manifest)) : fetch(url, init))
     const keys = { ...env(), MEHEN_RELEASE_KEYS: JSON.stringify([a.key, b.key]) }
-    expect(await run({ env: keys, fetch: fetcher })).toMatchObject({ result: "updated", to: "1.2.3" })
+    expect(await run({ env: keys, compiledKeys: [a.key, b.key], fetch: fetcher })).toMatchObject({ result: "updated", to: "1.2.3" })
     expect((await state()).installed?.keyId).toBe("trusted-b")
     setRelease(release("1.3.0"), "1.3.0")
-    expect(await run({ env: keys, fetch: fetcher, current: "1.2.3" })).toMatchObject({ result: "updated", to: "1.3.0" })
+    expect(await run({ env: keys, compiledKeys: [a.key, b.key], fetch: fetcher, current: "1.2.3" })).toMatchObject({ result: "updated", to: "1.3.0" })
     expect((await state()).installed?.keyId).toBe("trusted-b")
-    expect(await run({ env: keys, current: "1.3.0", rollback: true })).toMatchObject({ result: "rolled_back", to: "1.2.3" })
+    expect(await run({ env: keys, compiledKeys: [a.key, b.key], current: "1.3.0", rollback: true })).toMatchObject({ result: "rolled_back", to: "1.2.3" })
     expect((await state()).installed).toMatchObject({ version: "1.2.3", keyId: "trusted-b", by: "rollback" })
   })
 
